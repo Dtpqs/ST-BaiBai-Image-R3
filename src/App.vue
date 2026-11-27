@@ -1,10 +1,17 @@
 <script setup lang="ts">
+import DirectorModeCapsule from '@/components/DirectorModeCapsule.vue';
+import DirectorModeEditorModal from '@/components/DirectorModeEditorModal.vue';
 import Icon from '@/components/Icon.vue';
 import NavBar from '@/components/NavBar.vue';
 import FloatingOrb from '@/components/FloatingOrb.vue';
 import { getPage } from '@/pages/registry';
 import { closePanel, cycleTheme, lastOpenedAt, modalHost, THEMES, ui } from '@/state/ui';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+
+const createDirectorModalOpen = ref(false);
+function openCreateDirectorModal() {
+  createDirectorModalOpen.value = true;
+}
 
 // 题首主题按钮:显示「下一个」主题的图标与名,点击即切换到它
 const nextTheme = computed(() => {
@@ -103,7 +110,7 @@ const windowStyle = computed(() => {
              嵌套 Transition 在父子 v-if 同时翻转时,子的 leave 不会触发(实测窗口直接随父被移除,
              无任何动画)。改由遮罩 Transition 的 class 作后代选择器驱动窗口的进出场动画
              (见 <style> 里 .bbi-fade-enter-from/.bbi-fade-leave-to 下的 .bbi-window)。 -->
-        <div class="bbi-window" :style="windowStyle" role="dialog" aria-modal="true" aria-label="柏宝绘">
+        <div class="bbi-window" :style="windowStyle" role="dialog" aria-modal="true" aria-label="柏宝绘·二创R3">
             <!-- 移动端抓手:可下滑关闭 -->
             <div
               v-if="navPlacement !== 'top' || narrowFlag"
@@ -118,7 +125,10 @@ const windowStyle = computed(() => {
 
             <!-- 题首 -->
             <header class="bbi-head">
-              <span class="bbi-brand-name">柏宝绘</span>
+              <div class="bbi-head-brand">
+                <span class="bbi-brand-name">柏宝绘·二创R3</span>
+                <DirectorModeCapsule @create-mode="openCreateDirectorModal" />
+              </div>
               <div class="bbi-head-actions">
                 <button class="bbi-icon-btn" type="button" :title="`切换主题:${nextTheme.label}`" @click="cycleTheme">
                   <Icon :name="nextTheme.icon" />
@@ -141,6 +151,7 @@ const windowStyle = computed(() => {
         </div>
       </div>
     </Transition>
+    <DirectorModeEditorModal v-model:open="createDirectorModalOpen" mode-id="new" />
   </div>
 </template>
 
@@ -154,8 +165,17 @@ const windowStyle = computed(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 14px 16px;
   flex: 0 0 auto;
+}
+
+.bbi-head-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .bbi-brand-name {
@@ -163,6 +183,8 @@ const windowStyle = computed(() => {
   font-size: 16px;
   letter-spacing: -0.01em;
   color: var(--bbi-ink);
+  white-space: nowrap;
+  flex: none;
 }
 
 .bbi-head-actions {

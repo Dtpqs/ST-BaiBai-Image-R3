@@ -1,25 +1,35 @@
 <script setup lang="ts">
+import {
+  isValidDirectorModeId,
+  listDirectorModeOptions,
+  parseDirectorPresetsBackup,
+  serializeDirectorPresetsBackup,
+} from '@/autoTag/directorModes';
 import BbiSelect from '@/components/BbiSelect.vue';
 import BbiTextarea from '@/components/BbiTextarea.vue';
 import Collapsible from '@/components/Collapsible.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import DirectorModeEditorModal from '@/components/DirectorModeEditorModal.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
 import {
   BACKENDS,
-  DEFAULT_COMFY_SPEC,
-  DEFAULT_COMFY_THINKING,
   DEFAULT_JAILBREAK_PROMPT,
-  DEFAULT_NAI_V5_SPEC,
   DEFAULT_NAI_V5_THINKING,
-  DEFAULT_PREFILL_PROMPT,
+  ensureDirectorPresets,
+  ensureSelectDrawSettings,
+  IMAGE_DISPLAY_SIZES,
   newChannel,
   sanitizeTagName,
+  SELECT_DRAW_CONTEXT_OPTIONS,
+  setActiveDirectorMode,
   settings,
   type ApiChannel,
   type AutoTagPrompts,
   type BackendId,
+  type ImageDisplaySize,
+  type SelectDrawContextScope,
 } from '@/state/settings';
 import { getContext } from '@/st/context';
 import {
@@ -77,6 +87,22 @@ const backendSel = computed<string>({
   get: () => settings.defaultBackend,
   set: v => (settings.defaultBackend = v as BackendId),
 });
+const imageDisplaySel = computed<string>({
+  get: () => settings.ui.imageDisplaySize,
+  set: v => (settings.ui.imageDisplaySize = v as ImageDisplaySize),
+});
+const IMAGE_DISPLAY_OPTIONS = IMAGE_DISPLAY_SIZES.map(o => ({ value: o.value, label: o.label }));
+
+// 副 API「生成 tag 使用」:空串 = 跟随主 API,其余为渠道 id。
+// 渠道增删改名要实时反映到选项里,故用 computed 而非静态常量。
+const tagGenSel = computed<string>({
+  get: () => settings.assignments.tagGen,
+  set: v => (settings.assignments.tagGen = v),
+});
+const TAG_GEN_OPTIONS = computed(() => [
+  { value: '', label: '跟随主 API' },
+  ...settings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
+]);
 
 /* —— 渠道:列表只读展示,编辑/新建都在弹窗里进行,避免一长列表平铺误触。
    渠道列表与柏宝书共享(见 state/settings.ts 的共享存储),任一端改动自动同步。 —— */
@@ -122,6 +148,15 @@ interface TagPromptMeta {
 // ⚠ NAI 只列一对,存的是 naiV5Spec / naiV5Thinking(键名带 V5 是历史包袱,见 settings.ts)。
 // 4.5 以下那套单串 tag 的 naiSpec / naiThinking 已随模型列表收窄一起下线,不再列出:
 // 可选模型只剩 4.5/V5,那两份永远走不到,列出来只会让人以为还有第二种口径要维护。
+//
+// 自然语言条件段(autoTag/prompt.ts 的 expandNlSections)对规范与思维链都展开,
+// 故 NAI 这两份都挂上这组宏;内置的 NAI 两份正是靠它一份文本兼顾「生成自然语言」开关两侧。
+const NL_SECTION_MACROS = [
+  { token: '{{#nl}}', desc: '条件段开头：到 {{/nl}} 为止的内容只在开启「生成自然语言」时保留。' },
+  { token: '{{^nl}}', desc: '条件段开头：到 {{/nl}} 为止的内容只在关闭「生成自然语言」时保留。' },
+  { token: '{{/nl}}', desc: '条件段结尾，与 {{#nl}} 或 {{^nl}} 配对使用；不支持嵌套。' },
+];
+
 const TAG_PROMPT_METAS: TagPromptMeta[] = [
   {
     key: 'jailbreak',
@@ -131,46 +166,91 @@ const TAG_PROMPT_METAS: TagPromptMeta[] = [
     macros: [],
   },
   {
-    key: 'naiV5Spec',
-    label: 'NAI \u89c4\u8303',
-    hint: '\u9ed8\u8ba4\u540e\u7aef\u4e3a NAI \u65f6\u62fc\u8fdb\u81ea\u52a8 tag \u8bf7\u6c42\uff0c\u5b9a\u4e49 Base Prompt\u3001\u539f\u751f Character Prompts \u4e0e\u82f1\u6587\u81ea\u7136\u8bed\u8a00\uff08nl \u4e00\u5f8b\u5199\u82f1\u6587\uff09\u30024.5 \u4e0e V5 \u5171\u7528\u8fd9\u4e00\u4efd\uff1achar_captions \u672c\u5c31\u662f v4 \u65f6\u4ee3\u7684\u534f\u8bae\uff0c\u4e24\u4ee3\u5199\u6cd5\u53e3\u5f84\u76f8\u540c\u3002\u7559\u7a7a\u7528\u5185\u7f6e\u9ed8\u8ba4\u3002',
-    builtin: DEFAULT_NAI_V5_SPEC,
-    macros: [],
-  },
-  {
     key: 'naiV5Thinking',
     label: 'NAI 思维链',
-    hint: '默认后端为 NAI 时使用的输出前思考清单，作为 system 压在任务消息之后（解析时会自动剥掉思考块）。槽位块是「Base 块 + 每角色一块」，对应 characters[] 协议，与 ComfyUI 那份的单串形态不通用。与「NAI 规范」配套。留空用内置默认。',
+    hint: '默认后端为 NAI 时使用的输出前思考清单，作为 system 压在任务消息之后（解析时会自动剥掉思考块）。槽位块是「Base 块 + 每角色一块」，对应 characters[] 协议，与 ComfyUI 那份的单串形态不通用。与「导演模式」配套，同样按 {{#nl}}…{{/nl}} / {{^nl}}…{{/nl}} 条件段取舍。留空用内置默认（切换到漫画分镜/嬷嬷专用时会自动附带对应导演模式自查项）。',
     builtin: DEFAULT_NAI_V5_THINKING,
-    macros: [],
+    macros: NL_SECTION_MACROS,
   },
-  {
-    key: 'comfySpec',
-    label: 'ComfyUI 规范',
-    hint: '默认后端为 ComfyUI 时拼进自动 tag 请求，约束 tag / nl 的书写规范。留空用内置默认。',
-    builtin: DEFAULT_COMFY_SPEC,
-    macros: [
-      {
-        token: '{{nl}}',
-        desc: '自然语言规范；ComfyUI 面板开启「生成自然语言」时展开，关闭时置空。不写此宏时，开启开关会自动追加到末尾。',
-      },
-    ],
-  },
-  {
-    key: 'comfyThinking',
-    label: 'ComfyUI 思维链',
-    hint: '默认后端为 ComfyUI 时使用的输出前思考清单，作为 system 压在任务消息之后（解析时会自动剥掉思考块）。与「ComfyUI 规范」配套。留空用内置默认。',
-    builtin: DEFAULT_COMFY_THINKING,
-    macros: [],
-  },
-  {
-    key: 'prefill',
-    label: '预填充',
-    hint: 'assistant 预填充，以 <thinking> 开头引导模型从思维链续写；随渠道「发送预填充」开关生效。留空用内置默认。全后端通用。',
-    builtin: DEFAULT_PREFILL_PROMPT,
-    macros: [],
-  },
+  // NAI 书写规范已升级进「导演模式」(支持默认/漫画分镜/嬷嬷专用与自定义新增模式);
+  // ComfyUI 的规范与思维链已移到渠道页「ComfyUI → 提示词库」(按方案引用、可多套),不在此列
 ];
+
+/* —— 划线生图配置 —— */
+const selectDraw = computed(() => ensureSelectDrawSettings());
+const selectDrawScopeSel = computed<string>({
+  get: () => selectDraw.value.contextScope || 'follow_global',
+  set: v => {
+    selectDraw.value.contextScope = v as SelectDrawContextScope;
+  },
+});
+function normalizeSelectDrawNumbers() {
+  const cfg = ensureSelectDrawSettings();
+  const n = Math.floor(Number(cfg.imageCount) || 1);
+  cfg.imageCount = Math.min(4, Math.max(1, n));
+}
+
+/* —— 导演模式(NAI 4.5/V5 多模式模组化规范 + 自定义模式 + 导入导出备份) —— */
+const directorPresets = computed(() => ensureDirectorPresets());
+const directorOptions = computed(() => listDirectorModeOptions(directorPresets.value));
+const activeDirectorModeSel = computed<string>({
+  get: () => directorPresets.value.activeModeId || 'default',
+  set: v => setActiveDirectorMode(v),
+});
+const directorSelectOptions = computed(() =>
+  directorOptions.value.map(o => ({
+    value: o.id,
+    label: o.builtin ? `[${o.label}]` : o.label,
+  })),
+);
+
+const directorEditorOpen = ref(false);
+const directorEditingModeId = ref<string>('default');
+const directorImportInput = ref<HTMLInputElement | null>(null);
+
+function openDirectorEditor(modeId: string) {
+  directorEditingModeId.value = modeId;
+  directorEditorOpen.value = true;
+}
+
+function exportDirectorPresets() {
+  try {
+    const json = serializeDirectorPresetsBackup(directorPresets.value);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `柏宝绘_导演模式备份_${stamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    const toastr = (globalThis as Record<string, any>).toastr;
+    toastr?.success?.('导演模式已导出为 JSON 备份文件', '导演模式');
+  } catch (err) {
+    const toastr = (globalThis as Record<string, any>).toastr;
+    toastr?.error?.(err instanceof Error ? err.message : String(err), '导出失败');
+  }
+}
+
+async function onDirectorImportChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const toastr = (globalThis as Record<string, any>).toastr;
+  try {
+    const restored = parseDirectorPresetsBackup(await file.text());
+    settings.autoTag.directorPresets = restored;
+    for (const artist of settings.nai.artistPresets) {
+      if (artist.boundDirectorMode && !isValidDirectorModeId(restored, artist.boundDirectorMode)) {
+        artist.boundDirectorMode = undefined;
+      }
+    }
+    toastr?.success?.('导演模式已从备份恢复', '导演模式');
+  } catch (err) {
+    toastr?.error?.(err instanceof Error ? err.message : String(err), '导入导演模式失败');
+  }
+}
 
 // 正在编辑的提示词;draft 是草稿,点「完成」才写回 settings(取消则丢弃)。
 const editingTagPrompt = ref<TagPromptMeta | null>(null);
@@ -519,7 +599,7 @@ async function confirmUpdate() {
     <!-- 总开关:整个插件的主控。全页唯一的大号滑动开关,与下方各项的小复选框拉开层级。 -->
     <div class="bbi-master" :class="{ 'is-off': !settings.enabled }">
       <span class="bbi-master-spine" aria-hidden="true"></span>
-      <span class="bbi-master-title">柏宝绘 · 文生图</span>
+      <span class="bbi-master-title">柏宝绘·二创R3 · 文生图</span>
       <button
         type="button"
         role="switch"
@@ -565,6 +645,23 @@ async function confirmUpdate() {
         </label>
         <p class="bbi-field-hint">
           开启后图片默认收成一条细条,点击才展开,适合在外面玩时防窥。在卡片上手动展开/折叠过的以手动状态为准(刷新页面后重置)。
+        </p>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">楼层图片显示大小</span>
+          <BbiSelect v-model="imageDisplaySel" :options="IMAGE_DISPLAY_OPTIONS" aria-label="楼层图片显示大小" />
+        </div>
+        <p class="bbi-field-hint">
+          只管图片在聊天里显示多大,主要针对电脑宽屏;不改出图分辨率与横竖,也不改图片文件本身。
+          手机等窄屏本来就由宽度限住,基本不受影响。「铺满楼层宽度」即旧版效果。
+        </p>
+
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">楼层图片沉浸显示</span>
+          <input v-model="settings.ui.immersiveImages" type="checkbox" class="bbi-checkbox" />
+        </label>
+        <p class="bbi-field-hint">
+          开启后图片上不显示菜单和翻页,点一下图片才出现,点别处收起;出现时再点图片看大图。
         </p>
 
         <label class="bbi-switch-row">
@@ -623,13 +720,10 @@ async function confirmUpdate() {
       <Collapsible title="副 API" :open="false">
         <!-- 任务指派:只有一个任务——生成 tag -->
         <div class="bbi-field bbi-assign">
-          <label class="bbi-assign-row">
+          <div class="bbi-assign-row">
             <span class="bbi-field-label">生成 tag 使用</span>
-            <select v-model="settings.assignments.tagGen" class="bbi-input bbi-select">
-              <option value="">跟随主 API</option>
-              <option v-for="c in settings.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
-            </select>
-          </label>
+            <BbiSelect v-model="tagGenSel" :options="TAG_GEN_OPTIONS" aria-label="生成 tag 使用的 API 渠道" />
+          </div>
         </div>
         <p class="bbi-field-hint">不指派渠道时跟随主 API:直接借用你主界面当前正在用的 API(聊天补全/文本补全)来生成画图 tag,无需额外配置。想用不同模型再在下方建副渠道指派。渠道列表与柏宝书共享,任一端改动都会自动同步到另一端。</p>
 
@@ -719,6 +813,52 @@ async function confirmUpdate() {
           />
         </label>
         <p class="bbi-field-hint">副 API 请求失败或返回无法解析时自动重试；0 = 不重试，最多 5 次。</p>
+      </Collapsible>
+
+      <!-- 划线精准生图与即时 AI 修改 -->
+      <Collapsible title="划线生图与修改" :open="false">
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">启用划线生图按钮</span>
+          <input v-model="selectDraw.enabled" type="checkbox" class="bbi-checkbox" />
+        </label>
+        <p class="bbi-field-hint">
+          在聊天楼层正文里划选一段文字时，自动浮出「生图」小按钮（已专门做避让兼容，不会遮挡书摘等划线插件）。
+        </p>
+
+        <label class="bbi-num-row">
+          <span class="bbi-field-label">划线生图张数</span>
+          <input
+            v-model.number="selectDraw.imageCount"
+            class="bbi-input bbi-num"
+            type="number"
+            min="1"
+            max="4"
+            step="1"
+            @change="normalizeSelectDrawNumbers"
+          />
+        </label>
+        <p class="bbi-field-hint">针对划选片段一次生成的图片张数（1～4 张，多张会按当前导演模式自动错开分镜角度）。</p>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">携带上下文范围</span>
+          <BbiSelect
+            v-model="selectDrawScopeSel"
+            :options="SELECT_DRAW_CONTEXT_OPTIONS"
+            aria-label="划线生图携带上下文范围"
+          />
+        </div>
+        <p class="bbi-field-hint">
+          默认「跟随全局楼数携带设置」；可选「仅发送本楼正文」省去前序楼层开销，或「仅发送划选片段」极速省流。三种选项均完整携带人设、世界书、角色固定外貌库与当前导演模式。
+        </p>
+
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">生成 tag 后立即生图</span>
+          <input v-model="selectDraw.immediateGenerate" type="checkbox" class="bbi-checkbox" />
+        </label>
+        <p class="bbi-field-hint">
+          <strong>不勾选（推荐审阅）</strong>：先只请求 AI 生成 tag 并打开弹窗预览，不满意可零生图消耗取消，也可直接输入修改要求让 AI 重新调整提示词，确认后再插回并生图。<br />
+          <strong>勾选</strong>：不弹窗，生成 tag 后直接插入所选段落下方并走正常楼层自动生图流程。
+        </p>
       </Collapsible>
 
       <!-- 排除角色:名单与柏宝书共享(见 state/settings.ts 的共享存储),任一端改动自动同步 -->
@@ -825,6 +965,65 @@ async function confirmUpdate() {
         <p v-else class="bbi-field-hint">暂无自定义标签。仅内置清洗(思维链、注释、物品旁注等)生效。</p>
       </Collapsible>
 
+      <!-- 导演模式:NAI 多模式模组化规范 + 自定义新增模式 + 备份恢复 -->
+      <Collapsible title="导演模式" :open="false">
+        <p class="bbi-field-hint">
+          控制 NovelAI 生图时的镜头调度与标签风格（公共骨架 + 模式注入器模组化拼装）。顶栏胶囊下拉与此处实时同步；每个模式点开都预填完整内置文本，可直接修改保存，点「恢复默认」随时回到出厂版。
+        </p>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">当前导演模式</span>
+          <BbiSelect
+            v-model="activeDirectorModeSel"
+            :options="directorSelectOptions"
+            aria-label="当前导演模式"
+          />
+        </div>
+
+        <ul class="bbi-prompt-list dm-settings-list">
+          <li v-for="opt in directorOptions" :key="opt.id" class="bbi-prompt-item">
+            <button
+              class="bbi-prompt-open"
+              :class="{ 'is-active-mode': opt.id === directorPresets.activeModeId }"
+              type="button"
+              @click="openDirectorEditor(opt.id)"
+            >
+              <span class="bbi-prompt-name">
+                {{ opt.builtin ? `[${opt.label}]` : opt.label }}
+                <span v-if="opt.id === directorPresets.activeModeId" class="dm-current-tag">当前生效</span>
+              </span>
+              <span
+                class="bbi-prompt-state"
+                :class="{ 'is-custom': opt.builtin ? opt.isCustomEdited : true }"
+              >
+                {{ opt.builtin ? (opt.isCustomEdited ? '已自定义' : '默认') : '自定义模式' }}
+              </span>
+              <Icon name="edit" class="bbi-prompt-edit" />
+            </button>
+          </li>
+        </ul>
+
+        <div class="dm-settings-bar">
+          <button class="bbi-btn bbi-btn-primary bbi-btn-sm" type="button" @click="openDirectorEditor('new')">
+            <Icon name="plus" :size="12" /> 添加模式
+          </button>
+          <span class="dm-bar-spacer"></span>
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="exportDirectorPresets">
+            <Icon name="upload" :size="12" /> 备份导出
+          </button>
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="directorImportInput?.click()">
+            <Icon name="download" :size="12" /> 导入恢复
+          </button>
+          <input
+            ref="directorImportInput"
+            type="file"
+            accept=".json,application/json"
+            hidden
+            @change="onDirectorImportChange"
+          />
+        </div>
+      </Collapsible>
+
       <!-- 自定义提示词(与柏宝书同款入口,独立成区) -->
       <Collapsible title="自定义提示词" :open="false">
         <ul class="bbi-prompt-list">
@@ -838,6 +1037,9 @@ async function confirmUpdate() {
             </button>
           </li>
         </ul>
+        <p class="bbi-field-hint prompt-moved-hint">
+          ComfyUI 的书写规范与思维链已移到「渠道 → ComfyUI → 提示词库」,可存多套、按出图方案选用。
+        </p>
       </Collapsible>
     </div>
 
@@ -1021,11 +1223,6 @@ async function confirmUpdate() {
           <span class="bbi-modal-label">流式传输</span>
           <input v-model="editingChannel.stream" type="checkbox" class="bbi-checkbox" />
         </label>
-        <label class="bbi-switch-row">
-          <span class="bbi-modal-label">发送预填充</span>
-          <input v-model="editingChannel.prefill" type="checkbox" class="bbi-checkbox" />
-        </label>
-        <span class="bbi-field-hint">默认开。若副 API 报错信息里出现 prefill 字样,关掉它即可。</span>
         <label class="bbi-modal-field">
           <span class="bbi-modal-label">排除参数</span>
           <input
@@ -1084,7 +1281,8 @@ async function confirmUpdate() {
 
         <p class="bbi-modal-label">{{ editingTagPrompt.hint }}</p>
 
-        <!-- 可用宏:点一下插入到光标处(仅 ComfyUI 规范有 {{nl}};无宏的条目不显示这一栏) -->
+        <!-- 可用宏:点一下插入到光标处(规范与思维链四份都有自然语言条件段,ComfyUI 规范另有 {{nl}};
+             无宏的条目不显示这一栏) -->
         <div v-if="editingTagPrompt.macros.length" class="bbi-macro-bar">
           <span class="bbi-macro-tip">点击插入宏:</span>
           <button
@@ -1118,6 +1316,8 @@ async function confirmUpdate() {
         </footer>
       </div>
     </ModalMask>
+
+    <DirectorModeEditorModal v-model:open="directorEditorOpen" :mode-id="directorEditingModeId" />
 
     <ConfirmDialog
       v-model:open="updateConfirmOpen"
@@ -1250,9 +1450,13 @@ async function confirmUpdate() {
   justify-content: space-between;
   gap: 12px;
 }
-/* 指派下拉:比全局 bbi-select 更窄小一号,与右侧对齐、不撑满半行(柏宝书同款) */
-.bbi-assign-row .bbi-select {
+/* 指派下拉:比全局 BbiSelect 更窄小一号,与右侧对齐、不撑满半行(柏宝书同款)。
+   BbiSelect 自带 180px 固定宽,这里收窄并放开 max-width 以适应移动端。 */
+.bbi-assign-row :deep(.bbi-select-box) {
+  width: 160px;
   max-width: 60%;
+}
+.bbi-assign-row :deep(.bbi-select-trigger) {
   font-size: 12px;
 }
 
@@ -1513,8 +1717,39 @@ async function confirmUpdate() {
 .bbi-prompt-open:hover .bbi-prompt-edit {
   color: var(--bbi-accent);
 }
+.bbi-prompt-open.is-active-mode {
+  border-color: var(--bbi-accent);
+  background: var(--bbi-surface);
+}
+.dm-settings-list {
+  margin-top: 8px;
+}
+.dm-current-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-accent-soft);
+  color: var(--bbi-accent);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+.dm-settings-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.dm-bar-spacer {
+  flex: 1 1 auto;
+}
 
 /* —— 提示词弹窗:更宽 + 大文本框 —— */
+.prompt-moved-hint {
+  margin-top: 10px;
+}
 .bbi-modal-wide {
   max-width: 680px;
 }

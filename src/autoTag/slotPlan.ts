@@ -34,7 +34,12 @@ function summarize(tags: string[], index: number, maxSummary: number): string {
  *
  * 纯函数、无宿主依赖:runner 在发请求前拼好传进 buildAutoTagMessages 的 taskNote。
  */
-export function buildSlotTaskNote(rawSource: string, seq: number, maxSummary = MAX_SUMMARY): string {
+export function buildSlotTaskNote(
+  rawSource: string,
+  seq: number,
+  maxSummary = MAX_SUMMARY,
+  userInstruction = '',
+): string {
   const tags = parseImageTags(rawSource ?? '');
   const occupied: string[] = [];
   for (let index = 0; index < tags.length; index += 1) {
@@ -47,15 +52,23 @@ export function buildSlotTaskNote(rawSource: string, seq: number, maxSummary = M
   const current = tags[seq] === undefined
     ? ''
     : formatPromptText(parseImageTagContent(tags[seq])).trim();
+  const instruction = userInstruction.trim();
 
   const lines = [
     `【本次只重写第 ${seq + 1} 张的提示词】`,
-    '这一张画的仍然是它原本的那个瞬间：**不要另选画面、不要换构图主体、不要挪到正文别处**。',
-    '你的任务是把这同一个画面的提示词重写一遍——依据正文把它写得更准确、更具体，补上漏掉的关键信息，修掉与正文不符或含糊的部分。',
+    instruction
+      ? '请以这张图原本对应的正文情节为基础，**严格按照下方【用户的修改要求】调整并重写提示词**。'
+      : '这一张画的仍然是它原本的那个瞬间：**不要另选画面、不要换构图主体、不要挪到正文别处**。',
+    instruction
+      ? '除用户明确要求改动的机位、构图、表情、动作或细节外，角色固定外貌与正文既定事实保持准确一致。'
+      : '你的任务是把这同一个画面的提示词重写一遍——依据正文把它写得更准确、更具体，补上漏掉的关键信息，修掉与正文不符或含糊的部分。',
     'images 数组必须恰好返回 1 项。',
   ];
+  if (instruction) {
+    lines.push('', '【用户的明确修改要求（最高优先级，必须落实到重写后的 tag 与 nl 中）】：', instruction);
+  }
   if (current) {
-    lines.push('', '这一张当前的提示词（要重写的就是它，画面以它为准）：', current);
+    lines.push('', '这一张当前的提示词（要重写的就是它，画面以它为基准）：', current);
   }
   if (occupied.length) {
     lines.push('', '本楼其余画面（它们各自的提示词已经确定，不要把它们的画面抢过来，也不要改动它们）：', ...occupied);

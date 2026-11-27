@@ -1,15 +1,22 @@
 import { requestCompletion, requestViaMainApi } from '@/api/client';
-import { naiSupportsCharacterPrompts } from '@/backends/nai';
 import { readBookMemory } from '@/autoTag/bookMemory';
 import {
   applyPositionedCharRefs,
+  entriesAtPosition,
   resolveCharAnchors,
   type PositionedCharOp,
 } from '@/autoTag/charAnchors';
 import { prepareTargetText } from '@/autoTag/clean';
 import { beginGeneration, clearGeneration, consumeGeneration } from '@/autoTag/generationGate';
-import { buildAutoTagMessages } from '@/autoTag/prompt';
+import { autoTagProfile, buildAutoTagMessages } from '@/autoTag/prompt';
 import { rebaseImagePositions, type RebaseReport } from '@/autoTag/rebase';
+import {
+  BBI_IMAGE_EXTRA_KEY,
+  buildSelectionTaskNote,
+  injectSelectionTagsPreservingExisting,
+  locateSelectedSegment,
+  shiftImageStoreSlotsForInsertion,
+} from '@/autoTag/selectionPlan';
 import { buildSlotTaskNote } from '@/autoTag/slotPlan';
 import {
   BBI_CHAR_EXTRA_KEY,
@@ -23,9 +30,11 @@ import {
   readCharTagFloorDelta,
   recomputeCharTags,
   type CharTagAutoOp,
+  type CharTagEntry,
   type CharTagField,
 } from '@/state/charTags';
-import { injectImageTags, parseImagePlan, type ImagePlan } from '@/autoTag/protocol';
+import { injectImageTags, parseComicPlan, parseImagePlan, type ImagePlan } from '@/autoTag/protocol';
+import { bakeAppearance, comicAppearance, type ComicLayout } from '@/backends/mossLayout';
 import {
   clearAutoGenerateForFloor,
   consumeAutoGenerate,
@@ -35,12 +44,22 @@ import { applyMessageText, type ApplyMessageResult } from '@/st/messageEdit';
 import { getContext, isAiStoryMessage, type STMessage } from '@/st/context';
 import {
   hasImageTagTrace,
+  imageTagKind,
+  parseImageTagContent,
   parseImageTags,
   replaceImageTagAt,
   serializeImageTag,
   stripImageTags,
+  type ImageTagContent,
 } from '@/st/imageTagRegex';
-import { getTagGenChannel, isCurrentChatExcluded, settings } from '@/state/settings';
+import { hydrateMessage } from '@/floor/hydrate';
+import type { BbiImageStore } from '@/floor/storage';
+import {
+  ensureSelectDrawSettings,
+  getTagGenChannel,
+  isCurrentChatExcluded,
+  settings,
+} from '@/state/settings';
 
 const processed = new Set<string>();
 const running = new Map<string, AbortController>();
@@ -111,7 +130,7 @@ interface RunOptions {
    * slotPlan.buildSlotTaskNote。分析基底同样剔除全部旧 tag,但强制输出恰好 1 张,
    * 且忽略本次 AI 的 changes(首次全量分析已为整楼建过档)。
    */
-  slot?: { seq: number };
+  slot?: { seq: number; instruction?: string };
 }
 
 /** 放弃写入的用户可读原因。文本变化已不在其中——那是正常情况,会 rebase 后照常写入。 */
@@ -176,6 +195,20 @@ function planChangeOps(plan: ImagePlan): PositionedCharOp[] {
   return ops.sort((left, right) => left.sourceLine - right.sourceLine);
 }
 
+/**
+ * 漫画分镜里带 name 的人物:按库把固定外貌补进 caption。MOSS 靠逐字复用同一串词认人,
+ * 交给 AI 抄写迟早会漂;库里查不到的名字原样留着,收进 unknown 交给调用方告警。
+ */
+function bakeComicAppearance(layout: ComicLayout, entries: CharTagEntry[], unknown: Set<string>): void {
+  const byName = new Map(entries.map(entry => [entry.name, entry]));
+  for (const item of layout.items) {
+    if (item.label !== 'character' || !item.name) continue;
+    const entry = byName.get(item.name);
+    if (entry) item.caption = bakeAppearance(item.caption, comicAppearance(entry));
+    else unknown.add(item.name);
+  }
+}
+
 async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> {
   const context = getContext();
   diagnostic('runForFloor:enter', {
@@ -233,6 +266,16 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       true,
       `第 ${slot.seq + 1} 张图片的提示词已不存在（可能已换 swipe 或被编辑），本次没有重写`,
     );
+    return;
+  }
+  // 漫画只提供整楼重新生成:当前方案是漫画,或要重写的这条本身是漫画 tag,都没有按槽位
+  // 重写的协议(卡片上也不给入口,这里兜底)。
+  if (
+    slot &&
+    slotRawTag !== undefined &&
+    (autoTagProfile().comic || imageTagKind(parseImageTagContent(slotRawTag)) === 'comic')
+  ) {
+    abort(floor, 'slot-comic', true, '漫画只支持整楼重新生成，不能单独重写某一页');
     return;
   }
   // 探测口径与按钮层同源(imageTagRegex.hasImageTagTrace):两侧漂移过一次——
@@ -310,6 +353,8 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     const promptOptions = slot
       ? { ...settings.autoTag, minImages: 1, maxImages: 1 }
       : settings.autoTag;
+    // 协议形态开跑时快照一次:写协议、验收与收尾同一份,用户中途拨开关也不会前后不一
+    const profile = autoTagProfile();
     const messages = await buildAutoTagMessages(
       context,
       floor,
@@ -317,7 +362,8 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       memory,
       preparedTarget,
       anchors.text,
-      slot ? buildSlotTaskNote(rawSource, slot.seq) : '',
+      slot ? buildSlotTaskNote(rawSource, slot.seq, undefined, slot.instruction ?? '') : '',
+      profile,
     );
     const channel = getTagGenChannel();
     // 失败重试:请求异常与「返回无法解析/校验不通过」都视为可重试的异常(后者常见于模型没遵守协议);
@@ -337,18 +383,21 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
         // (直接 let 会被 TS 收窄成 null:闭包内的赋值控制流分析看不见。)
         const parsed: { plan: ImagePlan | null } = { plan: null };
         const validate = (raw: string) => {
-          const candidate = parseImagePlan(
-            raw,
-            preparedTarget.segments,
-            promptOptions.minImages,
-            promptOptions.maxImages,
-          );
+          // 漫画不受张数上下限约束(页数由 AI 按内容定),只要求至少一页
+          const candidate = profile.comic
+            ? parseComicPlan(raw, preparedTarget.segments)
+            : parseImagePlan(
+                raw,
+                preparedTarget.segments,
+                promptOptions.minImages,
+                promptOptions.maxImages,
+              );
           // 单槽重写忽略本次 changes,不校验建档 nl —— 校验它会为一份会被丢弃的
-          // changes 白白消耗重试次数。
+          // changes 白白消耗重试次数。NAI 关了自然语言时协议不要 nl,也就不验。
           if (
             !slot &&
-            settings.defaultBackend === 'nai' &&
-            naiSupportsCharacterPrompts(settings.nai.model) &&
+            profile.naiCharPrompts &&
+            profile.nl &&
             candidate.changes.some(change => change.field === 'new' && !change.nl?.trim())
           ) {
             throw new Error('NAI 4.5/V5 建档必须附带 nl 外貌描述');
@@ -412,6 +461,22 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     // @占位符按正文位置替换：变化前图片用旧档，变化位置及之后用新档。
     const unknownNames = new Set<string>();
     for (const image of plan.images) {
+      // 协议只要 tag 时,模型照写的 nl 一律丢掉(ComfyUI 关自然语言同一口径):
+      // 留着它就会照常发送,开关等于没关。渠道锁了方向则统一改记锁定值——出图本就按锁走,
+      // 这里只是让 tag 里记的方向与实际画幅一致。
+      if (!profile.nl) {
+        image.nl = '';
+        for (const character of image.characters) character.nl = '';
+      }
+      if (profile.lockedSize) image.size = profile.lockedSize;
+      if (image.layout) {
+        bakeComicAppearance(
+          image.layout,
+          entriesAtPosition(anchors.entries, effectiveOps, image.sourceLine, lockedNames),
+          unknownNames,
+        );
+        continue;
+      }
       const tagRes = applyPositionedCharRefs(
         image.tag,
         anchors.entries,
@@ -541,7 +606,12 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       recomputeCharTags();
       if (rebaseNote) console.info(`[柏宝绘] 第 ${floor} 楼 tag 位置重定位:${rebaseNote}`);
       if (plan.images.length) {
-        toastr.success(`已在第 ${floor} 楼插入 ${plan.images.length} 个生图 tag`, '柏宝绘');
+        toastr.success(
+          profile.comic
+            ? `已在第 ${floor} 楼插入 ${plan.images.length} 页漫画分镜`
+            : `已在第 ${floor} 楼插入 ${plan.images.length} 个生图 tag`,
+          '柏宝绘',
+        );
       } else if (opts.manual) {
         toastr.info('模型认为本楼没有值得插图的画面', '柏宝绘');
       } else {
@@ -618,8 +688,363 @@ export async function requestFloorTags(floor: number, opts: { replace?: boolean 
  * 分析基底剔除全部旧 tag(AI 不该把 tag 当正文),强制输出 1 张;本楼其它 tag 与图片
  * 一字不动,旧图留在该槽位历史里。本次 AI 输出的 changes 一律忽略(首次全量分析时已建档)。
  */
-export async function requestSlotTag(floor: number, seq: number): Promise<void> {
-  await runForFloor(floor, { manual: true, slot: { seq } });
+export async function requestSlotTag(
+  floor: number,
+  seq: number,
+  instruction = '',
+): Promise<void> {
+  await runForFloor(floor, { manual: true, slot: { seq, instruction } });
+}
+
+export interface SelectionPlanRequest {
+  floor: number;
+  selectedText: string;
+  imageCount: number;
+  instruction?: string;
+  currentDrafts?: ImageTagContent[];
+  signal?: AbortSignal;
+}
+
+/**
+ * 划线生图的第一步（0 生图额度消耗）：
+ * 仅向副 API / 主 API 请求针对划选片段的提示词草稿，并完成角色固定外貌锚定替换，
+ * 不写回楼层正文、不触发图片后端生图。供弹窗预览与反复 AI 修改，也可供「立即生图」直连落盘。
+ */
+export async function generateSelectionTagDrafts(
+  req: SelectionPlanRequest,
+): Promise<ImageTagContent[]> {
+  const context = getContext();
+  if (!context) throw new Error('SillyTavern 还没就绪，请稍后重试');
+  if (!settings.enabled) throw new Error('柏宝绘已停用，请先在插件设置里开启');
+  if (isCurrentChatExcluded()) throw new Error('该角色已被排除，不生成生图 tag');
+
+  const message = context.chat?.[req.floor];
+  if (!isAiStoryMessage(message)) {
+    throw new Error('这一楼不是可插图的剧情楼层（仅支持 AI 剧情楼划线生图）');
+  }
+
+  const profile = autoTagProfile();
+  if (profile.comic) {
+    throw new Error('当前 ComfyUI 整楼漫画方案不支持局部划线生图，请切换为插画方案或 NovelAI 后端');
+  }
+
+  const rawSource = message.mes ?? '';
+  const cleanBase = stripImageTags(rawSource);
+  if (!cleanBase.trim()) {
+    throw new Error('本楼正文为空，没有可分析的内容');
+  }
+
+  const preparedTarget = prepareTargetText(cleanBase, settings.excludes.customStripTags);
+  if (!preparedTarget.segments.length) {
+    throw new Error('本楼正文清洗后没有可分析的叙事段落');
+  }
+
+  const located = locateSelectedSegment(preparedTarget.segments, req.selectedText);
+  if (!located) {
+    throw new Error('无法在正文中定位划选内容');
+  }
+
+  const count = Math.min(4, Math.max(1, Math.floor(Number(req.imageCount)) || 1));
+  const sdConfig = ensureSelectDrawSettings();
+  const scope = sdConfig.contextScope || 'follow_global';
+
+  // 按用户在「划线生图与修改」中选择的上下文范围决定携带多少正文：
+  // - follow_global: 携带全局设置的最近 AI 楼数 + 本楼完整正文（默认）
+  // - current_floor: 不带前序楼层（contextMessages = 1），仅发本楼完整正文
+  // - selection_only: 不带前序楼层，且目标正文仅保留用户划选的那段文字
+  const effectiveTarget =
+    scope === 'selection_only'
+      ? {
+          promptText: `${req.selectedText.trim()} ⟦P1⟧`,
+          segments: [
+            {
+              id: 'P1',
+              sourceLine: located.targetSegment.sourceLine,
+              text: req.selectedText.trim(),
+            },
+          ],
+        }
+      : preparedTarget;
+  const effectiveTargetPosition = scope === 'selection_only' ? 'P1' : located.targetSegment.id;
+  const effectiveCoveredIds = scope === 'selection_only' ? ['P1'] : located.coveredIds;
+  const effectiveContextMessages =
+    scope === 'follow_global' ? settings.autoTag.contextMessages : 1;
+
+  const memory = readBookMemory(
+    req.floor,
+    scope === 'selection_only' ? req.selectedText : rawSource,
+    context.name1,
+  );
+  // 包含本楼已有建档（若有），避免把本楼已建档角色误判为未建档
+  const entriesBefore = charTagsBeforeFloor(req.floor + 1);
+  const lockedNames = lockedCharTagNames();
+  const anchors = resolveCharAnchors(entriesBefore, lockedNames);
+
+  const promptOptions = {
+    ...settings.autoTag,
+    contextMessages: effectiveContextMessages,
+    minImages: count,
+    maxImages: count,
+  };
+  const taskNote = buildSelectionTaskNote({
+    selectedText: req.selectedText,
+    targetPosition: effectiveTargetPosition,
+    coveredIds: effectiveCoveredIds,
+    imageCount: count,
+    rawSource: scope === 'selection_only' ? '' : rawSource,
+    userInstruction: req.instruction,
+    currentDrafts: req.currentDrafts,
+  });
+
+  const messages = await buildAutoTagMessages(
+    context,
+    req.floor,
+    promptOptions,
+    memory,
+    effectiveTarget,
+    anchors.text,
+    taskNote,
+    profile,
+  );
+
+  const channel = getTagGenChannel();
+  const retries = Math.max(0, Math.floor(Number(settings.autoTag.retryCount) || 0));
+  let plan: ImagePlan | null = null;
+  let lastError = '';
+
+  for (let attempt = 0; attempt <= retries && !plan; attempt += 1) {
+    if (req.signal?.aborted) throw new DOMException('已取消生成', 'AbortError');
+    try {
+      const parsed: { plan: ImagePlan | null } = { plan: null };
+      const validate = (raw: string) => {
+        const candidate = parseImagePlan(raw, effectiveTarget.segments, count, count);
+        parsed.plan = candidate;
+      };
+      const source = `划线生图 tag(第 ${req.floor} 楼 · ${count} 张${retries > 0 ? ` · 第 ${attempt + 1} 次` : ''})`;
+      if (channel) {
+        await requestCompletion(channel, messages, {
+          signal: req.signal,
+          source,
+          validate,
+        });
+      } else {
+        await requestViaMainApi(messages, {
+          signal: req.signal,
+          source,
+          validate,
+        });
+      }
+      if (req.signal?.aborted) throw new DOMException('已取消生成', 'AbortError');
+      plan = parsed.plan;
+    } catch (error) {
+      if (req.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+        throw new DOMException('已取消生成', 'AbortError');
+      }
+      lastError = error instanceof Error ? error.message : String(error);
+      console.warn(`[柏宝绘] 第 ${req.floor} 楼划线生图第 ${attempt + 1}/${retries + 1} 次失败`, error);
+    }
+  }
+
+  if (!plan || !plan.images.length) {
+    throw new Error(lastError || 'AI 未返回有效的生图 tag');
+  }
+
+  const planOps = planChangeOps(plan);
+  const effectiveOps = lockedNames.size
+    ? planOps.filter(item => !lockedNames.has(item.op.name))
+    : planOps;
+
+  const out: ImageTagContent[] = [];
+  for (const image of plan.images) {
+    if (!profile.nl) {
+      image.nl = '';
+      for (const ch of image.characters) ch.nl = '';
+    }
+    if (profile.lockedSize) image.size = profile.lockedSize;
+
+    const tagRes = applyPositionedCharRefs(
+      image.tag,
+      anchors.entries,
+      effectiveOps,
+      image.sourceLine,
+      'tag',
+      lockedNames,
+    );
+    const finalTag = tagRes.text || image.tag;
+    const finalNl = image.nl
+      ? applyPositionedCharRefs(
+          image.nl,
+          anchors.entries,
+          effectiveOps,
+          image.sourceLine,
+          'nl',
+          lockedNames,
+        ).text
+      : '';
+    const finalChars = image.characters.map(character => ({
+      name: character.name,
+      tag: applyPositionedCharRefs(
+        character.tag,
+        anchors.entries,
+        effectiveOps,
+        image.sourceLine,
+        'tag',
+        lockedNames,
+      ).text,
+      nl: character.nl
+        ? applyPositionedCharRefs(
+            character.nl,
+            anchors.entries,
+            effectiveOps,
+            image.sourceLine,
+            'nl',
+            lockedNames,
+          ).text
+        : '',
+    }));
+
+    out.push({
+      tag: finalTag,
+      nl: finalNl,
+      negative: image.negative,
+      characters: finalChars,
+      size: image.size,
+    });
+  }
+
+  return out;
+}
+
+export interface CommitSelectionOptions {
+  chatId: string;
+  floor: number;
+  swipeId: number | null;
+  expectedMessage?: STMessage;
+  selectedText: string;
+  contents: ImageTagContent[];
+  /** true = 落盘后立即触发这些新卡片自动出图；false = 仅插入 tag 卡片（0 额度消耗，之后可在卡片手动点生成）。 */
+  triggerGenerate: boolean;
+}
+
+/**
+ * 划线生图的第二步：把确认好的 1～N 张 `<bbi_image>` 插入划选段落下方，
+ * 完整保留本楼原有全部 `<bbi_image>` 并顺移后续卡片的 `slotSeq` 历史指针，使旧图零丢失。
+ */
+export async function commitSelectionTagsToFloor(opts: CommitSelectionOptions): Promise<boolean> {
+  const context = getContext();
+  if (!context) {
+    toastr.error('SillyTavern 上下文不可用', '柏宝绘');
+    return false;
+  }
+  const message = context.chat?.[opts.floor];
+  if (!message) {
+    toastr.warning('目标楼层已不存在，生图 tag 未写入', '柏宝绘');
+    return false;
+  }
+  const validContents = opts.contents.filter(c => c.tag.trim().length > 0);
+  if (!validContents.length) {
+    toastr.warning('没有可写入的有效生图 tag', '柏宝绘');
+    return false;
+  }
+
+  const markSwipeId = message.swipe_id ?? 0;
+  const snapshotHolder: { value: ReturnType<typeof injectSelectionTagsPreservingExisting> } = {
+    value: null,
+  };
+
+  // 先基于当前文本预演计算插入槽位，若需立即出图则在水合前挂好 force 标记
+  const preview = injectSelectionTagsPreservingExisting(
+    message.mes ?? '',
+    opts.selectedText,
+    validContents,
+    settings.excludes.customStripTags,
+  );
+  if (!preview) {
+    toastr.warning('无法定位划选段落在正文中的位置，未写入生图 tag', '柏宝绘');
+    return false;
+  }
+
+  if (opts.triggerGenerate) {
+    for (const seq of preview.insertedSeqs) {
+      markForAutoGenerate(opts.chatId, opts.floor, markSwipeId, seq, 'force');
+    }
+  }
+
+  const currentStore = (message.extra?.[BBI_IMAGE_EXTRA_KEY] ?? null) as BbiImageStore | null;
+  const shiftedStore = shiftImageStoreSlotsForInsertion(
+    currentStore,
+    markSwipeId,
+    preview.insertSeqStart,
+    validContents.length,
+  );
+
+  let result: ApplyMessageResult;
+  try {
+    result = await applyMessageText(
+      opts.floor,
+      currentText => {
+        snapshotHolder.value = injectSelectionTagsPreservingExisting(
+          currentText,
+          opts.selectedText,
+          validContents,
+          settings.excludes.customStripTags,
+        );
+        return snapshotHolder.value ? snapshotHolder.value.nextText : null;
+      },
+      opts.chatId,
+      opts.swipeId,
+      opts.expectedMessage ?? message,
+      shiftedStore !== undefined && shiftedStore !== currentStore
+        ? { key: BBI_IMAGE_EXTRA_KEY, value: shiftedStore }
+        : undefined,
+    );
+  } catch (error) {
+    if (opts.triggerGenerate) {
+      for (const seq of preview.insertedSeqs) {
+        consumeAutoGenerate(opts.chatId, opts.floor, markSwipeId, seq);
+      }
+    }
+    toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
+    return false;
+  }
+
+  if (result !== 'saved') {
+    if (opts.triggerGenerate) {
+      for (const seq of preview.insertedSeqs) {
+        consumeAutoGenerate(opts.chatId, opts.floor, markSwipeId, seq);
+      }
+    }
+    toastr.warning(ABANDON_REASON[result] ?? '本次没有写入生图 tag', '柏宝绘');
+    return false;
+  }
+
+  // 若 CAS 落盘瞬间的插入点相比预演发生了偏移，补齐实际 seq 的自动出图标记
+  if (opts.triggerGenerate && snapshotHolder.value) {
+    const actualSeqs = new Set<number>(snapshotHolder.value.insertedSeqs);
+    for (const preSeq of preview.insertedSeqs) {
+      if (!actualSeqs.has(preSeq)) {
+        consumeAutoGenerate(opts.chatId, opts.floor, markSwipeId, preSeq);
+      }
+    }
+    for (const actSeq of actualSeqs) {
+      markForAutoGenerate(opts.chatId, opts.floor, markSwipeId, actSeq, 'force');
+    }
+  }
+
+  hydrateMessage(opts.floor, context);
+  setTimeout(() => {
+    const later = getContext();
+    if (!later || later.getCurrentChatId?.() !== opts.chatId) return;
+    hydrateMessage(opts.floor, later);
+  }, 100);
+
+  toastr.success(
+    opts.triggerGenerate
+      ? `已在划选段落插入 ${validContents.length} 张生图卡片并开始生图`
+      : `已在划选段落插入 ${validContents.length} 个生图 tag（可在卡片上随时点生成）`,
+    '柏宝绘 · 划线生图',
+  );
+  return true;
 }
 
 /** 中止某楼在途的 tag 请求(全量分析与单槽重写共用同一把「每楼一把」的锁)。 */

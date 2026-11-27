@@ -1,6 +1,10 @@
 /**
- * 检测更新:对比本地版本与远端 GitHub 仓库 manifest.json 的版本,
- * 有新版本则提示用户,确认后走 ST 扩展更新 API 自动更新并刷新。
+ * 检测更新：从当前扩展实际部署目录下的 manifest.json 读取 homePage（支持用户自己的 GitHub Fork 仓库），
+ * 仅当 homePage 明确指向自定义 GitHub 仓库（而非原作者 baibai-git 上游仓）时才检查远端 manifest.json；
+ * 这样改版用户：
+ * 1. 本地解压安装时不会误报上游原版更新、不会误把改版覆盖回原版；
+ * 2. 上传到自己的 GitHub 仓库并把 manifest.json 的 homePage 改成自己的仓库地址后，
+ *    使用者既能在酒馆「扩展 → 管理扩展」里一键更新，也能在柏宝绘设置页右上角正常检测并一键更新。
  */
 
 import { getContext } from '@/st/context';
@@ -8,7 +12,7 @@ import { PLUGIN_VERSION } from '@/version';
 import { reactive } from 'vue';
 
 const CURRENT_VERSION = PLUGIN_VERSION;
-const REMOTE_MANIFEST_URL = 'https://raw.githubusercontent.com/baibai-git/ST-BaiBai-Image/main/manifest.json';
+const UPSTREAM_ORIGIN_REPO = 'baibai-git/st-baibai-image';
 
 export const updateState = reactive({
   current: CURRENT_VERSION,
@@ -34,12 +38,48 @@ export function isNewer(a: string, b: string): boolean {
   return false;
 }
 
+/**
+ * 将 GitHub 仓库主页 URL 转为 raw manifest.json 地址；
+ * 若仍指向原作者 baibai-git 仓库（尚未改成改版自己的 GitHub 地址），返回空串跳过远端比对，
+ * 防止改版用户被提示「更新」后意外拉取未同步改版逻辑的仓库。
+ */
+export function resolveRemoteManifestUrl(homePage: string, branch = 'main'): string {
+  const trimmed = homePage.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
+  const match = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/#?]+)/i);
+  if (!match) return '';
+  const owner = match[1];
+  const repo = match[2];
+  if (`${owner}/${repo}`.toLowerCase() === UPSTREAM_ORIGIN_REPO) {
+    return '';
+  }
+  return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/manifest.json`;
+}
+
+async function readLocalHomePage(): Promise<{ homePage: string; branch?: string }> {
+  try {
+    const localManifestUrl = new URL('../manifest.json', import.meta.url).href;
+    const resp = await fetch(`${localManifestUrl}?t=${Date.now()}`, { cache: 'no-store' });
+    if (!resp.ok) return { homePage: '' };
+    const data = (await resp.json()) as { homePage?: string; branch?: string };
+    return {
+      homePage: typeof data.homePage === 'string' ? data.homePage : '',
+      branch: typeof data.branch === 'string' && data.branch.trim() ? data.branch.trim() : 'main',
+    };
+  } catch {
+    return { homePage: '' };
+  }
+}
+
 async function readRemoteVersion(): Promise<string> {
   try {
+    const { homePage, branch } = await readLocalHomePage();
+    const remoteUrl = resolveRemoteManifestUrl(homePage, branch || 'main');
+    if (!remoteUrl) return '';
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(`${REMOTE_MANIFEST_URL}?t=${Date.now()}`, {
+      const response = await fetch(`${remoteUrl}?t=${Date.now()}`, {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal,
@@ -63,6 +103,8 @@ export async function checkForUpdate(force = false): Promise<void> {
     if (latest) {
       updateState.latest = latest;
       updateState.available = isNewer(latest, CURRENT_VERSION);
+    } else {
+      updateState.available = false;
     }
     checkedThisSession = true;
   } finally {
@@ -77,7 +119,7 @@ function extensionFolderName(): string {
     const markerIndex = path.indexOf(marker);
     if (markerIndex >= 0) {
       const folder = path.slice(markerIndex + marker.length).split('/')[0];
-      if (folder) return folder;
+      if (folder) return decodeURIComponent(folder);
     }
   } catch {
     // 解析失败时回退固定目录名。
