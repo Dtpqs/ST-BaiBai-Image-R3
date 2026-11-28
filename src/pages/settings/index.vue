@@ -599,7 +599,7 @@ async function confirmUpdate() {
     <!-- 总开关:整个插件的主控。全页唯一的大号滑动开关,与下方各项的小复选框拉开层级。 -->
     <div class="bbi-master" :class="{ 'is-off': !settings.enabled }">
       <span class="bbi-master-spine" aria-hidden="true"></span>
-      <span class="bbi-master-title">柏宝绘·二创R3 · 文生图</span>
+      <span class="bbi-master-title">柏宝绘·二创冬雪版 · 文生图</span>
       <button
         type="button"
         role="switch"

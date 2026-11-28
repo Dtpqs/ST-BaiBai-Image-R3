@@ -17,6 +17,7 @@ const HOST_ID = 'bbi-app-host';
 
 export interface LightboxOptions {
   src: string;
+  favoritePath?: string;
   prompt?: string;
   filename?: string;
   /** 提供了才显示删除按钮;点删除先关灯箱再回调。 */
@@ -45,6 +46,7 @@ export function openLightbox(options: LightboxOptions): void {
   render(
     h(Lightbox, {
       src: options.src,
+      favoritePath: options.favoritePath,
       prompt: options.prompt,
       filename: options.filename,
       deletable: !!options.onDelete,

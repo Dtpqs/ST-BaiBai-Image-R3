@@ -5,7 +5,7 @@ import { deleteUploadedFile, uploadBase64File } from '@/floor/upload';
 import type { GenerationMeta } from '@/generationMeta';
 import { getContext, type STContext, type STMessage } from '@/st/context';
 import { deleteUserImage, uploadUserImage } from '@/st/images';
-import { settings } from '@/state/settings';
+import { removeFavoriteImages, settings } from '@/state/settings';
 
 /**
  * 楼层卡片结果存储层（DESIGN-FLOOR-UI.md §7）。
@@ -477,6 +477,7 @@ export async function saveImageResult(
 export async function deleteImageFileOnly(path: string): Promise<void> {
   const target = normalizeImagePath(path);
   await deleteUserImage(target);
+  removeFavoriteImages([target]);
   const sidecar = sidecarPathFor(target);
   if (!sidecar) return;
   try {
@@ -520,6 +521,7 @@ export async function deleteImageResult(
   });
   if (!removed) return false;
   if (/^\/?user\/images\//.test(pathToDelete)) {
+    removeFavoriteImages([pathToDelete]);
     try {
       await deleteUserImage(pathToDelete);
     } catch (error) {

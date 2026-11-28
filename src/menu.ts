@@ -14,9 +14,9 @@ export function injectMenuButton() {
 
     const $item = $(`
       <div class="extension_container interactable" tabindex="0">
-        <a id="${MENU_ITEM_ID}" class="list-group-item" href="#" title="柏宝绘·二创R3">
+        <a id="${MENU_ITEM_ID}" class="list-group-item" href="#" title="柏宝绘·二创冬雪版">
           <i class="fa-solid fa-palette"></i>
-          <span>柏宝绘·二创R3</span>
+          <span>柏宝绘·二创冬雪版</span>
         </a>
       </div>
     `);

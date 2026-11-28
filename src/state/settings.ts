@@ -26,6 +26,7 @@ import {
   vibeFingerprint,
   vibeMetaFromData,
 } from '@/backends/vibeStore';
+import { normalizeImagePath } from '@/floor/missingImages';
 import { getContext } from '@/st/context';
 import { reactive, watch } from 'vue';
 
@@ -255,10 +256,29 @@ export interface NaiVibe {
  * 渠道级与方案级旧字段不再参与出图,避免同一份词出现多层覆盖。
  */
 export type NaiBoundParams = Pick<NaiPlan, 'model' | 'sampler' | 'steps' | 'scale' | 'cfgRescale' | 'noiseSchedule' | 'seed' | 'varietyBoost' | 'portraitSize' | 'landscapeSize'>;
+
+/** 快捷 Vibe 组内的单条成员引用：独立覆盖强度（undefined = 实时读取 Vibe 库内数值）。 */
+export interface NaiQuickVibeItem {
+  vibeId: string;
+  /** 独立设定的强度（0–1）；未设置时跟随 Vibe 库内原值。 */
+  strength?: number;
+}
+
+/** 一套自定义的「快捷 Vibe 组」：包含多张 Vibe 与各自独立强度，可启用至方案或绑定到画师串。 */
+export interface NaiQuickVibeGroup {
+  id: string;
+  name: string;
+  items: NaiQuickVibeItem[];
+}
+
 export interface NaiArtistPreset {
   boundParams?: NaiBoundParams;
   /** 可选绑定的导演模式 ID；选中该画师串时顶栏导演模式自动跟随切换（空串或未设置 = 不联动）。 */
   boundDirectorMode?: string;
+  /** 可选绑定的快捷 Vibe 组 ID；选中该画师串时自动将该组 Vibe 与独立强度应用到方案。 */
+  boundQuickVibeGroupId?: string;
+  /** 画师串标签（最多 2 个，非空去重字符串）。 */
+  tags?: string[];
   id: string;
   /** 显示名(下拉列表与切换用;允许重名,以 id 为键)。 */
   name: string;
@@ -362,6 +382,11 @@ export interface NaiPlan extends SizePair {
    */
   vibeIds: string[];
   /**
+   * 本方案对单张 Vibe 单独设定的参考强度覆盖表（vibeId → 0–1）。
+   * 未记录在此表中的 Vibe 出图时自动实时抓取 Vibe 库内的 strength。
+   */
+  vibeStrengths?: Record<string, number>;
+  /**
    * 生成自然语言(仅 4.5/V5 有意义,默认开):开 = 自动 tag 为 Base 与每个角色
    * 写英文 nl;关 = 只写 tag。与 ComfyUI 方案的同名开关同一口径——**只管 AI 写不写,
    * 不管发不发**:tag 里已有的 nl 照常发送(想对比就清掉 nl 或「AI 重写提示词」)。
@@ -394,6 +419,10 @@ export interface NaiSettings {
    * 每个用户的设备上,以后想调都得做指纹迁移。
    */
   artistPresets: NaiArtistPreset[];
+  /** 全局画师串标签列表（与串内标签保持一致，供标签管理与快捷筛选使用）。 */
+  artistTags?: string[];
+  /** 自定义「快捷 Vibe 组」列表（每组可含多张 Vibe 与独立强度，可绑定画师串）。 */
+  quickVibeGroups?: NaiQuickVibeGroup[];
   /** Vibe 库索引；正文存在 ST user/files，设置中不存大 Base64。 */
   vibes: NaiVibe[];
   /** 出图方案库。**不变式:恒非空**(至少一条,见 normalizeNai 收尾兜底)。 */
@@ -1179,6 +1208,8 @@ export interface ImageSettings {
   excludes: ExcludesSettings;
   /** 落盘存储行为(新图格式)。 */
   storage: StoragePrefs;
+  /** 图库收藏夹索引（仅保存归一化图片路径，不额外复制存储图片文件）。 */
+  favoriteImages: string[];
 }
 
 // extension_settings 里的命名空间键。
@@ -1411,6 +1442,17 @@ export function newNaiEndpoint(name = '新接入点'): NaiEndpoint {
 const DEFAULT_NAI_PLAN_NAME = '默认方案';
 
 let naiPlanSeq = 0;
+let quickVibeGroupSeq = 0;
+
+/** 新建一套空的快捷 Vibe 组（id 前缀 qvg_）。 */
+export function newNaiQuickVibeGroup(name = '快捷 Vibe 组'): NaiQuickVibeGroup {
+  quickVibeGroupSeq += 1;
+  return {
+    id: `qvg_${Date.now()}_${quickVibeGroupSeq}`,
+    name,
+    items: [],
+  };
+}
 
 /**
  * 新建一套方案:官方接入点 + V5 + 不用画师串 + 正/负面词跟随官方 + 官方前端的采样默认。
@@ -1435,6 +1477,7 @@ export function newNaiPlan(name = DEFAULT_NAI_PLAN_NAME): NaiPlan {
     varietyBoost: true,
     normalizeRefStrength: true,
     vibeIds: [],
+    vibeStrengths: {},
     naturalLanguage: true,
     orientationLock: 'auto',
     portraitSize: DEFAULT_PORTRAIT_SIZE,
@@ -1452,6 +1495,8 @@ function naiDefaults(): NaiSettings {
     // 用户库为空:库里只有用户自己建的条目,官方推荐的那条是内置只读条目
     // (BUILTIN_NAI_ARTISTS),不进 settings。
     artistPresets: [],
+    artistTags: [],
+    quickVibeGroups: [],
     vibes: [],
     plans: [plan],
     activePlanId: plan.id,
@@ -1504,6 +1549,7 @@ function defaults(): ImageSettings {
     },
     excludes: excludesDefaults(),
     storage: { saveAsJpeg: true },
+    favoriteImages: [],
   };
 }
 
@@ -1684,6 +1730,7 @@ export function activeNaiEndpoint(): NaiEndpoint {
 export function effectiveNai(plan: NaiPlan = activeNaiPlan()): NaiRunConfig {
   const ep = naiEndpointFor(plan);
   const picked = new Set(plan.vibeIds);
+  const overrides = plan.vibeStrengths ?? {};
   return {
     naturalLanguage: plan.naturalLanguage,
     endpointId: ep.id,
@@ -1701,7 +1748,14 @@ export function effectiveNai(plan: NaiPlan = activeNaiPlan()): NaiRunConfig {
     seed: plan.seed,
     varietyBoost: plan.varietyBoost,
     normalizeRefStrength: plan.normalizeRefStrength,
-    vibes: settings.nai.vibes.filter(v => picked.has(v.id)),
+    vibes: settings.nai.vibes
+      .filter(v => picked.has(v.id))
+      .map(v => {
+        const override = overrides[v.id];
+        return typeof override === 'number' && Number.isFinite(override)
+          ? { ...v, strength: clampVibeStrength(override, v.strength) }
+          : v;
+      }),
     portraitSize: plan.portraitSize,
     landscapeSize: plan.landscapeSize,
   };
@@ -1994,9 +2048,48 @@ function foldLegacyNegative(o: LegacyNaiRaw, model: NaiModel): string {
   return [legacy, naiDefaultUndesired(model)].filter(Boolean).join(', ');
 }
 
+export const MAX_ARTIST_TAGS = 2;
+
+export function normalizeArtistTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const t = item.trim();
+    if (!t || out.includes(t)) continue;
+    out.push(t);
+    if (out.length >= MAX_ARTIST_TAGS) break;
+  }
+  return out;
+}
+
+export function normalizeQuickVibeGroup(raw: unknown, seq: number): NaiQuickVibeGroup | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Partial<NaiQuickVibeGroup>;
+  const id = typeof o.id === 'string' && o.id ? o.id : `qvg_${Date.now()}_${seq}`;
+  const name = typeof o.name === 'string' && o.name.trim() ? o.name.trim() : `快捷 Vibe 组 ${seq + 1}`;
+  const seen = new Set<string>();
+  const items: NaiQuickVibeItem[] = [];
+  if (Array.isArray(o.items)) {
+    for (const rawItem of o.items) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const it = rawItem as Partial<NaiQuickVibeItem>;
+      if (typeof it.vibeId !== 'string' || !it.vibeId || seen.has(it.vibeId)) continue;
+      seen.add(it.vibeId);
+      const hasStrength = typeof it.strength === 'number' && Number.isFinite(it.strength);
+      items.push({
+        vibeId: it.vibeId,
+        ...(hasStrength ? { strength: clampVibeStrength(it.strength) } : {}),
+      });
+    }
+  }
+  return { id, name, items };
+}
+
 /** 单条配方清洗:缺字段/类型不符逐项回退;prompt 允许空串(空槽位不是垃圾数据)。 */
 function normalizeArtistPreset(raw: unknown, seq: number): NaiArtistPreset {
   const o = (raw ?? {}) as Partial<NaiArtistPreset>;
+  const tags = normalizeArtistTags(o.tags);
   return {
     id: typeof o.id === 'string' && o.id ? o.id : `art_${Date.now()}_${seq}`,
     name: typeof o.name === 'string' && o.name ? o.name : `画师串 ${seq + 1}`,
@@ -2009,6 +2102,11 @@ function normalizeArtistPreset(raw: unknown, seq: number): NaiArtistPreset {
       typeof o.boundDirectorMode === 'string' && o.boundDirectorMode.trim()
         ? o.boundDirectorMode.trim()
         : undefined,
+    boundQuickVibeGroupId:
+      typeof o.boundQuickVibeGroupId === 'string' && o.boundQuickVibeGroupId.trim()
+        ? o.boundQuickVibeGroupId.trim()
+        : undefined,
+    tags: tags.length ? tags : undefined,
     // 可选键:非字符串/空串一律视为无预览(不落 undefined 以外的脏数据)
     previewPath:
       typeof o.previewPath === 'string' && o.previewPath ? o.previewPath : undefined,
@@ -2115,6 +2213,18 @@ function normalizeNaiPlanFields(o: LegacyNaiRaw, base: NaiPlan): NaiPlan {
     vibeIds: Array.isArray(o.vibeIds)
       ? Array.from(new Set(o.vibeIds.filter((id): id is string => typeof id === 'string' && !!id)))
       : [],
+    vibeStrengths: (() => {
+      const rawMap = (o as Partial<NaiPlan>).vibeStrengths;
+      const out: Record<string, number> = {};
+      if (rawMap && typeof rawMap === 'object') {
+        for (const [vid, val] of Object.entries(rawMap)) {
+          if (vid && typeof val === 'number' && Number.isFinite(val)) {
+            out[vid] = clampVibeStrength(val);
+          }
+        }
+      }
+      return out;
+    })(),
     // 老配置缺这两个字段:回落默认 = 开着自然语言、不锁方向,即改动前的行为
     naturalLanguage: typeof o.naturalLanguage === 'boolean' ? o.naturalLanguage : base.naturalLanguage,
     orientationLock: normalizeOrientationLock(o.orientationLock),
@@ -2192,6 +2302,38 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
   // 画师串悬空则清成空串(= 不使用):回落会给用户静默换一套画风,而下拉显示的
   // 也正是那一条(看起来就是自己设的),几乎无法排查。
   const vibeIdSet = new Set(vibes.map(v => v.id));
+
+  // 快捷 Vibe 组清洗 + 剔除已删的 vibeId
+  const rawQuickGroups: unknown[] = Array.isArray((o as Partial<NaiSettings>).quickVibeGroups)
+    ? ((o as Partial<NaiSettings>).quickVibeGroups as unknown[])
+    : [];
+  const quickVibeGroups: NaiQuickVibeGroup[] = [];
+  rawQuickGroups.forEach((rawG, idx) => {
+    const g = normalizeQuickVibeGroup(rawG, idx);
+    if (!g) return;
+    g.items = g.items.filter(item => vibeIdSet.has(item.vibeId));
+    quickVibeGroups.push(g);
+  });
+  const quickGroupIdSet = new Set(quickVibeGroups.map(g => g.id));
+
+  // 全局画师串标签列表：合并显式存储的标签与各画师串身上的标签，保持单份无冗余真源
+  const tagSet = new Set<string>();
+  const rawArtistTags = (o as Partial<NaiSettings>).artistTags;
+  if (Array.isArray(rawArtistTags)) {
+    for (const t of rawArtistTags) {
+      if (typeof t === 'string' && t.trim()) tagSet.add(t.trim());
+    }
+  }
+  for (const preset of artistPresets) {
+    if (preset.boundQuickVibeGroupId && !quickGroupIdSet.has(preset.boundQuickVibeGroupId)) {
+      preset.boundQuickVibeGroupId = undefined;
+    }
+    if (preset.tags) {
+      for (const t of preset.tags) tagSet.add(t);
+    }
+  }
+  const artistTags = [...tagSet];
+
   for (const plan of plans) {
     if (!endpoints.some(e => e.id === plan.endpointId)) plan.endpointId = endpoints[0].id;
     if (
@@ -2202,6 +2344,15 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
       plan.artistId = '';
     }
     plan.vibeIds = plan.vibeIds.filter(id => vibeIdSet.has(id));
+    if (plan.vibeStrengths) {
+      const cleaned: Record<string, number> = {};
+      for (const [vid, val] of Object.entries(plan.vibeStrengths)) {
+        if (vibeIdSet.has(vid)) cleaned[vid] = val;
+      }
+      plan.vibeStrengths = cleaned;
+    } else {
+      plan.vibeStrengths = {};
+    }
   }
 
   const activePlanId =
@@ -2212,6 +2363,8 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
   return {
     endpoints,
     artistPresets,
+    artistTags,
+    quickVibeGroups,
     vibes,
     plans,
     activePlanId,
@@ -2398,6 +2551,16 @@ function normalize(raw: unknown): ImageSettings {
   merged.storage = {
     saveAsJpeg: typeof rs.saveAsJpeg === 'boolean' ? rs.saveAsJpeg : d.storage.saveAsJpeg,
   };
+  merged.favoriteImages = Array.isArray(r.favoriteImages)
+    ? Array.from(
+      new Set(
+        r.favoriteImages
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .map(normalizeImagePath)
+          .filter(Boolean),
+      ),
+    )
+    : [];
   return merged;
 }
 
@@ -2427,6 +2590,7 @@ function applyInto(target: ImageSettings, src: ImageSettings): void {
   target.autoTag = src.autoTag;
   target.excludes = src.excludes;
   target.storage = src.storage;
+  target.favoriteImages = src.favoriteImages;
 }
 
 /* —— 渠道共享存储:与柏宝书等「柏宝」插件共用同一份渠道列表 ——
@@ -2785,11 +2949,83 @@ export function setActiveDirectorMode(modeId: string): void {
   dp.activeModeId = isValidDirectorModeId(dp, modeId) ? modeId : 'default';
 }
 
+export function ensureQuickVibeGroups(): NaiQuickVibeGroup[] {
+  if (!Array.isArray(settings.nai.quickVibeGroups)) {
+    settings.nai.quickVibeGroups = [];
+  }
+  return settings.nai.quickVibeGroups;
+}
+
+export function ensureArtistTags(): string[] {
+  if (!Array.isArray(settings.nai.artistTags)) {
+    settings.nai.artistTags = [];
+  }
+  return settings.nai.artistTags;
+}
+
+/** 将一套快捷 Vibe 组的成员与独立强度覆盖应用到指定方案（不动 Vibe 库本身）。 */
+export function applyQuickVibeGroupToPlan(p: NaiPlan, group: NaiQuickVibeGroup): void {
+  const validVibeIds = new Set(settings.nai.vibes.map(v => v.id));
+  const nextIds: string[] = [];
+  const nextStrengths: Record<string, number> = {};
+  for (const item of group.items) {
+    if (!validVibeIds.has(item.vibeId) || nextIds.includes(item.vibeId)) continue;
+    nextIds.push(item.vibeId);
+    if (typeof item.strength === 'number' && Number.isFinite(item.strength)) {
+      nextStrengths[item.vibeId] = clampVibeStrength(item.strength);
+    }
+  }
+  p.vibeIds = nextIds;
+  p.vibeStrengths = nextStrengths;
+}
+
+/** 图库收藏索引：只记录归一化图片路径，零冗余复制。 */
+export function isFavoriteImage(path: string): boolean {
+  if (!path) return false;
+  const norm = normalizeImagePath(path);
+  return !!norm && settings.favoriteImages.includes(norm);
+}
+
+export function setFavoriteImage(path: string, favorited: boolean): boolean {
+  const norm = normalizeImagePath(path);
+  if (!norm) return false;
+  const idx = settings.favoriteImages.indexOf(norm);
+  if (favorited && idx < 0) {
+    settings.favoriteImages.push(norm);
+    return true;
+  }
+  if (!favorited && idx >= 0) {
+    settings.favoriteImages.splice(idx, 1);
+    return false;
+  }
+  return idx >= 0;
+}
+
+export function toggleFavoriteImage(path: string): boolean {
+  return setFavoriteImage(path, !isFavoriteImage(path));
+}
+
+export function removeFavoriteImages(paths: Iterable<string>): number {
+  const toRemove = new Set<string>();
+  for (const p of paths) {
+    const norm = normalizeImagePath(p);
+    if (norm) toRemove.add(norm);
+  }
+  if (!toRemove.size) return 0;
+  const before = settings.favoriteImages.length;
+  settings.favoriteImages = settings.favoriteImages.filter(p => !toRemove.has(p));
+  return before - settings.favoriteImages.length;
+}
+
 export function selectNaiArtist(p: NaiPlan, id: string): void {
   p.artistId = id;
   const artist = naiArtistFor(p);
   const bound = artist?.boundParams;
   if (bound) Object.assign(p, captureNaiParams(normalizeNaiPlan({ ...p, ...bound }, 0)));
+  if (artist?.boundQuickVibeGroupId) {
+    const qg = ensureQuickVibeGroups().find(g => g.id === artist.boundQuickVibeGroupId);
+    if (qg) applyQuickVibeGroupToPlan(p, qg);
+  }
   if (artist?.boundDirectorMode) {
     const dp = ensureDirectorPresets();
     if (isValidDirectorModeId(dp, artist.boundDirectorMode)) {

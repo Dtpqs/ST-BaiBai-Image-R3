@@ -355,6 +355,11 @@
   color: var(--bbi-accent-ink);
 }
 
+/* 已收藏态:金色星标 */
+.bbi-fab--fav {
+  color: #f6c453;
+}
+
 /* ——— 翻页器:叠在图片右下角的胶囊 ——— */
 
 .bbi-figure__pager {

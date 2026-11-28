@@ -36,7 +36,16 @@ import {
 } from '@/floor/storage';
 import { isTagPlanning } from '@/floor/tagPlanState';
 import { formatGenerationMeta } from '@/generationMeta';
-import { activeComfyPreset, activeNaiPlan, activeOrientationLock, imageDisplayMaxHeight, settings, type ComfyKind } from '@/state/settings';
+import {
+  activeComfyPreset,
+  activeNaiPlan,
+  activeOrientationLock,
+  imageDisplayMaxHeight,
+  isFavoriteImage,
+  settings,
+  toggleFavoriteImage,
+  type ComfyKind,
+} from '@/state/settings';
 import { beginImage, failImage, finishImage, safeHistory } from '@/state/history';
 import { copyText } from '@/st/clipboard';
 import { getContext } from '@/st/context';
@@ -423,10 +432,22 @@ function openImage(): void {
   const at = { messageId: props.messageId, swipeId: props.swipeId };
   openLightbox({
     src: entry.path,
+    favoritePath: entry.path,
     prompt: lightboxPrompt.value,
     filename: downloadFileName(entry),
     onDelete: () => void removeEntry(entry, at),
   });
+}
+
+const currentFavorited = computed(() =>
+  shownEntry.value ? isFavoriteImage(shownEntry.value.path) : false,
+);
+
+function toggleFavoriteCurrent(): void {
+  const entry = shownEntry.value;
+  if (!entry) return;
+  const nowFav = toggleFavoriteImage(entry.path);
+  toastr.success(nowFav ? '已加入图库收藏' : '已取消收藏', '图库');
 }
 
 /**
@@ -654,6 +675,17 @@ onMounted(() => {
             @click="menuOpen = false; generate()"
           >
             <Icon name="refresh" :size="15" />
+          </button>
+          <button
+            v-if="shownEntry"
+            class="bbi-fab"
+            :class="{ 'bbi-fab--fav': currentFavorited }"
+            type="button"
+            :title="currentFavorited ? '取消收藏' : '收藏到图库'"
+            :aria-pressed="currentFavorited"
+            @click="menuOpen = false; toggleFavoriteCurrent()"
+          >
+            <Icon :name="currentFavorited ? 'star-fill' : 'star'" :size="15" />
           </button>
           <button
             v-if="shownEntry"

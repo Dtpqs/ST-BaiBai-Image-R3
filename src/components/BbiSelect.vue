@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue';
 import { modalHost } from '@/state/ui';
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
 
 /**
  * 自绘下拉选择(替代原生 <select>):触发器与弹出菜单都跟随 --bbi-* 主题,
  * 选项可带图标;与设置页的 bbi-select-row 行布局配套。
  *
- * 菜单为什么 Teleport 到 modalHost 而不是就地绝对定位:
- * 设置项都在 Collapsible(overflow:hidden)与 .bbi-body 滚动容器里,就地定位会被裁剪
- * (柏宝书踩过同款坑)。modalHost 是 .bbi-root 直接子级,菜单用视口级 fixed 定位,
- * 由触发器的 getBoundingClientRect 推算,下方空间不足时向上翻。
- * 窗口元素平时无 transform(仅移动端拖动抽屉时临时有),fixed 相对视口成立。
+ * 菜单 Teleport 到 modalHost(.bbi-root 直接子级),用视口级 fixed 定位。
  *
- * 交互:点外部 / Esc / 滚动 / 缩放关闭;↑↓ 移动高亮,Enter/Space 选中,Home/End 跳首尾。
+ * 【关键定位约束】
+ * 1. 朝向定位一律用 `top` 像素坐标(不再用 `bottom: window.innerHeight - rect.top`),
+ *    因为移动端地址栏/输入法收放或 CSS transform 包含块会让 `window.innerHeight` 与
+ *    实际 fixed 包含块高度不一致,导致列表最底部的向上翻转菜单直接飞到屏幕外看不见!
+ *    用 `top = Math.max(VIEWPORT_MARGIN, rect.top - actualMenuH - MENU_GAP)` 只依赖真实测得的 `rect.top`,
+ *    无论在 PC 还是手机任何位置都 100% 紧贴按钮正上方!
+ * 2. 外部滚动时实时重算坐标跟随(而非一滚就关掉菜单),彻底消除底部边缘轻微滚动/焦点重排误关菜单。
  */
 const props = defineProps<{
   modelValue: string;
@@ -36,48 +38,79 @@ const MENU_GAP = 4;
 const MENU_MAX_HEIGHT = 240;
 const VIEWPORT_MARGIN = 8;
 
+function updateMenuPosition() {
+  const el = trigger.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  // 若触发器已被折叠隐藏(宽高为 0),直接收起菜单
+  if (rect.width === 0 && rect.height === 0) {
+    closeMenu();
+    return;
+  }
+  const vHeight = document.documentElement.clientHeight || window.innerHeight;
+  const vWidth = document.documentElement.clientWidth || window.innerWidth;
+
+  const estimated = Math.min(MENU_MAX_HEIGHT, props.options.length * 34 + 10);
+  const below = vHeight - rect.bottom - MENU_GAP - VIEWPORT_MARGIN;
+  const above = rect.top - MENU_GAP - VIEWPORT_MARGIN;
+  const upward = below < estimated && above > below;
+
+  const maxH = Math.max(96, Math.min(MENU_MAX_HEIGHT, upward ? above : below));
+  const measuredH = menu.value?.offsetHeight ?? 0;
+  const menuH = measuredH > 0 ? Math.min(measuredH, maxH) : Math.min(estimated, maxH);
+  const topPx = upward
+    ? Math.max(VIEWPORT_MARGIN, rect.top - menuH - MENU_GAP)
+    : Math.min(vHeight - VIEWPORT_MARGIN - 44, rect.bottom + MENU_GAP);
+
+  const widthPx = Math.max(110, rect.width);
+  const safeLeft = Math.max(
+    VIEWPORT_MARGIN,
+    Math.min(rect.left, vWidth - widthPx - VIEWPORT_MARGIN),
+  );
+
+  menuStyle.value = {
+    left: `${Math.round(safeLeft)}px`,
+    top: `${Math.round(topPx)}px`,
+    bottom: 'auto',
+    width: `${Math.round(widthPx)}px`,
+    maxHeight: `${Math.round(maxH)}px`,
+  };
+}
+
 function openMenu() {
   const el = trigger.value;
   if (!el || open.value) return;
-  const rect = el.getBoundingClientRect();
-  // 估算菜单高度决定朝向:下方不够且上方更宽裕就向上翻
-  const estimated = Math.min(MENU_MAX_HEIGHT, props.options.length * 34 + 10);
-  const below = window.innerHeight - rect.bottom - MENU_GAP - VIEWPORT_MARGIN;
-  const upward = below < estimated && rect.top - VIEWPORT_MARGIN > below;
-  const space = upward ? rect.top - MENU_GAP - VIEWPORT_MARGIN : below;
-  menuStyle.value = {
-    left: `${rect.left}px`,
-    width: `${rect.width}px`,
-    maxHeight: `${Math.max(96, Math.min(MENU_MAX_HEIGHT, space))}px`,
-    ...(upward
-      ? { top: 'auto', bottom: `${window.innerHeight - rect.top + MENU_GAP}px` }
-      : { top: `${rect.bottom + MENU_GAP}px`, bottom: 'auto' }),
-  };
+  updateMenuPosition();
   activeIndex.value = Math.max(
     0,
     props.options.findIndex(o => o.value === props.modelValue),
   );
   open.value = true;
-  document.addEventListener('mousedown', onDocMousedown, true);
+  void nextTick(() => {
+    if (open.value) updateMenuPosition();
+  });
+  document.addEventListener('pointerdown', onDocPointerdown, true);
   document.addEventListener('keydown', onDocKeydown, true);
-  // 菜单是视口级 fixed,不随内容滚动;滚动/缩放时直接关掉,比重算位置干净。
-  // (菜单最高 240px、选项就几个,自身几乎不会出现内部滚动,故不排除菜单内滚动。)
-  document.addEventListener('scroll', closeOnViewportChange, true);
-  window.addEventListener('resize', closeOnViewportChange);
+  document.addEventListener('scroll', onDocScroll, true);
+  window.addEventListener('resize', updateMenuPosition);
 }
 
 function closeMenu(restoreFocus = false) {
   if (!open.value) return;
   open.value = false;
-  document.removeEventListener('mousedown', onDocMousedown, true);
+  document.removeEventListener('pointerdown', onDocPointerdown, true);
   document.removeEventListener('keydown', onDocKeydown, true);
-  document.removeEventListener('scroll', closeOnViewportChange, true);
-  window.removeEventListener('resize', closeOnViewportChange);
-  if (restoreFocus) trigger.value?.focus();
+  document.removeEventListener('scroll', onDocScroll, true);
+  window.removeEventListener('resize', updateMenuPosition);
+  if (restoreFocus) trigger.value?.focus({ preventScroll: true });
 }
 
-function closeOnViewportChange() {
-  closeMenu();
+function onDocScroll(event: Event) {
+  if (menu.value && (event.target === menu.value || event.composedPath().includes(menu.value))) {
+    return;
+  }
+  // 外部容器滚动时实时更新位置跟随，不再粗暴秒关导致底部条目点不开
+  updateMenuPosition();
 }
 
 function toggle() {
@@ -90,8 +123,7 @@ function pick(option: { value: string }) {
   closeMenu(true);
 }
 
-function onDocMousedown(event: MouseEvent) {
-  // composedPath 穿透 shadow root;点到触发器或菜单内部都不算外部
+function onDocPointerdown(event: PointerEvent) {
   const path = event.composedPath();
   if (trigger.value && path.includes(trigger.value)) return;
   if (menu.value && path.includes(menu.value)) return;
@@ -108,7 +140,6 @@ function onDocKeydown(event: KeyboardEvent) {
   if (!open.value) return;
   const count = props.options.length;
   if (event.key === 'Escape') {
-    // 捕获阶段拦截,只关菜单,别触发窗口级 Esc(关整个面板)
     event.preventDefault();
     event.stopPropagation();
     closeMenu(true);
@@ -141,8 +172,7 @@ onBeforeUnmount(() => closeMenu());
 </script>
 
 <template>
-  <!-- 根类名不能叫 bbi-select:base.css 里那个类是给美化原生 <select> 用的,
-       带背景图三角 + padding-right,撞上会在触发器右边多画一个三角 -->
+  <!-- 根类名不能叫 bbi-select:base.css 里那个类是给美化原生 <select> 用的 -->
   <div class="bbi-select-box">
     <button
       ref="trigger"
@@ -151,7 +181,7 @@ onBeforeUnmount(() => closeMenu());
       aria-haspopup="listbox"
       :aria-expanded="open"
       :aria-label="ariaLabel"
-      @click="toggle"
+      @click.stop="toggle"
       @keydown="onTriggerKeydown"
     >
       <span class="bbi-select-current">
@@ -162,7 +192,14 @@ onBeforeUnmount(() => closeMenu());
     </button>
 
     <Teleport :to="modalHost" :disabled="!modalHost">
-      <ul v-if="open" ref="menu" class="bbi-select-menu" role="listbox" :style="menuStyle">
+      <ul
+        v-if="open"
+        ref="menu"
+        class="bbi-select-menu"
+        role="listbox"
+        :style="menuStyle"
+        @click.stop
+      >
         <li
           v-for="(option, i) in options"
           :key="option.value"
@@ -171,7 +208,8 @@ onBeforeUnmount(() => closeMenu());
           role="option"
           :aria-selected="option.value === modelValue"
           @mouseenter="activeIndex = i"
-          @click="pick(option)"
+          @pointerdown.prevent
+          @click.stop="pick(option)"
         >
           <Icon v-if="option.icon" :name="option.icon" :size="14" />
           <span class="bbi-select-option-label">{{ option.label }}</span>
@@ -241,11 +279,7 @@ onBeforeUnmount(() => closeMenu());
 /* 菜单 Teleport 到 modalHost(scoped 样式在同 shadow root 内照常生效) */
 .bbi-select-menu {
   position: fixed;
-  /* 10003:高于普通弹窗遮罩(10001)与叠加层遮罩(10002)。
-     本组件现在也用在弹窗内部(渠道弹窗的「思考强度」),菜单与遮罩会同时存在;
-     同级时靠「后插入者胜出」能侥幸盖住,但删除确认那类 -top 遮罩(10002)会反压菜单,
-     故显式抬高,不依赖插入顺序。 */
-  z-index: 10003;
+  z-index: 10060;
   margin: 0;
   padding: 4px;
   list-style: none;

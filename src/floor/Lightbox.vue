@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
 import Icon from '@/components/Icon.vue';
 import { saveImageFile } from '@/floor/download';
+import { isFavoriteImage, toggleFavoriteImage } from '@/state/settings';
 import { copyText } from '@/st/clipboard';
 import { modalHost } from '@/state/ui';
 
@@ -31,6 +32,8 @@ import { modalHost } from '@/state/ui';
 
 const props = defineProps<{
   src: string;
+  /** 收藏索引使用的归一化/原始路径（未传则默认使用 src）。 */
+  favoritePath?: string;
   /** 提示词原文(复制用);空则不显示复制按钮。 */
   prompt?: string;
   /** 下载文件名。 */
@@ -132,6 +135,14 @@ function save(): void {
   saveImageFile(props.src, props.filename);
 }
 
+const favTarget = computed(() => props.favoritePath || props.src);
+const favorited = computed(() => isFavoriteImage(favTarget.value));
+
+function onToggleFavorite(): void {
+  const nowFav = toggleFavoriteImage(favTarget.value);
+  toastr?.success?.(nowFav ? '已加入图库收藏' : '已取消收藏', '图库');
+}
+
 const promptText = computed(() => (props.prompt ?? '').trim());
 </script>
 
@@ -143,6 +154,16 @@ const promptText = computed(() => (props.prompt ?? '').trim());
     <!-- 遮罩自身承接关闭点击;图片与操作栏 stop 掉,避免误关 -->
     <div class="bbi-lightbox" @click="emit('close')">
       <div class="bbi-lightbox__bar" @click.stop>
+        <button
+          class="bbi-lb-btn"
+          :class="{ 'bbi-lb-btn--fav': favorited }"
+          type="button"
+          :title="favorited ? '取消收藏' : '收藏到图库'"
+          :aria-pressed="favorited"
+          @click="onToggleFavorite"
+        >
+          <Icon :name="favorited ? 'star-fill' : 'star'" :size="18" />
+        </button>
         <button class="bbi-lb-btn" type="button" title="保存图片" @click="save">
           <Icon name="download" :size="18" />
         </button>
@@ -247,6 +268,12 @@ const promptText = computed(() => (props.prompt ?? '').trim());
   background: var(--bbi-danger);
   border-color: var(--bbi-danger);
   color: #fff;
+}
+
+.bbi-lb-btn--fav {
+  color: #f6c453;
+  border-color: oklch(0.84 0.14 85 / 0.55);
+  background: oklch(0.84 0.14 85 / 0.16);
 }
 
 /* 居中不用 justify-content/align-items:center:放大后图片比容器宽时,flex 居中

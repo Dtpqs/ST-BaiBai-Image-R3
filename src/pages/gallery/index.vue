@@ -11,6 +11,7 @@ import { mapLimit } from '@/pool';
 import { getContext } from '@/st/context';
 import { formatPromptText, parseImageTagContent } from '@/st/imageTagRegex';
 import { ARTIST_PREVIEW_FOLDER, listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
+import { isFavoriteImage, removeFavoriteImages, settings } from '@/state/settings';
 import { computed, onMounted, ref } from 'vue';
 
 /**
@@ -69,6 +70,17 @@ const error = ref('');
 /** 部分目录读取失败的条数:整页不失败,但要如实说明少了几组。 */
 const partialFailed = ref(0);
 const query = ref('');
+/** 副标签页：'all' = 全部图库，'favorites' = 已收藏（仅读取索引过滤，不额外存文件） */
+const subTab = ref<'all' | 'favorites'>('all');
+
+function switchSubTab(tab: 'all' | 'favorites'): void {
+  if (subTab.value === tab) return;
+  subTab.value = tab;
+  if (selecting.value) {
+    selecting.value = false;
+    selected.value = new Set();
+  }
+}
 
 /**
  * 静态路由 /user/images/* 服务端做 decodeURIComponent(users.js createRouteHandler),
@@ -296,13 +308,34 @@ const totalSizeText = computed(() => {
   return bytes ? formatBytes(bytes) : '';
 });
 
-const filtered = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  if (!q) return groups.value;
-  return groups.value.filter(group => group.name.toLowerCase().includes(q));
+const favoriteKeySet = computed(() => new Set(settings.favoriteImages));
+
+/** 按当前副标签页（图库 / 已收藏）过滤后的角色分组；已收藏同样按角色卡分列，零额外图片副本 */
+const tabGroups = computed<GalleryGroup[]>(() => {
+  if (subTab.value === 'all') return groups.value;
+  const favSet = favoriteKeySet.value;
+  if (!favSet.size) return [];
+  return groups.value
+    .map(g => ({ ...g, images: g.images.filter(img => favSet.has(img.key)) }))
+    .filter(g => g.images.length > 0);
 });
 
-const totalImages = computed(() => groups.value.reduce((n, g) => n + g.images.length, 0));
+const totalFavoriteCount = computed(() => {
+  const favSet = favoriteKeySet.value;
+  if (!favSet.size) return 0;
+  return groups.value.reduce(
+    (sum, g) => sum + g.images.filter(img => favSet.has(img.key)).length,
+    0,
+  );
+});
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  if (!q) return tabGroups.value;
+  return tabGroups.value.filter(group => group.name.toLowerCase().includes(q));
+});
+
+const totalImages = computed(() => tabGroups.value.reduce((n, g) => n + g.images.length, 0));
 
 /* 默认折叠,仅记录手动展开的分组。旧 collapsed 列表不能反推哪些组是手动展开的。 */
 const EXPANDED_KEY = 'bbi.ui.galleryExpanded.v1';
@@ -476,6 +509,14 @@ async function deleteSelected(): Promise<void> {
   }
 }
 
+function unfavoriteSelected(): void {
+  if (!selectedCount.value || deleting.value) return;
+  const count = removeFavoriteImages(selected.value);
+  selected.value = new Set();
+  selecting.value = false;
+  if (count) toastr.success(`已取消收藏 ${count} 张图片`, '图库');
+}
+
 /** 正在取侧写的那张图(点击后到灯箱打开之间,给个转圈别让人以为没点上)。 */
 const pending = ref('');
 
@@ -497,14 +538,33 @@ async function open(image: GalleryImage): Promise<void> {
       pending.value = '';
     }
   }
-  openLightbox({ src: image.src, filename: image.download, prompt: prompt ?? '' });
+  openLightbox({ src: image.src, favoritePath: image.key, filename: image.download, prompt: prompt ?? '' });
 }
 </script>
 
 <template>
   <section class="bbi-page">
     <div class="bbi-page-head">
-      <h2 class="bbi-title bbi-title-sub">图库</h2>
+      <div class="gal-head-tabs">
+        <button
+          type="button"
+          class="gal-subtab"
+          :class="{ 'is-on': subTab === 'all' }"
+          @click="switchSubTab('all')"
+        >
+          图库
+        </button>
+        <button
+          type="button"
+          class="gal-subtab"
+          :class="{ 'is-on': subTab === 'favorites' }"
+          @click="switchSubTab('favorites')"
+        >
+          <Icon :name="subTab === 'favorites' ? 'star-fill' : 'star'" :size="14" class="gal-subtab-star" />
+          已收藏
+          <span v-if="totalFavoriteCount" class="gal-subtab-badge">{{ totalFavoriteCount }}</span>
+        </button>
+      </div>
       <button class="gal-icon-btn" type="button" title="重新读取" :disabled="loading" @click="load">
         <Icon name="refresh" />
       </button>
@@ -518,23 +578,21 @@ async function open(image: GalleryImage): Promise<void> {
         class="bbi-btn bbi-btn-sm gal-select-toggle"
         :class="{ 'is-on': selecting }"
         type="button"
-        :disabled="!groups.length"
-        :title="selecting ? '退出选择' : '选择图片以批量删除'"
+        :disabled="!tabGroups.length"
+        :title="selecting ? '退出选择' : '选择图片以批量管理'"
         @click="toggleSelecting"
       >
         <Icon :name="selecting ? 'close' : 'checklist'" />
         {{ selecting ? '退出选择' : '选择' }}
       </button>
       <span class="gal-count">
-        {{ groups.length }} 位角色 · {{ totalImages }} 张<template v-if="totalSizeText">
+        {{ tabGroups.length }} 位角色 · {{ totalImages }} 张<template v-if="totalSizeText && subTab === 'all'">
           · {{ totalSizeText }}<span v-if="measuring" class="gal-measuring">+</span>
         </template>
       </span>
     </div>
 
-    <!-- 选择态操作条:紧跟工具条、sticky 吸顶。
-         放这里而非列表末尾:呼出它的「选择」钮就在上一行,一按就看见(摆到底部的话,
-         角色多时按下去屏幕上什么都不动,像没生效);吸顶又保证往下翻多久都还在。 -->
+    <!-- 选择态操作条:紧跟工具条、sticky 吸顶。 -->
     <div v-if="selecting" class="gal-actionbar">
       <span class="gal-actionbar-count">已选 {{ selectedCount }} 张</span>
       <button
@@ -544,6 +602,16 @@ async function open(image: GalleryImage): Promise<void> {
         @click="selected = new Set()"
       >
         清空
+      </button>
+      <button
+        v-if="subTab === 'favorites'"
+        class="bbi-btn bbi-btn-sm"
+        type="button"
+        :disabled="!selectedCount || deleting"
+        @click="unfavoriteSelected"
+      >
+        <Icon name="star" />
+        取消收藏
       </button>
       <button
         class="bbi-btn bbi-btn-sm bbi-btn-danger"
@@ -573,10 +641,16 @@ async function open(image: GalleryImage): Promise<void> {
       <button class="bbi-btn bbi-btn-sm" type="button" @click="load"><Icon name="refresh" /> 重试</button>
     </div>
 
-    <div v-else-if="!groups.length" class="gal-state">
-      <Icon name="gallery" :size="34" />
-      <p class="gal-state-title">还没有图片</p>
-      <p class="gal-state-hint">在聊天里生成图片后，会按角色自动归类到这里。</p>
+    <div v-else-if="!tabGroups.length" class="gal-state">
+      <Icon :name="subTab === 'favorites' ? 'star' : 'gallery'" :size="34" />
+      <p class="gal-state-title">{{ subTab === 'favorites' ? '还没有收藏的图片' : '还没有图片' }}</p>
+      <p class="gal-state-hint">
+        {{
+          subTab === 'favorites'
+            ? '在聊天正文图片的操作菜单或点开图片放大后点击星标，即可按角色归类收藏到这里（仅存索引，不占额外空间）。'
+            : '在聊天里生成图片后，会按角色自动归类到这里。'
+        }}
+      </p>
     </div>
 
     <p v-else-if="!filtered.length" class="gal-state-inline">没有匹配「{{ query }}」的角色。</p>
@@ -638,6 +712,13 @@ async function open(image: GalleryImage): Promise<void> {
                     @click="onThumbClick(image)"
                   >
                     <img class="gal-img" :src="image.src" :alt="`${group.name} 的生成图`" loading="lazy" />
+                    <span
+                      v-if="!selecting && subTab === 'all' && isFavoriteImage(image.key)"
+                      class="gal-fav-mark"
+                      aria-hidden="true"
+                    >
+                      <Icon name="star-fill" :size="12" />
+                    </span>
                     <!-- 勾选角标:只在选择态出现,选中时填充主色 -->
                     <span v-if="selecting" class="gal-check" aria-hidden="true">
                       <Icon v-if="selected.has(image.key)" name="check" :size="13" />
@@ -664,6 +745,66 @@ async function open(image: GalleryImage): Promise<void> {
 </template>
 
 <style scoped>
+/* —— 题首副标签页切换（图库 / 已收藏） —— */
+.gal-head-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gal-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--bbi-radius-pill);
+  background: transparent;
+  color: var(--bbi-ink-muted);
+  font-family: var(--bbi-font-sans);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--bbi-dur) var(--bbi-ease),
+    background var(--bbi-dur) var(--bbi-ease),
+    border-color var(--bbi-dur) var(--bbi-ease);
+}
+.gal-subtab:hover {
+  color: var(--bbi-ink);
+  background: var(--bbi-surface-2);
+}
+.gal-subtab.is-on {
+  color: var(--bbi-ink);
+  background: var(--bbi-surface);
+  border-color: var(--bbi-line-strong);
+}
+.gal-subtab-star {
+  color: #e6ad2b;
+}
+.gal-subtab-badge {
+  padding: 0 6px;
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-accent-soft);
+  color: var(--bbi-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.gal-fav-mark {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: oklch(0 0 0 / 0.5);
+  color: #f6c453;
+  pointer-events: none;
+}
+
 /* —— 题首右侧刷新 —— */
 .gal-icon-btn {
   flex: 0 0 auto;

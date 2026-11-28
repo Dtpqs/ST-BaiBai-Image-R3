@@ -1,19 +1,26 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { matchArtist } from '@/backends/naiArtistLib';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { collectAllArtistTags, matchArtist } from '@/backends/naiArtistLib';
 import { BUILTIN_NAI_ARTISTS } from '@/backends/nai';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import ArtistTile from '@/pages/backend/panels/ArtistTile.vue';
-import { selectNaiArtist, activeNaiPlan, naiArtistFor, newNaiArtist, settings, type NaiArtistPreset, type NaiPlan } from '@/state/settings';
+import {
+  activeNaiPlan,
+  ensureArtistTags,
+  naiArtistFor,
+  newNaiArtist,
+  selectNaiArtist,
+  settings,
+  type NaiArtistPreset,
+  type NaiPlan,
+} from '@/state/settings';
 
 /**
  * 给一套方案挑画师串(方案编辑里点「画风」那一行唤起)。
  *
- * 只做「选」:点一张就写进方案并关窗。改名、换预览图、删除都在设置面板的画师串库里
- * (NaiArtistLibrary.vue)——挑的时候卡片上摆一排编辑钮,只会让「点哪里是选」变得含糊。
- *
- * 卡片与库共用 ArtistTile(有图显示图,没图把画师串铺成封面)。库可能上百条,顶部常驻搜索。
+ * 只做「选」:点一张就写进方案并关窗。
+ * 同步支持按名称、标签或画师串内容搜索，并带最多两行自适应折叠的标签胶囊筛选栏。
  */
 
 const props = defineProps<{ open: boolean; planId: string }>();
@@ -24,14 +31,66 @@ function close() {
 }
 
 const search = ref('');
+const activeTag = ref('');
+const tagsExpanded = ref(false);
+const tagsOverflowing = ref(false);
+const tagListEl = ref<HTMLElement | null>(null);
 
-// 每次打开回到干净状态:上一次的搜索词留着,下次打开会以为库里只剩这几条
+let resizeObs: ResizeObserver | null = null;
+
+function measureTagOverflow() {
+  const el = tagListEl.value;
+  if (!el) {
+    tagsOverflowing.value = false;
+    return;
+  }
+  // 折叠态 max-height 为两行(~54px)，scrollHeight 超出 clientHeight + 2 即存在第三行以上
+  if (!tagsExpanded.value) {
+    tagsOverflowing.value = el.scrollHeight > el.clientHeight + 2;
+  }
+}
+
 watch(
   () => props.open,
-  open => {
-    if (open) search.value = '';
+  async open => {
+    if (open) {
+      search.value = '';
+      activeTag.value = '';
+      tagsExpanded.value = false;
+      await nextTick();
+      measureTagOverflow();
+      if (tagListEl.value && typeof ResizeObserver !== 'undefined') {
+        resizeObs?.disconnect();
+        resizeObs = new ResizeObserver(() => measureTagOverflow());
+        resizeObs.observe(tagListEl.value);
+      }
+    } else {
+      resizeObs?.disconnect();
+      resizeObs = null;
+    }
   },
 );
+
+onBeforeUnmount(() => {
+  resizeObs?.disconnect();
+  resizeObs = null;
+});
+
+const allTags = computed(() =>
+  collectAllArtistTags(ensureArtistTags(), settings.nai.artistPresets),
+);
+
+watch(allTags, async () => {
+  if (activeTag.value && !allTags.value.includes(activeTag.value)) {
+    activeTag.value = '';
+  }
+  await nextTick();
+  measureTagOverflow();
+});
+
+function toggleTagFilter(tag: string) {
+  activeTag.value = activeTag.value === tag ? '' : tag;
+}
 
 /** 目标方案:指定的那套;已被删 → 当前方案(弹窗关着时也恒有对象可读)。 */
 const targetPlan = computed<NaiPlan>(
@@ -49,7 +108,9 @@ const items = computed<PickItem[]>(() => [
   ...BUILTIN_NAI_ARTISTS.map(p => ({ preset: p, builtin: true })),
   ...settings.nai.artistPresets.map(p => ({ preset: p, builtin: false })),
 ]);
-const filtered = computed(() => items.value.filter(i => matchArtist(i.preset, search.value)));
+const filtered = computed(() =>
+  items.value.filter(i => matchArtist(i.preset, search.value, activeTag.value)),
+);
 
 function pick(id: string) {
   selectNaiArtist(targetPlan.value, id);
@@ -79,12 +140,41 @@ function createAndPick() {
           v-model="search"
           class="bbi-input pk-search"
           type="search"
-          placeholder="搜索名称或画师串内容…"
+          placeholder="搜索名称,标签或画师串内容…"
           spellcheck="false"
           aria-label="搜索画师串"
         />
         <button class="bbi-btn bbi-btn-sm" type="button" title="新建一条空白画师串并用在本方案" @click="createAndPick">
           <Icon name="plus" :size="12" /> 新建
+        </button>
+      </div>
+
+      <!-- 标签胶囊筛选栏：1行占1行，最多默认展示2行，超出在末尾提供展开/收起 -->
+      <div v-if="allTags.length" class="pk-tags-bar">
+        <div
+          ref="tagListEl"
+          class="pk-tags-list"
+          :class="{ 'is-collapsed': !tagsExpanded }"
+        >
+          <button
+            v-for="t in allTags"
+            :key="t"
+            type="button"
+            class="pk-tag-chip"
+            :class="{ 'is-on': activeTag === t }"
+            @click="toggleTagFilter(t)"
+          >
+            {{ t }}
+          </button>
+        </div>
+        <button
+          v-if="tagsOverflowing || tagsExpanded"
+          type="button"
+          class="pk-tags-more"
+          @click="tagsExpanded = !tagsExpanded"
+        >
+          {{ tagsExpanded ? '收起' : '展开全部' }}
+          <Icon name="chevron" :size="11" :class="{ 'is-open': tagsExpanded }" />
         </button>
       </div>
 
@@ -116,15 +206,15 @@ function createAndPick() {
             @click="pick(item.preset.id)"
           />
         </div>
-        <p v-if="!filtered.length && search.trim()" class="pk-empty">没有匹配「{{ search }}」的画师串。</p>
+        <p v-if="!filtered.length && (search.trim() || activeTag)" class="pk-empty">
+          没有匹配的画师串。
+        </p>
       </div>
     </div>
   </ModalMask>
 </template>
 
 <style scoped>
-/* 比通用弹窗宽一档装网格;固定高度,网格区内滚,头与搜索条钉住。
-   .bbi-modal 默认 overflow-y:auto,这里改为 hidden,滚动交给 .pk-scroll。 */
 .pk-modal {
   max-width: 720px;
   height: 82vh;
@@ -141,6 +231,75 @@ function createAndPick() {
   flex: 1 1 auto;
   min-width: 0;
   padding: 6px 10px;
+}
+
+/* 标签胶囊栏：默认最多显示 2 行（单行高 22px + gap 5px = 2行 49px），只有 1 行时高度自适应仅 1 行 */
+.pk-tags-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.pk-tags-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pk-tags-list.is-collapsed {
+  max-height: 49px;
+  overflow: hidden;
+}
+.pk-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--bbi-line-strong);
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-surface-2);
+  color: var(--bbi-ink-soft);
+  font-family: var(--bbi-font-sans);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color var(--bbi-dur) var(--bbi-ease),
+    background var(--bbi-dur) var(--bbi-ease),
+    color var(--bbi-dur) var(--bbi-ease);
+}
+.pk-tag-chip:hover {
+  border-color: var(--bbi-accent);
+  color: var(--bbi-accent);
+}
+.pk-tag-chip.is-on {
+  border-color: var(--bbi-accent);
+  background: var(--bbi-accent);
+  color: var(--bbi-accent-ink);
+  font-weight: 600;
+}
+.pk-tags-more {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--bbi-radius-sm);
+  background: transparent;
+  color: var(--bbi-accent);
+  font-family: var(--bbi-font-sans);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pk-tags-more:hover {
+  background: var(--bbi-accent-soft);
+}
+.pk-tags-more :deep(.bbi-icon.is-open) {
+  transform: rotate(180deg);
 }
 
 .pk-scroll {
@@ -212,7 +371,6 @@ function createAndPick() {
   color: var(--bbi-accent);
 }
 
-/* 借用的「看起来全局」的类名:只在别的组件 scoped 块里声明,故连 base 规则一起补一份 */
 .bbi-icon-mini {
   flex: 0 0 auto;
   display: inline-flex;
