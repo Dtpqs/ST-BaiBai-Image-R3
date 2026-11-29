@@ -36,6 +36,7 @@ const emit = defineEmits<{
   (e: 'cancel-generate'): void;
   (e: 'commit', payload: { contents: ImageTagContent[]; triggerGenerate: boolean }): void;
   (e: 'close'): void;
+  (e: 'minimize'): void;
 }>();
 
 const open = ref(false);
@@ -84,7 +85,7 @@ watch(
 watch(
   () => props.closing,
   val => {
-    if (val) open.value = false;
+    open.value = !val;
   },
 );
 
@@ -185,15 +186,20 @@ function commit(triggerGenerate: boolean): void {
   });
 }
 
+function requestMinimize(): void {
+  if (props.committing) return;
+  emit('minimize');
+}
+
 function requestClose(): void {
   if (props.committing) return;
   emit('close');
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || props.closing) return;
   event.stopPropagation();
-  requestClose();
+  requestMinimize();
 }
 
 onMounted(() => {
@@ -209,7 +215,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ModalMask :open="open" top-layer @close="requestClose">
+  <ModalMask :open="open" top-layer @close="requestMinimize">
     <div
       class="bbi-modal sdm-modal"
       role="dialog"
@@ -221,7 +227,7 @@ onBeforeUnmount(() => {
           <span class="bbi-modal-title">划线生图 · 预览与修改</span>
           <span class="sdm-floor-pill">第 {{ floor }} 楼 · 当前 0 生图消耗</span>
         </div>
-        <button class="bbi-icon-mini" type="button" title="关闭" @click="requestClose">
+        <button class="bbi-icon-mini" type="button" title="收起预览，后台继续请求" aria-label="收起预览" :disabled="committing" @click="requestMinimize">
           <Icon name="close" />
         </button>
       </header>

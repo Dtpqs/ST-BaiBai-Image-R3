@@ -54,7 +54,7 @@ function makeVibe(id: string, name: string, strength: number, fingerprint = `fp_
   };
 }
 
-describe('柏宝绘·二创冬雪版 v0.0.2 新增功能核验', () => {
+describe('柏宝绘·二创冬雪版 v0.0.3 新增功能核验', () => {
   beforeEach(() => {
     uploadMock.mockReset();
     settings.nai.artistPresets = [];
@@ -66,8 +66,8 @@ describe('柏宝绘·二创冬雪版 v0.0.2 新增功能核验', () => {
     settings.favoriteImages = [];
   });
 
-  it('版本号已更新为 0.0.2', () => {
-    expect(PLUGIN_VERSION).toBe('0.0.2');
+  it('版本号已更新为 0.0.3', () => {
+    expect(PLUGIN_VERSION).toBe('0.0.3');
   });
 
   it('画师串标签：匹配搜索、最多2个限制、同名并入去重、同步删除', () => {

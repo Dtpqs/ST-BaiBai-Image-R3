@@ -2,6 +2,7 @@ import { h, render } from 'vue';
 import { commitSelectionTagsToFloor, generateSelectionTagDrafts } from '@/autoTag/runner';
 import SelectionDrawModal from '@/floor/SelectionDrawModal.vue';
 import { backendStatus } from '@/generate';
+import { parkSelectionPreview, clearSelectionPreview, resumeSelectionPreview, selectionPreviewPending } from '@/state/selectionPreview';
 import { ensureSelectDrawSettings, isCurrentChatExcluded, settings } from '@/state/settings';
 import { getContext, isAiStoryMessage, type STMessage } from '@/st/context';
 import type { ImageTagContent } from '@/st/imageTagRegex';
@@ -21,7 +22,6 @@ import type { ImageTagContent } from '@/st/imageTagRegex';
 const HOST_ID = 'bbi-app-host';
 const FLOAT_ID = 'bbi-select-draw-bar';
 const FLOAT_STYLE_ID = 'bbi-select-draw-style';
-const LEAVE_MS = 160;
 
 export interface BoxRect {
   left: number;
@@ -446,6 +446,11 @@ function scheduleSelectionCheck(delayMs: number): void {
 }
 
 async function onFloatButtonActivate(): Promise<void> {
+  // 只有显式开始新一轮选择操作才恢复旧预览，避免新任务覆盖未确认草稿。
+  if (selectionPreviewPending()) {
+    resumeSelectionPreview();
+    return;
+  }
   if (floatBusy || !activeSnapshot) return;
   const snapshot = { ...activeSnapshot };
   const ctx = getContext();
@@ -519,6 +524,8 @@ function openSelectionDrawModal(params: {
 }): void {
   const root = document.getElementById(HOST_ID)?.shadowRoot;
   if (!root) return;
+  // 恢复尚未确认的预览，避免新划选覆盖旧草稿。
+  if (resumeSelectionPreview()) return;
   closeActiveModal?.();
 
   const container = document.createElement('div');
@@ -532,19 +539,30 @@ function openSelectionDrawModal(params: {
   let closing = false;
   let closed = false;
   let abortController: AbortController | null = null;
-
+  const previewLabel = () => generatingTags ? 'Tag 生成中…' : errorText ? 'Tag 请求失败，点击查看' : drafts.length ? 'Tag 草稿待查看' : '返回 Tag 预览';
+  const resume = () => {
+    if (closed) return;
+    clearSelectionPreview(resume);
+    closing = false;
+    paint();
+  };
+  // 保留组件实例中的手改内容、修改要求和当前分镜，只隐藏遮罩。
+  const minimize = () => {
+    if (closed || committing) return;
+    closing = true;
+    parkSelectionPreview(resume, previewLabel());
+    paint();
+  };
+  // 只有明确放弃、提交成功或打开另一预览时销毁任务。
   const close = () => {
-    if (closeActiveModal !== close) return;
-    closeActiveModal = null;
+    if (closed) return;
+    if (closeActiveModal === close) closeActiveModal = null;
+    clearSelectionPreview(resume);
     abortController?.abort();
     abortController = null;
-    closing = true;
-    paint();
-    setTimeout(() => {
-      closed = true;
-      render(null, container);
-      container.remove();
-    }, LEAVE_MS);
+    closed = true;
+    render(null, container);
+    container.remove();
   };
   closeActiveModal = close;
 
@@ -582,6 +600,7 @@ function openSelectionDrawModal(params: {
       if (abortController === controller) abortController = null;
       generatingTags = false;
       paint();
+      if (!closed && closing) parkSelectionPreview(resume, previewLabel());
     }
   };
 
@@ -623,6 +642,7 @@ function openSelectionDrawModal(params: {
             else paint();
           });
         },
+        onMinimize: minimize,
         onClose: () => {
           if (!committing) close();
         },

@@ -238,6 +238,9 @@ describe('selection-based image generation & book-excerpt collision avoidance', 
   });
 
   it('defaults selectDraw.contextScope to follow_global and normalizes all 3 scopes', () => {
+    expect(selectDrawDefaults().showOrb).toBe(false);
+    expect(normalizeSelectDraw({ showOrb: true }).showOrb).toBe(true);
+    expect(normalizeSelectDraw({ showOrb: false }).showOrb).toBe(false);
     expect(selectDrawDefaults().contextScope).toBe('follow_global');
     expect(normalizeSelectDraw({}).contextScope).toBe('follow_global');
     expect(normalizeSelectDraw({ contextScope: 'current_floor' }).contextScope).toBe('current_floor');

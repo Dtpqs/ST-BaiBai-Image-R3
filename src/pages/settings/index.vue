@@ -825,6 +825,12 @@ async function confirmUpdate() {
           在聊天楼层正文里划选一段文字时，自动浮出「生图」小按钮（已专门做避让兼容，不会遮挡书摘等划线插件）。
         </p>
 
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">显示划线生图悬浮球</span>
+          <input v-model="selectDraw.showOrb" type="checkbox" class="bbi-checkbox" />
+        </label>
+        <p class="bbi-field-hint">常驻显示独立的 Tag 预览恢复入口，与本体悬浮球可分别开关或同时显示。关闭此入口后，仍可划选正文并点击「划线生图」返回尚未确认的草稿。</p>
+
         <label class="bbi-num-row">
           <span class="bbi-field-label">划线生图张数</span>
           <input

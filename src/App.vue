@@ -1,12 +1,21 @@
 <script setup lang="ts">
 import DirectorModeCapsule from '@/components/DirectorModeCapsule.vue';
 import DirectorModeEditorModal from '@/components/DirectorModeEditorModal.vue';
+import FloatingOrb from '@/components/FloatingOrb.vue';
 import Icon from '@/components/Icon.vue';
 import NavBar from '@/components/NavBar.vue';
-import FloatingOrb from '@/components/FloatingOrb.vue';
 import { getPage } from '@/pages/registry';
+import { selectionPreviewLabel, resumeSelectionPreview } from '@/state/selectionPreview';
+import { ensureSelectDrawSettings } from '@/state/settings';
 import { closePanel, cycleTheme, lastOpenedAt, modalHost, THEMES, ui } from '@/state/ui';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+
+const showSelectionOrb = computed(() => ensureSelectDrawSettings().showOrb);
+function openSelectionPreview(): void {
+  if (!resumeSelectionPreview()) {
+    toastr.info('当前没有待恢复的划线 Tag 预览。', '划线生图');
+  }
+}
 
 const createDirectorModalOpen = ref(false);
 function openCreateDirectorModal() {
@@ -95,6 +104,17 @@ const windowStyle = computed(() => {
     <!-- 弹窗 Teleport 宿主:.bbi-root 直接子级,在 .bbi-body 滚动容器之外。
          各页弹窗 Teleport 到此,避开 iOS「可滚动祖先内 fixed 后代定位错乱」(详见 state/ui.ts)。 -->
     <div ref="modalHost"></div>
+    <button
+      v-if="showSelectionOrb"
+      class="bbi-preview-bubble"
+      type="button"
+      :title="selectionPreviewLabel || '划线生图 · 暂无待查看草稿'"
+      aria-label="返回划线 Tag 预览"
+      @click="openSelectionPreview"
+    >
+      <span class="bbi-preview-bubble-dot" aria-hidden="true"></span>
+      <span>{{ selectionPreviewLabel || '划线生图' }}</span>
+    </button>
     <!-- 悬浮球:留在 shadow 内才能用 --bbi-* 主题变量;自身 position:fixed 贴边,不受 host 影响 -->
     <FloatingOrb v-if="ui.showOrb" />
     <Transition name="bbi-fade">
@@ -156,6 +176,44 @@ const windowStyle = computed(() => {
 </template>
 
 <style scoped>
+/* —— Tag 预览请求收起后的侧边恢复气泡 —— */
+.bbi-preview-bubble {
+  position: fixed;
+  z-index: 10003;
+  right: 8px;
+  top: 42%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(190px, calc(100vw - 16px));
+  padding: 9px 12px;
+  border: 1px solid var(--bbi-line-strong);
+  border-right: 0;
+  border-radius: 999px 0 0 999px;
+  background: var(--bbi-surface);
+  color: var(--bbi-ink);
+  box-shadow: 0 3px 14px oklch(0 0 0 / 0.18);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.88;
+  transform: translateX(calc(100% - 24px));
+  transition: transform 180ms ease, opacity 180ms ease;
+}
+.bbi-preview-bubble:hover,
+.bbi-preview-bubble:focus-visible {
+  opacity: 1;
+  transform: translateX(0);
+}
+.bbi-preview-bubble-dot {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--bbi-accent);
+  box-shadow: 0 0 0 3px var(--bbi-accent-soft);
+}
+
 /* —— 移动端抓手:桌面隐藏 —— */
 .bbi-grabber {
   display: none;

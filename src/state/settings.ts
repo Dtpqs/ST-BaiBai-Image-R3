@@ -618,6 +618,8 @@ export const SELECT_DRAW_CONTEXT_OPTIONS: {
 export interface SelectDrawSettings {
   /** 是否在聊天正文中启用划线弹出「生图」小按钮。 */
   enabled: boolean;
+  /** 独立于本体悬浮球的常驻划线预览入口。 */
+  showOrb: boolean;
   /** 划线生图默认请求 AI 生成的张数（1～4，默认 1）。 */
   imageCount: number;
   /**
@@ -639,6 +641,7 @@ export interface SelectDrawSettings {
 export function selectDrawDefaults(): SelectDrawSettings {
   return {
     enabled: true,
+    showOrb: false,
     imageCount: 1,
     contextScope: 'follow_global',
     immediateGenerate: false,
@@ -658,6 +661,7 @@ export function normalizeSelectDraw(raw: unknown): SelectDrawSettings {
       : def.contextScope;
   return {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : def.enabled,
+    showOrb: typeof r.showOrb === 'boolean' ? r.showOrb : def.showOrb,
     imageCount: Number.isFinite(countNum) ? Math.min(4, Math.max(1, countNum)) : def.imageCount,
     contextScope: scope,
     immediateGenerate:
