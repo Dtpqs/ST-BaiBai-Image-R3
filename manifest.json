@@ -3,9 +3,9 @@
   "loading_order": 100,
   "requires": [],
   "optional": [],
-  "js": "dist/index.js?ver=0.0.3",
+  "js": "dist/index.js?ver=0.0.4",
   "author": "柏柏 / 二创: Dtpqs",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "homePage": "https://github.com/Dtpqs/ST-BaiBai-Image-R3",
   "auto_update": false,
   "minimum_client_version": "1.12.13"

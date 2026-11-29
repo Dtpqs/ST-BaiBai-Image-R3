@@ -646,109 +646,8 @@ function planNames(plans: NaiPlan[]): string {
         </button>
       </header>
 
-      <div v-if="!editItem.builtin || editItem.preset.previewPath" class="al-preview">
-        <img
-          v-if="editItem.preset.previewPath"
-          class="al-thumb"
-          :src="artistPreviewSrc(editItem.preset)"
-          :alt="editItem.preset.name"
-        />
-        <button
-          v-else
-          class="al-thumb al-thumb--empty"
-          type="button"
-          :disabled="uploadingId === editItem.preset.id"
-          title="上传预览图"
-          @click="pickPreview(editItem.preset)"
-        >
-          <Icon name="upload" :size="18" />
-        </button>
-        <div v-if="!editItem.builtin" class="al-preview-ops">
-          <span class="bbi-modal-label">预览图</span>
-          <span class="al-preview-btns">
-            <button
-              class="bbi-btn bbi-btn-sm"
-              type="button"
-              :disabled="uploadingId === editItem.preset.id"
-              @click="pickPreview(editItem.preset)"
-            >
-              {{ uploadingId === editItem.preset.id ? '上传中…' : editItem.preset.previewPath ? '更换' : '上传' }}
-            </button>
-            <button
-              v-if="editItem.preset.previewPath"
-              class="bbi-btn bbi-btn-sm bbi-btn-danger"
-              type="button"
-              @click="removePreview(editItem.preset)"
-            >
-              移除
-            </button>
-          </span>
-
-          <!-- [更换][移除]下方紧凑标签区：利用 112px 缩略图右侧的天然空白，零高度挤压，最多2个标签 -->
-          <div class="al-tag-row">
-            <span v-for="t in editTags" :key="t" class="al-tag-pill">
-              <span class="al-tag-pill-text">{{ t }}</span>
-              <button
-                type="button"
-                class="al-tag-pill-del"
-                :title="`移除标签「${t}」`"
-                :aria-label="`移除标签${t}`"
-                @click="removeTagFromDraft(t)"
-              >
-                <Icon name="close" :size="10" />
-              </button>
-            </span>
-
-            <div v-if="editTags.length < MAX_ARTIST_TAGS" class="al-tag-add-wrap">
-              <button
-                type="button"
-                class="al-tag-add-btn"
-                title="添加标签（最多 2 个）"
-                aria-label="添加标签"
-                @click="openEditTagPopover"
-              >
-                <Icon name="plus" :size="11" />
-                <span v-if="!editTags.length" class="al-tag-add-label">标签</span>
-              </button>
-
-              <div v-if="tagAddOpen" class="al-tag-pop">
-                <form class="al-tag-pop-form" @submit.prevent="addTagToDraft(tagAddInput)">
-                  <input
-                    ref="tagAddInputEl"
-                    v-model="tagAddInput"
-                    class="bbi-input al-tag-pop-input"
-                    type="text"
-                    maxlength="36"
-                    placeholder="标签(可逗号分隔)"
-                    spellcheck="false"
-                  />
-                  <button
-                    class="bbi-btn bbi-btn-sm bbi-btn-primary al-tag-pop-submit"
-                    type="submit"
-                    :disabled="!tagAddInput.trim()"
-                  >
-                    添加
-                  </button>
-                </form>
-                <div v-if="availableEditTagSuggestions.length" class="al-tag-pop-chips">
-                  <button
-                    v-for="sug in availableEditTagSuggestions"
-                    :key="sug"
-                    type="button"
-                    class="al-tag-sug"
-                    @click="addTagToDraft(sug)"
-                  >
-                    {{ sug }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="al-edit-body">
-        <label class="bbi-modal-field">
+      <div class="al-edit-scroll">
+        <label class="bbi-modal-field al-edit-name">
           <span class="bbi-modal-label">名称</span>
           <input
             v-model="editName"
@@ -760,61 +659,164 @@ function planNames(plans: NaiPlan[]): string {
           />
         </label>
 
-        <div v-if="!editItem.builtin" class="bbi-select-row al-bind-mode-row">
-          <span class="bbi-modal-label">绑定导演模式</span>
-          <BbiSelect
-            v-model="editBoundDirectorMode"
-            :options="boundModeOptions"
-            aria-label="绑定导演模式"
+        <div v-if="!editItem.builtin || editItem.preset.previewPath" class="al-preview">
+          <img
+            v-if="editItem.preset.previewPath"
+            class="al-thumb"
+            :src="artistPreviewSrc(editItem.preset)"
+            :alt="editItem.preset.name"
           />
+          <button
+            v-else
+            class="al-thumb al-thumb--empty"
+            type="button"
+            :disabled="uploadingId === editItem.preset.id"
+            title="上传预览图"
+            @click="pickPreview(editItem.preset)"
+          >
+            <Icon name="upload" :size="18" />
+          </button>
+          <div v-if="!editItem.builtin" class="al-preview-ops">
+            <span class="bbi-modal-label">预览图</span>
+            <span class="al-preview-btns">
+              <button
+                class="bbi-btn bbi-btn-sm"
+                type="button"
+                :disabled="uploadingId === editItem.preset.id"
+                @click="pickPreview(editItem.preset)"
+              >
+                {{ uploadingId === editItem.preset.id ? '上传中…' : editItem.preset.previewPath ? '更换' : '上传' }}
+              </button>
+              <button
+                v-if="editItem.preset.previewPath"
+                class="bbi-btn bbi-btn-sm bbi-btn-danger"
+                type="button"
+                @click="removePreview(editItem.preset)"
+              >
+                移除
+              </button>
+            </span>
+
+            <!-- [更换][移除]下方紧凑标签区：利用 112px 缩略图右侧的天然空白，零高度挤压，最多2个标签 -->
+            <div class="al-tag-row">
+              <span v-for="t in editTags" :key="t" class="al-tag-pill">
+                <span class="al-tag-pill-text">{{ t }}</span>
+                <button
+                  type="button"
+                  class="al-tag-pill-del"
+                  :title="`移除标签「${t}」`"
+                  :aria-label="`移除标签${t}`"
+                  @click="removeTagFromDraft(t)"
+                >
+                  <Icon name="close" :size="10" />
+                </button>
+              </span>
+
+              <div v-if="editTags.length < MAX_ARTIST_TAGS" class="al-tag-add-wrap">
+                <button
+                  type="button"
+                  class="al-tag-add-btn"
+                  title="添加标签（最多 2 个）"
+                  aria-label="添加标签"
+                  @click="openEditTagPopover"
+                >
+                  <Icon name="plus" :size="11" />
+                  <span v-if="!editTags.length" class="al-tag-add-label">标签</span>
+                </button>
+
+                <div v-if="tagAddOpen" class="al-tag-pop">
+                  <form class="al-tag-pop-form" @submit.prevent="addTagToDraft(tagAddInput)">
+                    <input
+                      ref="tagAddInputEl"
+                      v-model="tagAddInput"
+                      class="bbi-input al-tag-pop-input"
+                      type="text"
+                      maxlength="36"
+                      placeholder="标签(可逗号分隔)"
+                      spellcheck="false"
+                    />
+                    <button
+                      class="bbi-btn bbi-btn-sm bbi-btn-primary al-tag-pop-submit"
+                      type="submit"
+                      :disabled="!tagAddInput.trim()"
+                    >
+                      添加
+                    </button>
+                  </form>
+                  <div v-if="availableEditTagSuggestions.length" class="al-tag-pop-chips">
+                    <button
+                      v-for="sug in availableEditTagSuggestions"
+                      :key="sug"
+                      type="button"
+                      class="al-tag-sug"
+                      @click="addTagToDraft(sug)"
+                    >
+                      {{ sug }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div v-if="!editItem.builtin && ensureQuickVibeGroups().length" class="bbi-select-row al-bind-mode-row">
-          <span class="bbi-modal-label">绑定快捷 Vibe 组</span>
-          <BbiSelect
-            v-model="editBoundQuickVibeGroup"
-            :options="boundQuickVibeOptions"
-            aria-label="绑定快捷 Vibe 组"
-          />
-        </div>
+        <div class="al-edit-body">
+          <div v-if="!editItem.builtin" class="bbi-select-row al-bind-mode-row">
+            <span class="bbi-modal-label">绑定导演模式</span>
+            <BbiSelect
+              v-model="editBoundDirectorMode"
+              :options="boundModeOptions"
+              aria-label="绑定导演模式"
+            />
+          </div>
 
-        <div class="bbi-modal-field">
-          <span class="bbi-modal-label">画师串</span>
-          <BbiTextarea
-            v-model="editPrompt"
-            :rows="4"
-            :max-rows="12"
-            mono
-            :readonly="editItem.builtin"
-            placeholder="artist:xxx, artist:yyy"
-          />
-        </div>
+          <div v-if="!editItem.builtin && ensureQuickVibeGroups().length" class="bbi-select-row al-bind-mode-row">
+            <span class="bbi-modal-label">绑定快捷 Vibe 组</span>
+            <BbiSelect
+              v-model="editBoundQuickVibeGroup"
+              :options="boundQuickVibeOptions"
+              aria-label="绑定快捷 Vibe 组"
+            />
+          </div>
 
-        <div class="bbi-modal-field">
-          <span class="bbi-modal-label">正面质量词</span>
-          <BbiTextarea
-            v-model="editQuality"
-            :rows="3"
-            :max-rows="10"
-            mono
-            :readonly="editItem.builtin"
-            placeholder="留空 = 使用当前模型的官方质量词"
-          />
-        </div>
+          <div class="bbi-modal-field">
+            <span class="bbi-modal-label">画师串</span>
+            <BbiTextarea
+              v-model="editPrompt"
+              :rows="4"
+              :max-rows="12"
+              mono
+              :readonly="editItem.builtin"
+              placeholder="artist:xxx, artist:yyy"
+            />
+          </div>
 
-        <div class="bbi-modal-field">
-          <span class="bbi-modal-label">负面提示词</span>
-          <BbiTextarea
-            v-model="editNegative"
-            :rows="3"
-            :max-rows="10"
-            mono
-            :readonly="editItem.builtin"
-            placeholder="留空 = 使用当前模型的官方负面词"
-          />
-        </div>
+          <div class="bbi-modal-field">
+            <span class="bbi-modal-label">正面质量词</span>
+            <BbiTextarea
+              v-model="editQuality"
+              :rows="3"
+              :max-rows="10"
+              mono
+              :readonly="editItem.builtin"
+              placeholder="留空 = 使用当前模型的官方质量词"
+            />
+          </div>
 
-        <p class="bbi-field-hint">正/负面词随画师串一起切换，各自留空时使用当前模型的官方词。</p>
+          <div class="bbi-modal-field">
+            <span class="bbi-modal-label">负面提示词</span>
+            <BbiTextarea
+              v-model="editNegative"
+              :rows="3"
+              :max-rows="10"
+              mono
+              :readonly="editItem.builtin"
+              placeholder="留空 = 使用当前模型的官方负面词"
+            />
+          </div>
+
+          <p class="bbi-field-hint">正/负面词随画师串一起切换，各自留空时使用当前模型的官方词。</p>
+        </div>
       </div>
 
       <footer class="bbi-modal-foot al-edit-foot">
@@ -1067,7 +1069,7 @@ function planNames(plans: NaiPlan[]): string {
   white-space: nowrap;
 }
 
-/* —— 编辑弹窗：头尾固定，中间可滑动编辑，随时可点底部保存 —— */
+/* —— 编辑弹窗：头尾保留，名称、预览与正文在受限区域内统一滚动 —— */
 .al-edit {
   max-width: 520px;
   max-height: 86vh;
@@ -1080,14 +1082,29 @@ function planNames(plans: NaiPlan[]): string {
   position: static;
   flex: 0 0 auto;
 }
+.al-edit-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 2px;
+}
+.al-edit-name {
+  flex: 0 0 auto;
+  /* 原先名称在正文的12px间距；移动后抵消外层14px间距的差值。 */
+  margin-bottom: -2px;
+}
 .al-edit .al-preview {
   flex: 0 0 auto;
 }
 .al-edit-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
+  flex: 0 0 auto;
+  min-height: auto;
+  overflow: visible;
   display: flex;
   flex-direction: column;
   gap: 12px;
