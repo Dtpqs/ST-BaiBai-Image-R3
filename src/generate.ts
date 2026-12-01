@@ -31,7 +31,7 @@ import { effectiveOrientation, parseSize, pickSize, type Orientation } from '@/b
 import { acquireNaiSlot } from '@/floor/genQueue';
 import type { GenerationMeta } from '@/generationMeta';
 import { imageTagKind, type ImageTagContent } from '@/st/imageTagRegex';
-import { activeComfyPreset, activeComfyServer, activeNaiEndpoint, activeNaiPlan, activeOrientationLock, effectiveComfyConn, effectiveNai, settings, type BackendId, type ComfyKind } from '@/state/settings';
+import { activeComfyPreset, activeComfyServer, activeNaiEndpoint, activeNaiPlan, activeOrientationLock, effectiveComfyConn, effectiveNai, ensureDirectorPresets, settings, type BackendId, type ComfyKind } from '@/state/settings';
 
 /** 一次生成的输入。与协议层 ImageInsertion 同形,但不含正文位置信息。 */
 export interface GenerateInput {
@@ -238,11 +238,19 @@ export async function generateImage(
     let result: ComfyImageResult;
     let meta: GenerationMeta;
     if (isNai) {
+      const isComicDirector = ensureDirectorPresets().activeModeId === 'comic';
       const output = await generateNaiImage(
         effectiveNai(),
         // characters 原样透传:不支持的模型由 buildNaiParameters 自己滤掉(同一口径
         // naiSupportsCharacterPrompts),在这儿再滤一遍只会多一处会漂的判据
-        { prompt: input.prompt, nl: input.nl ?? '', characters, seed: input.seed, size },
+        {
+          prompt: input.prompt,
+          nl: input.nl ?? '',
+          characters,
+          seed: input.seed,
+          size,
+          ...(isComicDirector ? { comicDirectorMode: true } : {}),
+        },
         signal,
         { onRetry: info => progress.onRetry?.({ attempt: info.attempt, max: info.max }) },
       );

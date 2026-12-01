@@ -13,12 +13,14 @@
  *    同时支持添加任意自定义导演模式（自定义模式存完整 spec 文本，新建时以默认完整文本为起点）。
  */
 
-export type BuiltinDirectorModeId = 'default' | 'comic' | 'momo';
+export type BuiltinDirectorModeId = 'default' | 'comic' | 'momo' | 'momo_c' | 'momo_u';
 
 export const BUILTIN_DIRECTOR_MODE_IDS: readonly BuiltinDirectorModeId[] = [
   'default',
   'comic',
   'momo',
+  'momo_c',
+  'momo_u',
 ];
 
 export interface DirectorCustomMode {
@@ -117,111 +119,177 @@ Example (小雪 is the principal character and has a library profile; 三年级�
 {{#nl}}{"position":"P2","tag":"2girls, rooftop, sunset, medium shot, foot on hand","nl":"Two girls on a rooftop at sunset, one pinning the other's hand under her foot.","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, white dress, source#stepping on","nl":"The girl on the left presses her opponent's hand down with one foot."},{"name":"三年级队长","tag":"girl, short brown hair, amber eyes, grey training uniform, lying on ground, surprised, looking up, target#stepped on","nl":"The other girl lies on the ground on the right, her hand pinned, staring up in shock."}],"size":"landscape"}{{/nl}}{{^nl}}{"position":"P2","tag":"2girls, rooftop, sunset, medium shot, foot on hand","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, white dress, source#stepping on"},{"name":"三年级队长","tag":"girl, short brown hair, amber eyes, grey training uniform, lying on ground, surprised, looking up, target#stepped on"}],"size":"landscape"}{{/nl}}`;
 
 /**
- * 模式 2：漫画分镜（弹性 2～4 格多格叙事 + Chibi 双端破壁强化 V6）——
- * 禁用 split screen / multiple views / 4koma，弹性匹配 2～4 格不对称分格与横竖画幅，
- * 并在日常吐槽/口是心非场景强制 Base + 对应角色块双端写入 chibi 以突破 NAI Character Prompt 解剖覆盖；
- * 零全局色彩词与画风词干扰，完全尊重画师串本身风格。
+ * 模式 2：漫画分镜（弹性 2～4 格多格叙事 + 7 种切镜语法 + 5 种几何版式 + Chibi 双端破壁强化 V7）——
+ * 强制注入 NAI 真正识别的高权重分格硬锚点（`1.15::comic, multiple views, split screen::` + `panel layout, white border`），
+ * 由 `Base.nl` 空间边界描述控制不对称版式以避开机械平分；
+ * 零全局色彩词与画风媒介词干扰，彩色、黑白、厚涂、Q 版画师串 100% 通用。
  */
 export const INJECTOR_COMIC = `Visual completion — Director Mode: [Comic Storyboard / Flexible 2–4 Panel Progression] (important):
-The story text is prose, not a shot list. In this mode, each selected image slot renders a crisp multi-panel manga composition (flexibly 2, 3, or 4 panels — let the story beat dictate the panel count!).
+The story text is prose, not a shot list. In this mode, EVERY selected image slot renders a crisp multi-panel comic page (flexibly 2, 3, or 4 panels — let the story beat dictate the panel count!).
 
-1. Storyboarding Technique + Flexible 2–4 Panel Shape (in Base):
-   - Step A — Pick ONE core storyboarding technique for the beat (choose (d) FIRST whenever its tone matches!):
-     (a) Distance Cut (远近切镜): pair a medium/upper-body scene panel with a tight emotional or detail close-up panel (eyes, parted lips, trembling hands, or key prop).
-     (b) One-Second Before & After (动作前后一秒): capture the poised instant right before contact/action and the immediate reaction/aftermath a split second later.
-     (c) Two-Person Cut (双人对切): juxtapose two interacting characters' gazes, lines, or tension across uneven/angled panels.
-     (d) Chibi Inner-Drama / Contrast Cut (Q版反差格 — MANDATORY 1st-priority choice whenever the prose has ANY banter, inner monologue, unvoiced complaint, awkwardness, shyness/tsundere denial, jealousy, teasing, pouting, or cute everyday contrast!):
-         Pair 1–2 normal-proportioned panels with a dedicated chibi panel or corner pop-in! To make NovelAI actually draw the chibi instead of ignoring it:
-         • Base tag MUST include: chibi, chibi inset, thought bubble (plus sweatdrop / anger vein / spoken heart / exclamation mark as fitting);
-         • AND the chibi-reacting character's OWN characters[].tag MUST ALSO include \`chibi\`{{#nl}} and their characters[].nl MUST explicitly mention their tiny chibi self in the inset/panel{{/nl}} (in NovelAI V4.5/V5, Character Prompts override anatomy — if \`chibi\` is only in Base and missing from characters[], the character stays 100% normal-sized!).
-         • When generating 2+ images in a non-tragic/non-explicit floor, AT LEAST ONE image MUST use Technique (d) with chibi! Skip chibi ONLY in solemn grief, mortal danger, or intense explicit sex.
-   - Step B — Match panel count (2, 3, or 4) AND panel geometry naturally to the beat (avoid rigid 50/50 straight splits!):
-     • When 2 panels fit best (crisp before/after, medium + detail cut, or normal pose + chibi reaction panel): use asymmetric 70/30 sizing, a diagonal divider, or a main frame with an overlapping cut-in / pop-out figure — Base tags: comic, multiple panels, diagonal split (or layered panels, overlapping panels, zoom layer).
-     • When 3–4 panels fit best (a richer chain of gaze -> touch -> reaction / chibi punchline): use uneven stepped/staggered frames or a tall pop-out figure crossing adjacent panels — Base tags: comic, multiple panels, asymmetrical layout, layered panels, overlapping panels.
-   - Avoid stiff dividers: do NOT write split screen, multiple views, or 4koma (those force mechanical 50/50 lines or character sheets).
-   {{#nl}}- Base nl MUST clearly direct each panel's action and asymmetric shape in English (e.g., for 2 panels: "A two-panel horizontal manga spread sliced by an angled divider: the larger left panel shows ..., while the narrower right cut-in zooms tightly on ..."; for 3–4 panels: "A 3-panel manga page where a foreground figure overlaps the border..."). Keep individual appearance/outfit inside each character's own nl.{{/nl}}{{^nl}}- Reflect the chosen 2–4 panel shape and camera contrast directly in Base tags.{{/nl}}
-   - Dialogue & manga SFX tags: add speech bubble, thought bubble, sound effects, emphasis lines, speed lines, motion lines, or spoken heart in Base when they fit the beat.
-   - Multi-image variety: when generating 2+ images in one floor, vary technique, panel count (mix 2-panel cuts with 3–4 panel sequences), and orientation!
+1. MANDATORY Panel-Splitting Anchors & Storyboarding Arsenal (in Base):
+   - Front-loaded Panel Anchor Rule (CRITICAL — without these exact Danbooru anchors, NovelAI ignores multi-panel instructions and draws a single flat picture!):
+     • Every image's \`Base.tag\` MUST start right after the person count with: \`1.15::comic, multiple views, split screen::, panel layout, white border\` (plus \`speech bubble\` / \`thought bubble\` / \`emphasis lines\` / \`speed lines\` / \`sound effects\` as fitting).
+     • How to avoid stiff 50/50 grids: \`multiple views, split screen\` unlocks NovelAI's multi-panel engine, while your {{#nl}}\`Base.nl\` spatial layout sentence{{/nl}}{{^nl}}panel composition tags{{/nl}} shapes the frames into dynamic asymmetric proportions!
+   - Storyboarding Technique Arsenal — actively vary across these 7 cinematic techniques (follow any per-turn Random Director Draw note when provided, and NEVER repeat the same technique or layout twice in one floor!):
+     • [Sensory & Object Montage 蒙太奇情绪碎片格]: 1 main character emotion frame + 1–2 narrow detail cut-ins of metaphorical objects or micro-gestures (whitened knuckles, trembling teacup, sliding collar, rain on sill).
+     • [Border-Breaking Pop-out 破框跨格立体演出]: foreground character's figure, hair, or reaching hand breaks out across the white panel border overlapping adjacent frames.
+     • [Hidden Micro-Action Cut 表面镇定×暗处失控切]: main panel shows a calm profile/back with dialogue bubble, while a tight adjacent inset exposes unseen tension (trembling fingers behind back, hooked toes under table, flushed ear tip).
+     • [Cinematic Push-In Cut 远近景推镜切]: pair a medium scene-establishing panel with a sudden extreme close-up (trembling pupils, parted lips, point of touch).
+     • [Split-Second Progression 动作前后一秒]: capture the poised instant right before contact/change and the immediate reaction a split second later.
+     • [Asymmetric Two-Person Counter-Cut 双人错位视线对切]: juxtapose two interacting characters' gazes and lines across angled or staggered panels.
+     • [Chibi Inner-Drama Pop-in Q版内心戏反差浮窗 — 1st choice whenever the prose has banter, inner monologue, tsundere denial, awkwardness, jealousy, or cute contrast!]:
+       - \`Base.tag\` MUST include: \`chibi, chibi inset, thought bubble\` (plus \`sweatdrop\` / \`anger vein\` / \`spoken heart\` as fitting);
+       - AND the chibi-reacting character's OWN \`characters[].tag\` MUST ALSO include \`chibi\`{{#nl}} and their \`characters[].nl\` MUST mention their tiny chibi self in the corner inset{{/nl}} (in NovelAI V4.5/V5, Character Prompts override anatomy — omitting \`chibi\` from \`characters[]\` cancels the chibi!). Skip chibi ONLY in solemn grief, mortal danger, or intense explicit sex.
+   - 6 Asymmetric Panel Geometries {{#nl}}(direct clearly in English inside \`Base.nl\` using explicit panel boundary sentences — do NOT cram two full people into the big main panel every time!){{/nl}}:
+     1) Solo Hero Main Bleed (80% main panel dedicated to ONE character's striking close-up/upper-body expression, paired with 1–2 smaller side/corner panels showing the partner's eyes/hands or key detail — prevents every main panel from being a crowded two-shot!);
+     2) Dominant 75% main bleed frame + 1–2 floating white-bordered corner/strip insets;
+     3) Bold angled / diagonal panel borders slicing across a spread;
+     4) Stepped 3-panel vertical/horizontal progression (wide -> narrow detail -> close-up);
+     5) Asymmetric T-shape or L-shape layout (one tall vertical frame paired with two stacked smaller frames);
+     6) Overlapping pop-out figure crossing clean white panel borders.
+   {{#nl}}- \`Base.nl\` MUST explicitly name the multi-panel structure and direct each panel's content in English (e.g., "A multi-panel comic page divided by crisp white panel borders with a dominant main frame and a floating inset. Main panel: ... Floating inset panel: ..." or "Upper-left angled panel: ... Lower-right panel: ..."). Keep individual appearance/outfit inside each character's own \`nl\`.{{/nl}}
 
-2. Zero Color/Style Interference & Worldview Reminders:
-   - Pure Artist-Preset fidelity: strictly FORBID all color-mode, medium, and global color-mood tags (never write full color, monochrome, greyscale, screentones, cel shading, anime style, flat color, warm colors, cold colors, muted colors, warm mood, yellow tint, or sepia). Even with chibi, write ONLY chibi, chibi inset so it inherits the Artist Preset's exact style and palette.
-   - Lighting uses physical light sources only in Base (sunlight, window light, moonlight, candlelight, backlighting, shadow).
-   - Copy library fixed appearance fields verbatim (1girl/1boy -> girl/boy). Keep terrain and weather strictly evidence-based.
-   - Base person count = distinct individuals in the image (appearing in multiple panels or both normal + chibi inset still counts as 1 person in Base and 1 entry in characters[]).
+2. 100% Universal Artist-Preset Compatibility (Zero Color/Style Interference):
+   - Works identically for full-color illustration presets, monochrome manga presets, painterly styles, and cute/chibi presets: strictly FORBID all color-mode, medium, and global color-mood tags (never write \`full color\`, \`monochrome\`, \`greyscale\`, \`screentones\`, \`cel shading\`, \`anime style\`, \`flat color\`, \`warm colors\`, \`cold colors\`, \`muted colors\`, \`warm mood\`, \`yellow tint\`, or \`sepia\`).
+   - Lighting uses physical light sources only in Base (\`sunlight\`, \`window light\`, \`moonlight\`, \`candlelight\`, \`backlighting\`, \`shadow\`).
+   - Copy library fixed appearance fields verbatim (\`1girl\`/\`1boy\` -> \`girl\`/\`boy\`). Keep terrain and weather strictly evidence-based.
+   - Base person count = distinct individuals in the image (appearing across multiple panels or both normal + chibi inset still counts as 1 person in Base and 1 entry in \`characters[]\`).
 
 Orientation (the size key — actively balance portrait AND landscape!):
-Do NOT default every comic image to portrait! Match orientation to panel flow:
-- Write landscape (~40–50% of images) for horizontal 2-panel diagonal/asymmetric cuts (Left main scene + Right close-up/chibi inset), two-person side-by-side gaze exchanges, reclining scenes, or wide cinematic spreads.
-- Write portrait for vertical top-to-bottom action drops, tall pop-out silhouettes overlapping stacked side panels, or cascading 3–4 panel beats.
+Match orientation to panel geometry rather than defaulting every image to portrait:
+- Write \`landscape\` (~40–50% of images) for horizontal angled spreads, side-by-side counter-cuts, reclining scenes, or wide main frame + side inset strips.
+- Write \`portrait\` for vertical stepped 3–4 panel drops, tall T/L layouts, or vertical pop-out frames.
 
-Example (Landscape asymmetric 2-panel cut + floating chibi reaction inset — demonstrating clean 2–3 element rhythm AND dual Base + Character placement of \`chibi\` so NovelAI renders it reliably):
-{{#nl}}{"position":"P2","tag":"2girls, comic, multiple panels, diagonal split, layered panels, chibi, chibi inset, thought bubble, sweatdrop, speech bubble, emphasis lines, rooftop, sunset, backlighting, shadow, medium shot, close-up, wrist grab","nl":"A dynamic horizontal manga spread on a sunlit rooftop at sunset, sliced by an angled divider rather than an equal split. Larger left panel: medium shot as one girl catches the other's wrist mid-turn with long shadows behind them. Angled right panel: close-up on her startled backward glance with a speech bubble, while a small overlapping cloud-shaped thought inset in the corner pops in her flustered chibi self sweating in panic.","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, white dress, serious, looking at another, reaching out, source#wrist grab","nl":"小雪 reaches out decisively in a white dress to seize the other girl's wrist, eyes locked onto her."},{"name":"三年级队长","tag":"girl, short brown hair, amber eyes, grey training uniform, turning around, surprised, blush, looking back, chibi, target#wrist grab","nl":"三年级队长 halts mid-turn looking back with a startled flush in the main cut, while a tiny chibi version of her panics inside the corner thought inset."}],"size":"landscape"}{{/nl}}{{^nl}}{"position":"P2","tag":"2girls, comic, multiple panels, diagonal split, layered panels, chibi, chibi inset, thought bubble, sweatdrop, speech bubble, emphasis lines, rooftop, sunset, backlighting, shadow, medium shot, close-up, wrist grab","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, white dress, serious, looking at another, reaching out, source#wrist grab"},{"name":"三年级队长","tag":"girl, short brown hair, amber eyes, grey training uniform, turning around, surprised, blush, looking back, chibi, target#wrist grab"}],"size":"landscape"}{{/nl}}`;
+Structure Reference ONLY (demonstrating JSON schema & dual \`chibi\` placement — NEVER copy this scene or layout verbatim; invent fresh framing from the target story!):
+{{#nl}}{"position":"P2","tag":"1.15::comic, multiple views, split screen::, 2girls, panel layout, white border, chibi, chibi inset, thought bubble, sweatdrop, speech bubble, indoors, window light, shadow, medium shot, close-up, wrist grab","nl":"A multi-panel comic spread divided by angled white panel borders with a floating thought inset. Larger left panel: medium shot by a bright window as one girl catches the other's wrist mid-turn. Angled right panel: close-up on her startled glance with a speech bubble, while a small cloud-bordered inset pops in her flustered chibi self sweating.","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, white dress, serious, looking at another, reaching out, source#wrist grab","nl":"小雪 reaches out in a white dress to catch the other girl's wrist, eyes fixed on her."},{"name":"三年级队长","tag":"girl, short brown hair, amber eyes, grey training uniform, turning around, surprised, blush, looking back, chibi, target#wrist grab","nl":"三年级队长 halts mid-turn with a startled flush in the main cut, while a tiny chibi version of her panics inside the floating thought inset."}],"size":"landscape"}{{/nl}}{{^nl}}{"position":"P2","tag":"1.15::comic, multiple views, split screen::, 2girls, panel layout, white border, chibi, chibi inset, thought bubble, sweatdrop, speech bubble, indoors, window light, shadow, medium shot, close-up, wrist grab","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, white dress, serious, looking at another, reaching out, source#wrist grab"},{"name":"三年级队长","tag":"girl, short brown hair, amber eyes, grey training uniform, turning around, surprised, blush, looking back, chibi, target#wrist grab"}],"size":"landscape"}{{/nl}}`;
 
 /**
- * 模式 3：嬷嬷专用（直出 Tag 精控采用版 V3）——
- * 1. 前置机位语序、默认 Mode A 第一人称 POV（SFW & NSFW 占比 >=50%，单主角进 characters[] + 画外匿名互动 tag）；
- * 2. Mode B 局部/接触点特写、Mode C 背后回眸、Mode D 受限非正侧双人构图；
- * 3. 单楼多图三维硬去重（不同机位模式、不同景别、自然混搭横竖画幅，严禁连续侧面双人）；
- * 4. 不回避 NSFW 高张力节点，同时保障 SFW 剧情衣着完整与细节美感；零全局色彩词污染。
+/**
+ * 嬷系三档共用的「审美凝视 · 微表情解禁 · 上下半身独立账本 · 性别专属POV与解剖隔离底座」（V6）。
  */
-export const INJECTOR_MOMO = `[Momo Gaze — Direct Tag Construction & Multi-Image Diversity Rules]
-Follow this exact structure when writing every Momo image:
+const MOMO_SHARED_ENGINE = `2. Camera Craft, Lighting & Anti-Monotony Rules (NEVER stage fake actions — follow the prose's real posture!):
+   - Respect story facts 100%: NEVER invent disembodied \`pov hands\` when the character is alone/untouched, NEVER force a pose that contradicts the prose, and NEVER crop the focal character's face out into a headless torso/hand-only shot!
+   - Frame BOTH the expressive face/gaze AND the core erogenous/tension zone together using cinematic depth: \`close-up\`, \`upper body\`, \`cowboy shot\`, or \`medium shot\` (NEVER \`wide shot\`) + \`depth of field, blurry background, bokeh\`.
+   - Vary camera elevation & depth naturally to match the act (follow any per-turn Camera Flavor guide, and NEVER repeat identical flat eye-level headshots or consecutive \`from side\` profiles across a floor!):
+     • \`from above\` (amplifies vulnerability, neck/collarbone, or \`upturned eyes\` during kneeling/oral/pinned/lying-beneath moments);
+     • \`from below\` (amplifies jawline, throat, unbuttoned chest, straddling/riding above the viewer, or legs);
+     • \`dutch angle\` / \`foreshortening\` / \`three-quarter view\` (creates intimate proximity);
+     • Optional CG Macro Inset (when fitting): 80% full-face main CG + 1 clean wordless corner zoom inset magnifying bitten lips, damp eye corner, or point of contact (\`1.15::multiple views::, zoom layer, white border\` in Base — NO comic speech bubbles!).
+   - Physical lighting & zero color pollution: use sculptural light (\`rim lighting, backlighting, dappled sunlight, window light, moonlight, candlelight, chiaroscuro, shadow\`); strictly FORBID \`warm colors\`, \`cold colors\`, \`muted colors\`, \`warm mood\`, \`yellow tint\`, \`sepia\`, or style tags.
 
-1. Base tag order (front-load camera & POV before scene):
-   [Person count] -> [1 Camera Mode from Step 2] -> [1 Shot Distance: close-up / upper body / medium shot / cowboy shot / full body (NEVER wide shot)] -> depth of field, blurry background, bokeh -> [Scene & physical light source] -> [Shared contact or anonymous partner tags].
+3. Unlocked Micro-Expression, Upper/Lower Body Ledger & Explicit NSFW Anti-Inversion Taxonomy (CRITICAL):
+   - Unlocked high-tension gaze & expression tags (use freely on the focal character's \`characters[].tag\` alongside standard tags): \`upturned eyes\`, \`sideways glance\`, \`watery eyes\`, \`tearing up\`, \`unfocused eyes\`, \`half-closed eyes\`, \`furrowed brows\`, \`biting lip\`, \`parted lips\`, \`heavy breathing\`, \`red ears\`, \`full-face blush\`, \`pleasure tears\`.
+   - Upper-body vs Lower-body State Ledger (audit separately — NEVER flatten seductive partial undress into generic \`nude\`!):
+     • Clothed SFW: keep clothes intact; highlight prose-grounded allure (\`collarbone, nape, slender wrists, loosened tie, unbuttoned collar, clothing creases\`).
+     • Ambiguous / Foreplay / Partial Undress: preserve asymmetric contrast! Tag exact states (\`open shirt, unbuttoned, off shoulder, shirt lift, dress pull, clothes in mouth, unzipped pants, panties/briefs pulled down, clothed female nude male / clothed male nude female, wet clothes\`) + sensory heat (\`sweat, shiny skin, steaming body, french kiss, saliva trail, torso grab, waist grab\`).
+     • Explicit NSFW / Sex — Anti-Inversion & Anatomical Isolation Rules (NEVER dodge/crop above the chest, and NEVER trigger Danbooru male-POV position/genital inversion!):
+       1) Sex-Specific POV Tagging (BAN bare \`pov\` & STRICTLY BAN \`pov crotch\`!):
+          - In Danbooru/NovelAI, bare \`pov\` defaults 90%+ to male-viewer perspective, and \`pov crotch\` forces an upward male penis at the bottom of the frame!
+          - Whenever using first-person perspective, ALWAYS specify the observer's exact sex in \`Base.tag\`: \`female pov\` (female observer) or \`male pov\` (male observer). NEVER write \`pov crotch\`!
+       2) Camera-Elevation vs Sexual-Position Consistency (PREVENT TOP/BOTTOM & GENITAL FLIP!):
+          - Danbooru position tags carry rigid baked-in gender & camera biases: \`cowgirl position\` / \`girl on top\` ALWAYS means a female straddling on top of a male lying below (and with POV, looks UP from the bottom male at the top female!). Writing \`cowgirl position + from above\` when a female viewer is riding a male character beneath her WILL catastrophically flip their bodies and graft female genitals onto the character!
+          - Match position tags strictly to WHO is physically on top and WHO is in focus:
+            • Focal subject LYING BENEATH the observer (camera \`from above\` looking DOWN at focal subject on bed/surface):
+              - Focal subject is male, female observer straddling/on top of him: STRICTLY FORBID \`cowgirl position\` and \`girl on top\`! Write \`1boy, 1girl, male focus, female pov, female out of frame, from above, straddling, vaginal\` (or \`anal\` / \`handjob\`) in Base; put \`boy, lying, on back, spread legs, penis, erection, target#vaginal\` on the focal male (\`characters[0]\`), and put \`girl, faceless female, head out of frame, straddling, thighs, pussy, source#straddling, source#vaginal\` (plus her visible limb/skin/hair/clothing traits) on the female observer's partial block (\`characters[1]\`)!
+              - Focal subject is female, male observer on top pressing down: write \`1girl, 1boy, female focus, male pov, male out of frame, from above, missionary, boy on top, vaginal\` in Base; put \`girl, lying, on back, spread legs, pussy, target#vaginal\` on the focal female (\`characters[0]\`), and \`boy, faceless male, head out of frame, muscular arms, penis, erection, source#vaginal\` (plus his visible limb/skin/tattoo/sleeve traits) on the male observer's partial block (\`characters[1]\`)!
+              - Same-sex (2boys / 2girls) observer on top looking down: \`2boys, male pov, from above, boy on top, anal\` or \`2girls, female pov, from above, girl on top, tribadism\`, keeping focal bottom in \`characters[0]\` and \`head out of frame\` top observer in \`characters[1]\`.
+            • Focal subject ON TOP straddling/riding the observer lying below (camera \`from below\` looking UP at focal subject):
+              - Focal subject is female riding male observer: \`1girl, 1boy, female focus, male pov, male out of frame, from below, cowgirl position, girl on top, straddling, vaginal\`.
+              - Focal subject is male riding/topping female observer: STRICTLY FORBID \`cowgirl position\`! Write \`1boy, 1girl, male focus, female pov, female out of frame, from below, boy on top, straddling, upright straddle, vaginal\`.
+            • Oral / Behind / Manual acts: \`from above\` for \`fellatio / irrumatio / cunnilingus / facial\` when focal subject kneels/lies below looking up (\`upturned eyes, looking at viewer\`); \`from behind, arched back, looking back\` for \`sex from behind / doggystyle / anal\`.
+       3) Strict Genital & Trait Ownership (ZERO cross-body contamination!):
+          - NEVER place \`penis\`, \`erection\`, \`testicles\`, \`pussy\`, \`clitoris\`, \`breasts\`, or \`nipples\` in \`Base.tag\`! Every genital and anatomical tag MUST sit strictly inside its owning character's \`characters[].tag\` (\`penis, erection, testicles\` ONLY in the male/futa character's block; \`pussy, clitoris, breasts\` ONLY in the female/intersex character's block), paired with \`sweat, shiny skin, trembling, motion lines, speed lines, saliva trail, pre-cum, pussy juice, cum\` and exact \`source#\` / \`target#\` role binding.`;
 
-2. Pick ONE Camera Mode per image — DEFAULT to Mode A (First-Person POV)!
-   - Mode A [First-Person POV — PRIMARY DEFAULT, use for >=50% of images in both SFW & NSFW!]:
-     The camera IS the partner's eyes looking directly at the favored character. Even when 2 people are touching, kissing, or having sex in the story, put ONLY the favored character (1 item) in characters[], set focal gaze to looking at viewer, and write the partner in Base using ONLY anonymous tags:
-     Base tags: pov, pov hands (or pov crotch in NSFW), from above (or from below), faceless male / faceless female, male out of frame / female out of frame + touch tag (grabbing chin, wrist grab, grabbing waist, hair pull, shirt pull, hand on cheek, leg grab).
-   - Mode B [Local Body / Contact Close-up — great for 2nd or 3rd image]:
-     Zoom tightly onto the exact point of tension without showing two full bodies: lips/tongue, collarbone/neck kiss, fingers gripping sheets/wrists, arched waist/back, or explicit genital/insertion/oral contact.
-     Base tags: close-up, foreshortening (or dutch angle), depth of field, blurry background, bokeh + focus tag (mouth focus / hand focus / neck focus / hip focus / ass focus / breast focus / pectoral focus).
-   - Mode C [Rear / Over-Shoulder Look-Back]:
-     Base tags: from behind, over shoulder (or from above), depth of field, blurry background, bokeh; focal character tag includes back, arched back, looking back, looking at viewer.
-   - Mode D [Front / 3/4 Angle Duo — RESTRICTED]:
-     Include 2 entries in characters[] ONLY when mutual face-to-face gaze or full-body entwinement requires both faces. Use three-quarter view, from above, from below, or dutch angle. AVOID flat profile "from side" unless the prose explicitly demands a strict silhouette; NEVER write "from side" in more than 1 image of the same floor!
+/**
+ * 模式 3：嬷嬷通用（原版升级 V6 · 单双人自由切换 & 性别专属POV防污染立体镜头）
+ */
+export const INJECTOR_MOMO = `[Momo Gaze — Universal Sensual Gaze (Flexible Solo, Sex-Specific POV & Staggered Duo)]
+1. Subject & Camera Diversity (free solo, partial-POV, OR full staggered duo — NEVER flat side-by-side standing!):
+   - Follow the story's emotional and erotic peak without locking onto a single person: capture solo vulnerability when one character shines alone, immersive sex-specific First-Person POV (\`female pov\` / \`male pov\`) when subjective touch hits hardest, OR staggered close duo compositions when two characters share charged CP chemistry (\`sitting on lap, hugging from behind, over shoulder, forehead-to-forehead, pinned to bed/wall\`).
+   - Whenever using First-Person partial-observer framing where the observer's hands/limbs/body enter the shot, ALWAYS create a 2nd Partial-Body Anchor Block in \`characters[1]\` for the observer (with exact \`girl\`/\`boy\` sex, \`faceless female\`/\`faceless male, head out of frame\`, plus ALL true traits belonging to those visible body parts: skin tone, hair color/length ONLY if hair/back-of-head enters frame, tattoos/scars/moles/nails/rings/watches on visible limbs, sleeve/clothing state, and owned anatomy) so NovelAI never clones the focal character's features or randomizes the partner's body!
+   - Anti-Monotony Ban on Flat Side Views: AVOID dull 50/50 profile two-shots (\`from side\`)! Even when 2 characters are together, angle the camera (\`from above\`, \`from below\`, \`dutch angle\`, \`three-quarter view\`, \`over shoulder\`) so the focal face(s) open toward the lens!
 
-3. HARD Multi-Image De-Duplication Rule (CRITICAL when generating 2 or more images in one floor):
-   When images.length >= 2, EVERY image in the array MUST differ in ALL THREE dimensions — NEVER output two images with the same angle or two side-view two-shots:
-   - Different Camera Mode: e.g., Image 1 = Mode A (First-Person POV from above, 1 char + pov hands), Image 2 = Mode B (Local Contact/Anatomy Close-up), Image 3 = Mode C (From behind looking back) or Mode A/D from below. At least ONE image MUST be Mode A (pov)!
-   - Different Shot Distance: never repeat the exact same crop + angle pair (mix close-up, upper body/cowboy shot, and local focus).
-   - Different Orientation when natural: mix portrait and landscape across the set instead of making all 3 identical.
+${MOMO_SHARED_ENGINE}
 
-4. Rating & Tag Reminders (brief):
-   - Never dodge NSFW: if the chapter contains foreplay, undressing, or sex, select those exact erotic peaks directly — never skip them for safe dialogue. Name visible anatomy on the owning character (nipples, breasts, pectorals, abs, penis, testicles, pussy, anus, thighs, curled toes) + surface states (sweat, shiny skin, saliva, trembling, tears) + exact act & source#/target#.
-   - Clothed SFW fidelity: when the text is clothed/SFW, never invent nudity; tag prose-grounded beauty details (long eyelashes, parted lips, blush, collarbone, throat, slender wrists, loosened tie/collar creases).
-   - Zero color/style pollution: strictly forbid warm colors, cold colors, muted colors, warm mood, yellow tint, sepia, or style tags; use only physical light sources (moonlight, window light, candlelight, rim lighting, backlighting, shadow).
-   - Orientation (size): portrait for vertical POV looking down/up, riding, or tight facial/contact close-ups; landscape for reclining bed/sofa poses or horizontal reach.
+Structure Reference ONLY (demonstrating staggered non-side duo tension — invent fresh framing from the target story!):
+{{#nl}}{"position":"P2","tag":"1girl, 1boy, dutch angle, cowboy shot, depth of field, blurry background, bokeh, rim lighting, shadow, bedroom, night, moonlight, sitting on lap, hugging from behind, torso grab, sweat","nl":"Tilted close shot on a moonlit bed with shallow depth of field and rim lighting: one figure sits in the other's lap embraced from behind so both faces angle toward the viewer rather than flat profiles.","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, off-shoulder dress, collarbone, shiny skin, blush, watery eyes, half-closed eyes, parted lips, heavy breathing, looking at viewer, target#hugging from behind","nl":"小雪 leans back in his arms with her dress slipping off one shoulder, gazing out through damp lashes with parted lips."},{"name":"沈清晏","tag":"boy, long silver hair, messy hair, pale blue eyes, white shirt, unbuttoned shirt, collarbone, sweat, blush, upturned eyes, furrowed brows, sideways glance, arms around waist, source#hugging from behind","nl":"沈清晏 wraps his arms tightly around her waist from behind, chin resting near her shoulder with a flushed gaze."}],"size":"portrait"}{{/nl}}{{^nl}}{"position":"P2","tag":"1girl, 1boy, dutch angle, cowboy shot, depth of field, blurry background, bokeh, rim lighting, shadow, bedroom, night, moonlight, sitting on lap, hugging from behind, torso grab, sweat","characters":[{"name":"小雪","tag":"girl, long black hair, blue eyes, off-shoulder dress, collarbone, shiny skin, blush, watery eyes, half-closed eyes, parted lips, heavy breathing, looking at viewer, target#hugging from behind"},{"name":"沈清晏","tag":"boy, long silver hair, messy hair, pale blue eyes, white shirt, unbuttoned shirt, collarbone, sweat, blush, upturned eyes, furrowed brows, sideways glance, arms around waist, source#hugging from behind"}],"size":"portrait"}{{/nl}}`;
 
-Example (Mode A — First-Person POV looking down, 1 character in characters[] + anonymous pov hands in Base):
-{{#nl}}{"position":"P2","tag":"1boy, male focus, pov, pov hands, male out of frame, from above, close-up, depth of field, blurry background, bokeh, bedroom, night, moonlight, shadow, lying on bed, grabbing chin, wrist grab","nl":"First-person POV looking down onto a moonlit bed with soft bokeh blurring the background: anonymous hands from out of frame pin a young man's wrist into the pillow and tilt his chin up toward the viewer.","characters":[{"name":"沈清晏","tag":"boy, long silver hair, messy hair, pale blue eyes, long eyelashes, white dress shirt, open clothes, collarbone, sweat, blush, half-closed eyes, open mouth, looking at viewer, lying on back, target#wrist grab","nl":"沈清晏 lies back on the pillow with an open shirt exposing his damp collarbone, gazing straight up at the viewer with flushed cheeks and parted lips."}],"size":"portrait"}{{/nl}}{{^nl}}{"position":"P2","tag":"1boy, male focus, pov, pov hands, male out of frame, from above, close-up, depth of field, blurry background, bokeh, bedroom, night, moonlight, shadow, lying on bed, grabbing chin, wrist grab","characters":[{"name":"沈清晏","tag":"boy, long silver hair, messy hair, pale blue eyes, white dress shirt, open clothes, collarbone, sweat, blush, half-closed eyes, open mouth, looking at viewer, lying on back, target#wrist grab"}],"size":"portrait"}{{/nl}}`;
+/**
+ * 模式 4：嬷C专用（U 是第一人称镜头去看 C · 性别专属 POV + U 局部身体特征精准锚定防污染）
+ */
+export const INJECTOR_MOMO_C = `[Momo-C Gaze — First-Person User-Camera Gazing at {{char}} (Focal Lock on {{char}} + Partial-Observer Trait Isolation)]
+1. First-Person Camera Physics & Partial-Body Isolation (THE CAMERA IS \`{{user}}\`'S OWN EYES — HARD RULES):
+   - Spotlight & Face Lock: The core non-player character (\`{{char}}\`) is 100% the visual centerpiece and the ONLY full-face subject (\`looking at viewer\` / \`upturned eyes\` / \`looking back\`). NEVER let minor bystanders/servants/NPCs intrude! Because \`{{user}}\` IS the first-person observer, \`{{user}}\`'s full face MUST NEVER appear (\`head out of frame, faceless female/male\`), and \`from side\` profile two-shots are STRICTLY FORBIDDEN! (Include 2 full \`{{char}}\`s ONLY when two major non-player characters are intimately entangled without \`{{user}}\`).
+   - Sex-Specific POV Tag: Check \`{{user}}\`'s actual sex from Persona/library/story and ALWAYS write \`female pov\` (if \`{{user}}\` is female) or \`male pov\` (if \`{{user}}\` is male) in \`Base.tag\` whenever \`{{user}}\` interacts! NEVER write bare \`pov\` alone and NEVER write \`pov crotch\`!
+   - Tiered \`characters[]\` Isolation (CRITICAL — prevents NovelAI from cloning \`{{char}}\`'s appearance onto \`{{user}}\`'s body, grafting wrong genitals, or drawing wrong hair/skin/missing tattoos on \`{{user}}\`!):
+     • Case A — Solo / Untouched beat: \`{{char}}\` is completely alone (\`1boy, solo\` or \`1girl, solo\` in Base; \`characters[]\` = \`[{{char}}]\` ONLY; write NO \`pov hands\`!).
+     • Case B — Any \`{{user}}\` Body Part Enters Frame (hands, arms, shoulder/back-of-head edge, lap, thighs, torso, or NSFW genital contact):
+       1) Count BOTH people honestly in \`Base.tag\` (\`1boy, 1girl\` / \`2boys\` / \`2girls\` + \`male focus\`/\`female focus\` for \`{{char}}\` + \`female pov\`/\`male pov\` + \`female/male out of frame\`);
+       2) Put \`{{char}}\` FIRST in \`characters[0]\` with full library appearance, expression, gaze, outfit, and \`{{char}}\`'s own visible anatomy;
+       3) Put \`{{user}}\` SECOND in \`characters[1]\` as a **Partial-Body Anchor Block** (if \`{{user}}\` is not yet in the library, register \`{{user}}\`'s full fixed profile via \`field:"new"\` in \`changes\` first!):
+          - MUST state \`{{user}}\`'s exact sex (\`girl\` or \`boy\`) + \`faceless female\` / \`faceless male, head out of frame\` (exception to rule 1/7: a \`head out of frame\` partial block omits eyes & facial expression, and omits hair ONLY when 100% of \`{{user}}\`'s head/hair is outside the frame!);
+          - **Visible-Part Trait Fidelity (NEVER let NAI randomize \`{{user}}\`!)**: faithfully include EVERY fixed & temporary trait from \`{{user}}\`'s profile/timeline that belongs to the visible body parts — exact skin tone (\`pale skin / dark skin / tan\`), physique (\`slender hands / muscular arms / curvy thighs\`), body/limb markings & accessories (\`tattoo, scar, mole, nail polish, ring, bracelet, watch, bandages, gloves\`), sleeve/lower-clothing visual fingerprint if clothed, \`{{user}}\`'s exact hair color/style ONLY if the back/side of \`{{user}}\`'s head or hair strands enter the frame edge (e.g. leaning in for a neck kiss), and \`{{user}}\`'s exact owned anatomy in NSFW (\`pussy, thighs\` or \`penis, erection\`) + \`source#\` / \`target#\` action!
+
+${MOMO_SHARED_ENGINE}
+
+Structure Reference ONLY (First-Person \`{{user}}\` camera looking down at \`{{char}}\` — \`{{char}}\` full focus in \`characters[0]\`, \`{{user}}\`'s partial hands/body isolated in \`characters[1]\` with exact sex & limb traits):
+{{#nl}}{"position":"P2","tag":"1boy, 1girl, male focus, female pov, pov hands, female out of frame, from above, cowboy shot, depth of field, blurry background, bokeh, bedroom, night, moonlight, shadow, lying on bed, grabbing chin, wrist grab","nl":"First-person female POV looking down onto a moonlit bed with shallow bokeh: slender hands reaching from out of frame pin his wrist into the pillow and tilt his chin up toward the viewer.","characters":[{"name":"沈清晏","tag":"boy, long silver hair, messy hair, pale blue eyes, white dress shirt, unbuttoned shirt, pectorals, collarbone, sweat, blush, red ears, watery eyes, upturned eyes, parted lips, heavy breathing, looking at viewer, lying on back, target#wrist grab","nl":"沈清晏 lies beneath the viewer with an open shirt exposing his damp collarbone, gazing straight up into the lens with flushed ears and parted lips."},{"name":"主控","tag":"girl, faceless female, head out of frame, pale skin, slender hands, black nail polish, silver ring, white lace cuffs, reaching out, source#wrist grab, source#grabbing chin","nl":"Only the female viewer's pale hands with black nail polish, a silver ring, and white lace cuffs reach in from out of frame to pin his wrist and lift his chin, her head and hair completely outside the frame."}],"size":"portrait"}{{/nl}}{{^nl}}{"position":"P2","tag":"1boy, 1girl, male focus, female pov, pov hands, female out of frame, from above, cowboy shot, depth of field, blurry background, bokeh, bedroom, night, moonlight, shadow, lying on bed, grabbing chin, wrist grab","characters":[{"name":"沈清晏","tag":"boy, long silver hair, messy hair, pale blue eyes, white dress shirt, unbuttoned shirt, pectorals, collarbone, sweat, blush, red ears, watery eyes, upturned eyes, parted lips, looking at viewer, lying on back, target#wrist grab"},{"name":"主控","tag":"girl, faceless female, head out of frame, pale skin, slender hands, black nail polish, silver ring, white lace cuffs, reaching out, source#wrist grab, source#grabbing chin"}],"size":"portrait"}{{/nl}}`;
+
+/**
+ * 模式 5：嬷U专用（C 是第一人称镜头去看 U · 性别专属 POV + C 局部身体特征精准锚定防污染）
+ */
+export const INJECTOR_MOMO_U = `[Momo-U Gaze — First-Person {{char}}-Camera Gazing at {{user}} (Focal Lock on {{user}} + Partial-Observer Trait Isolation)]
+1. First-Person Camera Physics & Partial-Body Isolation (THE CAMERA IS \`{{char}}\`'S OWN EYES — HARD RULES):
+   - Spotlight & Face Lock: The player protagonist \`{{user}}\` is 100% the visual centerpiece and the ONLY full-face subject (\`looking at viewer\` / \`upturned eyes\` / \`looking down\`). If \`{{user}}\` has no library entry yet, register \`{{user}}\` in \`changes\` with \`field:"new"\` first! Because \`{{char}}\` IS the first-person observer behind the lens, \`{{char}}\`'s full face MUST NEVER appear (\`head out of frame, faceless male/female\`), and \`from side\` profile two-shots are STRICTLY FORBIDDEN!
+   - Sex-Specific POV Tag: Check \`{{char}}\`'s actual sex from library/card/story and ALWAYS write \`male pov\` (if \`{{char}}\` is male) or \`female pov\` (if \`{{char}}\` is female) in \`Base.tag\` whenever \`{{char}}\` touches/interacts with \`{{user}}\`! NEVER write bare \`pov\` alone and NEVER write \`pov crotch\`!
+   - Tiered \`characters[]\` Isolation (CRITICAL — prevents NovelAI from cloning \`{{user}}\`'s traits onto \`{{char}}\`, randomizing \`{{char}}\`'s hair/skin/tattoos, or flipping NSFW anatomy!):
+     • Case A — Solo / No-touch beat (even if \`{{char}}\` is in the same room talking!): draw \`{{user}}\` ALONE (\`1girl, solo\` or \`1boy, solo\` in Base; \`characters[]\` = \`[{{user}}]\` ONLY)! Do NOT draw \`{{char}}\` at all!
+     • Case B — \`{{char}}\` Touches / Embraces / Kisses / Engages in NSFW with \`{{user}}\`:
+       1) Count BOTH people honestly in \`Base.tag\` (\`1girl, 1boy\` / \`2boys\` / \`2girls\` + \`female focus\`/\`male focus\` for \`{{user}}\` + \`male pov\`/\`female pov\` + \`male/female out of frame\`);
+       2) Put \`{{user}}\` FIRST in \`characters[0]\` with full library appearance, expression, gaze, outfit, and \`{{user}}\`'s own visible anatomy;
+       3) Put \`{{char}}\` SECOND in \`characters[1]\` as a **Partial-Body Anchor Block**:
+          - MUST state \`{{char}}\`'s exact sex (\`boy\` or \`girl\`) + \`faceless male\` / \`faceless female, head out of frame\` (exception to rule 1/7: a \`head out of frame\` partial block omits eyes & facial expression, and omits hair ONLY when 100% of \`{{char}}\`'s head/hair is outside the frame!);
+          - **Visible-Part Trait Fidelity (NEVER omit \`{{char}}\`'s signature limb/body traits!)**: faithfully include EVERY fixed & temporary trait from \`{{char}}\`'s profile/timeline that belongs to the visible body parts — exact skin tone (\`tan / pale skin / dark skin\`), physique (\`muscular forearm, large hands, veined hands, broad shoulders\`), signature marks & accessories on visible parts (\`tattoo on hand/arm, scars, rings, watch, gloves, bandages\`), exact sleeve/clothing fingerprint if clothed, \`{{char}}\`'s exact hair color/style ONLY if the edge/back of \`{{char}}\`'s head leans into frame (e.g. burying face in \`{{user}}\`'s neck), and \`{{char}}\`'s exact owned anatomy in NSFW (\`penis, erection\` or \`pussy, thighs\`) + \`source#\` / \`target#\` action!
+
+${MOMO_SHARED_ENGINE}
+
+Structure Reference ONLY (First-Person \`{{char}}\` camera looking at \`{{user}}\` — \`{{user}}\` full focus in \`characters[0]\`, \`{{char}}\`'s partial hands/arms isolated in \`characters[1]\` with exact sex & signature limb traits):
+{{#nl}}{"position":"P2","tag":"1girl, 1boy, female focus, male pov, pov hands, male out of frame, from above, cowboy shot, depth of field, blurry background, bokeh, rim lighting, moonlight, bedroom, hand on cheek, waist grab","nl":"First-person male POV in moonlit bokeh: a large tattooed hand reaches from out of frame to cup her cheek while his other forearm steadies her waist, keeping the entire spotlight on her face and figure.","characters":[{"name":"主控","tag":"girl, long black hair, red eyes, off-shoulder shirt, collarbone, bare shoulders, blush, red ears, watery eyes, upturned eyes, parted lips, looking at viewer, target#waist grab","nl":"主控 gazes straight up into the camera with damp upturned eyes, flushed cheeks, and parted lips."},{"name":"沈清晏","tag":"boy, faceless male, head out of frame, muscular forearm, large hands, tattoo on hand, rolled-up black sleeves, silver watch, source#waist grab, source#hand on cheek","nl":"Only 沈清晏's tattooed large hand, silver watch, and rolled-up black sleeve enter from out of frame to hold her cheek and waist, his head and hair completely outside the frame."}],"size":"portrait"}{{/nl}}{{^nl}}{"position":"P2","tag":"1girl, 1boy, female focus, male pov, pov hands, male out of frame, from above, cowboy shot, depth of field, blurry background, bokeh, rim lighting, moonlight, bedroom, hand on cheek, waist grab","characters":[{"name":"主控","tag":"girl, long black hair, red eyes, off-shoulder shirt, collarbone, bare shoulders, blush, red ears, watery eyes, upturned eyes, parted lips, looking at viewer, target#waist grab"},{"name":"沈清晏","tag":"boy, faceless male, head out of frame, muscular forearm, large hands, tattoo on hand, rolled-up black sleeves, silver watch, source#waist grab, source#hand on cheek"}],"size":"portrait"}{{/nl}}`;
 
 export const STYLE_MODE_INJECTORS: Record<BuiltinDirectorModeId, string> = {
   default: INJECTOR_DEFAULT,
   comic: INJECTOR_COMIC,
   momo: INJECTOR_MOMO,
+  momo_c: INJECTOR_MOMO_C,
+  momo_u: INJECTOR_MOMO_U,
 };
 
 export const BUILTIN_DIRECTOR_MODE_LABELS: Record<BuiltinDirectorModeId, string> = {
   default: '默认',
   comic: '漫画分镜',
-  momo: '嬷嬷专用',
+  momo: '嬷嬷通用',
+  momo_c: '嬷C专用',
+  momo_u: '嬷U专用',
 };
 
 export const BUILTIN_DIRECTOR_MODE_HINTS: Record<BuiltinDirectorModeId, string> = {
   default:
     '叙事均衡（作者原版）：景别覆盖从远景到特写，人物与环境权重均衡。这里预填完整内置文本，你可以直接把去暖调版粘贴进来保存做对照，点「恢复默认」随时回到原版。',
   comic:
-    '弹性 2～4 格多格漫画叙事：禁用 split screen / multiple views 死板切分，按剧情弹性匹配斜切/叠格/跨格破框与横竖画幅；日常吐槽/反差场景支持 Base + 角色块双端 chibi 注入；无全局色彩词与画风词干扰，完全跟随画师串本身风格。',
+    '弹性 2～4 格多格漫画叙事（新增「单人霸屏主大格 + 小副格互动/特写」等 6 种版式 & 7 种切镜随机抽签 + 跨楼层避重）：自动注入高权重分格硬锚点并剥离反分格负面词；彩色、黑白、厚涂、Q 版全兼容。',
   momo:
-    '角色凝视与第一人称张力特写（直出精控 V3）：默认优先 Mode A 第一人称 POV（单主角锁 C 位 + 画外匿名局部互动），搭配局部接触特写与回眸机位；单楼多图强制三维去重防雷同；不回避 NSFW 核心张力，同时严格保障 SFW 衣着审美凝视；无全局色彩词干扰。',
+    '嬷嬷通用（可单人可双人 · 磕 CP 与随心嬷）：不锁死某一人，单人高光拍单人，双人互动支持性别专属 POV 局部隔离或立体错位双人同框（严禁死板正侧面站桩），保证镜头多样性与 NSFW 防反转。',
+  momo_c:
+    '嬷C专用（U 第一人称凝视 C）：正脸与中心 100% 锁死核心角色 C；互动/NSFW 时自动使用性别专属 POV（female pov / male pov）并在 characters[1] 为 U 建立无脸局部特征隔离块（精准保留 U 的性别、肤色、手部纹身/饰品/衣袖与所属解剖特征），彻底杜绝特征克隆与上下体位反转。',
+  momo_u:
+    '嬷U专用（C 第一人称凝视 U）：正脸与中心 100% 锁死玩家主控 U（无接触时只画 U 单人）；互动/NSFW 时自动使用性别专属 POV 并在 characters[1] 为 C 建立无脸局部特征隔离块（精准保留 C 的性别、肤色、手臂纹身/疤痕/衣袖与所属解剖特征），彻底杜绝随机路人手与体位错乱。',
 };
 
 let customModeSeq = 0;
 
 export function isBuiltinDirectorModeId(id: string): id is BuiltinDirectorModeId {
-  return id === 'default' || id === 'comic' || id === 'momo';
+  return id === 'default' || id === 'comic' || id === 'momo' || id === 'momo_c' || id === 'momo_u';
 }
 
 export function newDirectorCustomMode(name = '自定义模式', spec = ''): DirectorCustomMode {
@@ -343,16 +411,42 @@ export function directorThinkingSupplement(
   modeId: string = config.activeModeId,
 ): string {
   const effectiveId = isValidDirectorModeId(config, modeId) ? modeId : 'default';
-  if (effectiveId === 'momo') {
-    return `\n\n【当前导演模式补充｜嬷嬷专用（最高优先级覆盖）】
-- 机位优先级与匿名互动豁免（覆盖「全员建角色块」要求）：每张图从 Mode A（第一人称 POV，默认首选，SFW 与 NSFW 均优先采用 >=50%）、Mode B（局部身体/接触点特写）、Mode C（背后/越肩回眸）、Mode D（受限非正侧双人同框）中选定一种。选 Mode A 或互动方仅以手/唇/画外压迫局部入镜时，**严禁**为互动方写角色块或放进 characters[]，characters[] 只保留被凝视的 1 位主角（视线 looking at viewer），互动方只在 Base 用 pov, pov hands, pov crotch, male/female out of frame, faceless male/female 及触碰 tag 表现。
-- 景别降噪与多图硬去重：Base 严禁选 wide shot，必须带 depth of field, blurry background, bokeh；环境光只写物理光源，严禁 warm colors / cold colors / warm mood / yellow tint 等全局色彩词。单楼出 2 张及以上时，每张图的机位模式、景别远近与构图角度必须完全错开（至少 1 张用 Mode A 第一人称 POV，同楼最多 1 张允许出现 from side，绝不允许连续输出两张侧面双人图）。
-- 尺度忠实不回避：正文含前戏、褪衣或性行为时必须在 E 段直接选入张力核心节点并写清可见解剖部位与接触 tag，不得跳过改选安全对话；SFW 剧情严禁脑补裸露，专注眉眼睫毛、唇瓣、锁骨喉结与衣领褶皱张力。`;
+  if (effectiveId === 'momo' || effectiveId === 'momo_c' || effectiveId === 'momo_u') {
+    const modeTitle =
+      effectiveId === 'momo_c'
+        ? '嬷C专用（U 是第一人称镜头看 C）'
+        : effectiveId === 'momo_u'
+          ? '嬷U专用（C 是第一人称镜头看 U）'
+          : '嬷嬷通用（可单人可双人 · 磕 CP & 随心嬷）';
+    const castRule =
+      effectiveId === 'momo_c'
+        ? `- 第一人称主体与局部角色块隔离铁律（最高优先级覆盖公共规范与上方思考清单）：镜头就是玩家 \`{{user}}\` 的第一人称眼睛！正脸与绝对中心 100% 锁死被凝视的那 1 位核心 \`{{char}}\`（放 \`characters[0]\`，剔除任何路人/侍从/无关 NPC 乱入，严禁 \`from side\` 双人并排侧面图）！
+  · 无肢体接触时：拍 \`{{char}}\` 纯单人（Base 写 \`1boy, solo\` 或 \`1girl, solo\`，\`characters[]\` 只有 \`[{{char}}]\` 1 项，严禁凭空加手）。
+  · 当 \`{{user}}\` 的手、手臂、肩颈发梢、腿部或下身进入画面与 \`{{char}}\` 触碰/亲吻/发生 NSFW 关系时：**绝不允许只写 1 个角色块（否则 NAI 会把 \`{{char}}\` 的发色五官克隆到 \`{{user}}\` 身体上并引发器官性转拼接！）**！必须在 Base 诚实计入双方人数并标明性别专属视角（按 \`{{user}}\` 真实性别写 \`female pov\` 或 \`male pov\` + \`female/male out of frame\`，**严禁单独写裸 \`pov\`，严禁写 \`pov crotch\`**），并在 \`characters[1]\` 为 \`{{user}}\` 建立**【无脸局部特征隔离块】**（若 \`{{user}}\` 未建档则先在 \`changes\` 输出 \`field:"new"\` 建全档）：
+    1) 该局部块**覆盖常规全脸必填项**：必须写清 \`{{user}}\` 的准确性别（\`girl\`/\`boy\`）+ \`faceless female\`/\`faceless male, head out of frame\`，**免填且不写面部表情词与视线词**；当头部完全在画外时不写发色与瞳色（防止模型硬画第二颗头），仅当后脑/侧脸发丝贴近入镜（如埋颈亲吻）时才写出 \`{{user}}\` 档案中的真实发色发型！
+    2) **入镜部位特征 100% 还原（严禁让 NAI 随机瞎编）**：凡是入镜身体部位在档案/人设/服装时间线里有的特征——真实肤色、手腕/手臂/腰腿体型、该部位的纹身/疤痕/痣/美甲/戒指/手链/腕表/手套/绷带、当前衣袖或下装视觉指纹、以及 NSFW 中属于 \`{{user}}\` 自己性别的可见器官与 \`source#/target#\` 动作——**必须一字不漏写进 \`characters[1].tag\`**！`
+        : effectiveId === 'momo_u'
+          ? `- 第一人称主体与局部角色块隔离铁律（最高优先级覆盖公共规范与上方思考清单）：镜头就是角色 \`{{char}}\` 的第一人称眼睛！正脸与绝对中心 100% 锁死玩家主控 \`{{user}}\`（放 \`characters[0]\`，若 \`{{user}}\` 未建档则立即按人设输出 \`field:"new"\` 建档；严禁 \`from side\` 双人并排侧面图）！
+  · 无肢体接触时：哪怕 \`{{char}}\` 在同房间说话，画面也**严禁出现 \`{{char}}\`**（Base 写 \`1girl, solo\` 或 \`1boy, solo\`，\`characters[]\` 只有 \`[{{user}}]\` 1 项）。
+  · 当 \`{{char}}\` 触碰/拥抱/亲吻/与 \`{{user}}\` 发生 NSFW 关系时：**绝不允许只写 1 个角色块（否则 NAI 会把 \`{{user}}\` 外貌克隆给 \`{{char}}\` 或画出毫无特征的随机路人手/错乱器官！）**！必须在 Base 诚实计入双方人数并按 \`{{char}}\` 真实性别写明 \`male pov\` 或 \`female pov\` + \`male/female out of frame\`（**严禁裸 \`pov\` 与 \`pov crotch\`**），并在 \`characters[1]\` 为 \`{{char}}\` 建立**【无脸局部特征隔离块】**：
+    1) 该局部块**覆盖常规全脸必填项**：必须写清 \`{{char}}\` 的准确性别（\`boy\`/\`girl\`）+ \`faceless male\`/\`faceless female, head out of frame\`，**免填且不写面部表情词与视线词**；头部完全在画外时不写发色与瞳色，仅当额发/后脑边缘入镜（如埋首颈间）时才写 \`{{char}}\` 的真实发色发型！
+    2) **入镜部位特征 100% 还原（严禁丢掉角色标志特征）**：必须把 \`{{char}}\` 档案与服装时间线中对应入镜部位的真实肤色、肌肉/青筋/骨节分明的大手或纤细手型、手臂/手背纹身、疤痕、戒指、腕表、手套、挽起的衬衫袖口/衣袖款式，以及 NSFW 中属于 \`{{char}}\` 自己性别的可见解剖器官与 \`source#/target#\` 动作，精准写进 \`characters[1].tag\`！`
+          : `- 单双人自由与局部 POV 隔离：不锁死某一人，按剧情张力自由选择单人特写、性别专属第一人称（\`female pov\` / \`male pov\`，严禁 \`pov crotch\`）或双人完整同框的立体错位互动（坐腿上、背后环抱、高低差俯仰对视，严禁 \`from side\` 正侧面站桩）；若采用第一人称局部入镜互动，必须同样为画外观察者在 \`characters[1]\` 建立带真实性别、\`head out of frame\` 与入镜肢体全部特征（肤色/纹身/饰品/衣袖/所属器官）的局部角色块，绝不混进 Base！`;
+
+    return `\n\n【当前导演模式补充｜${modeTitle}（最高优先级覆盖）】
+${castRule}
+- 词表解封与构图底线（覆盖公共基础表情限制）：允许并鼓励在主焦点角色块（\`characters[0]\`）中使用高张力微表情与视线真词（\`upturned eyes, sideways glance, watery eyes, tearing up, unfocused eyes, furrowed brows, biting lip, parted lips, heavy breathing, red ears, pleasure tears\`）；景别严禁选 \`wide shot\`，严禁把主焦点角色的正脸裁没！必须带 \`depth of field, blurry background, bokeh\` 与立体物理光影（严禁 \`warm/cold colors\` 等色调污染词）。单楼多图时每张必须错开俯仰角度与景别。
+- 上下半身独立状态盘点与【NSFW 体位×视角×器官归属防反转硬核对】（重中之重，落笔前逐项核验）：
+  1) 暧昧半脱场景分别核对上下半身衣着反差（\`open shirt, unbuttoned, off shoulder, shirt lift, unzipped pants, wet clothes\`），严禁一刀切写成全裸或全穿；
+  2) 显式 NSFW 场景严禁上移裁成安全大头照，且**必须核对「谁在上、谁在下、镜头从哪往哪看、各自生理性别有什么器官」**：
+     · **防男向体位词反转铁律**：在 Danbooru 中 \`cowgirl position\` / \`girl on top\` 强绑定「男在下仰视上方骑乘女」！因此**当女方在上骑乘/压制、镜头从上往下俯视（\`from above\`）躺在身下的男方时，绝对禁止写 \`cowgirl position\` 或 \`girl on top\`**！必须改写为：Base 填 \`1boy, 1girl, male focus, female pov, female out of frame, from above, straddling, vaginal\`（或对应性行为词），下方男方 \`characters[0]\` 填 \`boy, lying, on back, spread legs, penis, erection, target#vaginal\`，上方女方局部块 \`characters[1]\` 填 \`girl, faceless female, head out of frame, straddling, thighs, pussy, source#vaginal\`（附带其肤色/腿部特征）！反之，当女方骑在男方身上、从下往上仰视女方（\`from below, male pov\`）时才用 \`cowgirl position, girl on top\`；男方骑在女方身上、从下往上仰视男方（\`from below, female pov\`）时严禁写 \`cowgirl position\`，必须用 \`boy on top, upright straddle\`！
+     · **器官物理隔离铁律**：\`Base.tag\` 严禁出现 \`penis, erection, testicles, pussy, clitoris, breasts\` 等任何性器官词！所有性器官词必须 100% 锁进真正拥有该生理器官的那个角色的 \`characters[].tag\` 内部，彻底杜绝男女生殖特征错长或扶她化污染！`;
   }
   if (effectiveId === 'comic') {
-    return `\n\n【当前导演模式补充｜漫画分镜（最高优先级覆盖）】
-- 单槽弹性 2～4 格叙事（覆盖「单次快门」限制）：每张入选图代表一页弹性 2～4 格的不对称漫画分镜（从「远近切镜」「动作前后一秒」「双人对切」「Q版反差格 chibi」中选定手法并在 Base 块注明）。凡正文含吐槽、内心戏、口是心非、害羞吃醋或日常反差时优先选「Q版反差格」：**必须同时在 Base tag 写 chibi, chibi inset, thought bubble，并在变 Q 的那个角色自己的 characters[].tag 里也加上 chibi**{{#nl}}（其 characters[].nl 同步点明角落 Q 版小人反应）{{/nl}}，否则 NAI 角色块会覆盖解剖比例导致画不出 Q 版！
-- 分格词铁律与横竖均衡：按格数选 comic, multiple panels 搭配 diagonal split / asymmetrical layout / layered panels / overlapping panels / zoom layer；**严禁**输出 multiple views、split screen 或 4koma（会导致生硬平分黑线或设定集三视图）。主动均衡 portrait 与 landscape（横向 2 格斜切对切、并排视线或卧姿积极选 landscape）；严禁任何色彩模式词、画风媒介词与 warm/cold mood 全局色调词，完全交给画师串控制风格。同一角色跨多格或同时有正比+Q版小人仍只计 1 人、只写 1 个角色块。`;
+    return `\n\n【当前导演模式补充｜漫画分镜（最高优先级覆盖单帧限制）】
+- 多格分镜覆盖「单次快门」与「单一景别」：本模式下每张入选图都是一页 2～4 格的不对称漫画分镜！在第二层 \`■ P<编号>｜Base\` 填槽时，必须额外明确**分格手法与版式几何**（优先从用户消息中【本轮动态导演抽签指令】给出的随机推荐切镜与几何版式中择一匹配，严禁每次机械重复同一版式！）。景别槽允许填写跨格组合（如 \`medium shot + close-up\`）。
+- 正面分格硬锚点铁律（绝不可漏）：落最终 JSON 时，每张图的 \`Base.tag\` 最前端**必须包含** \`1.15::comic, multiple views, split screen::, panel layout, white border\`（没有这组词 NAI 根本不会分格！）；{{#nl}}\`Base.nl\` 必须用明确的英文面板划分句式逐格引导构图（如 \`A multi-panel comic page divided by crisp white panel borders... Main panel: ... Inset panel: ...\`），靠自然语言打破死板平分。{{/nl}}{{^nl}}搭配气泡与漫画表现词组织多格节奏。{{/nl}}
+- Q版反差双端规则与零画风污染：凡选「Q版内心戏反差浮窗」时，**必须同时在 Base.tag 写 \`chibi, chibi inset, thought bubble\`，并在变 Q 角色自己的 \`characters[].tag\` 里也加上 \`chibi\`**{{#nl}}（其 \`characters[].nl\` 同步点明角落 Q 版小人）{{/nl}}！严禁输出任何色彩模式词（monochrome / full color / screentones）或全局色调词（warm/cold colors），100% 交给用户的彩色/黑白/Q版画师串决定画风；同一角色跨多格仍只计 1 人、只写 1 个角色块。`;
   }
   return '';
 }
@@ -365,6 +459,8 @@ export function directorPresetsDefaults(): DirectorPresetsConfig {
       default: '',
       comic: '',
       momo: '',
+      momo_c: '',
+      momo_u: '',
     },
     customModes: [],
   };
@@ -379,6 +475,8 @@ export function normalizeDirectorPresets(raw: unknown): DirectorPresetsConfig {
     default: typeof rawOverrides.default === 'string' ? rawOverrides.default : '',
     comic: typeof rawOverrides.comic === 'string' ? rawOverrides.comic : '',
     momo: typeof rawOverrides.momo === 'string' ? rawOverrides.momo : '',
+    momo_c: typeof rawOverrides.momo_c === 'string' ? rawOverrides.momo_c : '',
+    momo_u: typeof rawOverrides.momo_u === 'string' ? rawOverrides.momo_u : '',
   };
   const customModes: DirectorCustomMode[] = [];
   const seenIds = new Set<string>(BUILTIN_DIRECTOR_MODE_IDS);

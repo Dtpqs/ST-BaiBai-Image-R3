@@ -48,6 +48,7 @@ export interface ArtistBackupEntry {
   boundParams?: NaiBoundParams;
   boundDirectorMode?: string;
   boundQuickVibeGroup?: BackupQuickVibeGroup;
+  sourceSeed?: string;
   /** ZIP 包内的相对路径，如 previews/0.jpg */
   previewFile?: string;
 }
@@ -151,6 +152,7 @@ export async function buildArtistBackupZip(
       ...(p.boundParams ? { boundParams: { ...p.boundParams } } : {}),
       ...(p.boundDirectorMode ? { boundDirectorMode: p.boundDirectorMode } : {}),
       ...(boundQuickVibeGroup ? { boundQuickVibeGroup } : {}),
+      ...(p.sourceSeed?.trim() ? { sourceSeed: p.sourceSeed.trim() } : {}),
       ...(previewFile ? { previewFile } : {}),
     });
   }
@@ -332,6 +334,11 @@ export async function applyArtistBackupImport(
         ? captureNaiParams(entry.boundParams as Parameters<typeof captureNaiParams>[0])
         : undefined;
 
+    const cleanSourceSeed =
+      typeof entry.sourceSeed === 'string' && entry.sourceSeed.trim()
+        ? entry.sourceSeed.trim()
+        : undefined;
+
     let target: NaiArtistPreset;
     if (existing && strategy === 'overwrite') {
       target = existing;
@@ -342,6 +349,7 @@ export async function applyArtistBackupImport(
       target.boundParams = cleanBoundParams;
       target.boundDirectorMode = boundDirectorMode;
       target.boundQuickVibeGroupId = boundQuickVibeGroupId;
+      target.sourceSeed = cleanSourceSeed;
       overwritten++;
     } else {
       const finalName = existing && strategy === 'copy' ? ensureUniqueCopyName(`${rawName} 副本`) : rawName;
@@ -354,6 +362,7 @@ export async function applyArtistBackupImport(
         boundParams: cleanBoundParams,
         boundDirectorMode,
         boundQuickVibeGroupId,
+        sourceSeed: cleanSourceSeed,
       };
       targetPresets.push(target);
       imported++;

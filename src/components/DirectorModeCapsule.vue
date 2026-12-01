@@ -60,7 +60,11 @@ function closeMenu(restoreFocus = false) {
   if (restoreFocus) trigger.value?.focus();
 }
 
-function closeOnViewport() {
+function closeOnViewport(event?: Event) {
+  // 允许下拉菜单内部滑动浏览超出的导演模式，只有外部页面滚动或窗口缩放才收起菜单
+  if (event && menu.value && (event.target === menu.value || event.composedPath().includes(menu.value))) {
+    return;
+  }
   closeMenu();
 }
 
@@ -274,6 +278,11 @@ onBeforeUnmount(() => closeMenu());
   display: flex;
   flex-direction: column;
   gap: 3px;
+  /* 最多展示 5 个模式行（约 5 × 34px + 4 × 3px = 182px），超出后内部顺滑滑动，绝不挤压底部按钮 */
+  max-height: 184px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
 }
 
 .dm-pill-item {

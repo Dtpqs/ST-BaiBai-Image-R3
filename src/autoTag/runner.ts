@@ -7,8 +7,9 @@ import {
   type PositionedCharOp,
 } from '@/autoTag/charAnchors';
 import { prepareTargetText } from '@/autoTag/clean';
+import { ensureComicPanelPositiveAnchor } from '@/autoTag/comicStoryboard';
 import { beginGeneration, clearGeneration, consumeGeneration } from '@/autoTag/generationGate';
-import { autoTagProfile, buildAutoTagMessages } from '@/autoTag/prompt';
+import { autoTagProfile, buildAutoTagMessages, isNaiComicDirectorActive } from '@/autoTag/prompt';
 import { rebaseImagePositions, type RebaseReport } from '@/autoTag/rebase';
 import {
   BBI_IMAGE_EXTRA_KEY,
@@ -355,6 +356,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       : settings.autoTag;
     // 协议形态开跑时快照一次:写协议、验收与收尾同一份,用户中途拨开关也不会前后不一
     const profile = autoTagProfile();
+    const comicDirectorSnapshot = isNaiComicDirectorActive();
     const messages = await buildAutoTagMessages(
       context,
       floor,
@@ -486,6 +488,10 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
         lockedNames,
       );
       if (tagRes.text) image.tag = tagRes.text;
+      // 仅当本次生成运行于 [漫画分镜] 模式时，代码层兜底确保 Base.tag 最前端具备高权重分格硬锚点（其他模式 100% 不碰）
+      if (comicDirectorSnapshot) {
+        image.tag = ensureComicPanelPositiveAnchor(image.tag);
+      }
       if (image.nl) {
         const nlRes = applyPositionedCharRefs(
           image.nl,
@@ -724,6 +730,7 @@ export async function generateSelectionTagDrafts(
   }
 
   const profile = autoTagProfile();
+  const comicDirectorSnapshot = isNaiComicDirectorActive();
   if (profile.comic) {
     throw new Error('当前 ComfyUI 整楼漫画方案不支持局部划线生图，请切换为插画方案或 NovelAI 后端');
   }
@@ -870,7 +877,10 @@ export async function generateSelectionTagDrafts(
       'tag',
       lockedNames,
     );
-    const finalTag = tagRes.text || image.tag;
+    const rawFinalTag = tagRes.text || image.tag;
+    const finalTag = comicDirectorSnapshot
+      ? ensureComicPanelPositiveAnchor(rawFinalTag)
+      : rawFinalTag;
     const finalNl = image.nl
       ? applyPositionedCharRefs(
           image.nl,

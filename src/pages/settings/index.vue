@@ -632,12 +632,35 @@ async function confirmUpdate() {
         </div>
 
         <label class="bbi-switch-row">
-          <span class="bbi-field-label">新图保存为 JPG</span>
+          <span class="bbi-field-label">自动转为 JPG 节省空间</span>
           <input v-model="settings.storage.saveAsJpeg" type="checkbox" class="bbi-checkbox" />
         </label>
         <p class="bbi-field-hint">
-          体积约为 PNG 的一到两成;代价是图片不再内嵌生成参数(提示词与种子仍留在聊天记录里)。
+          开启后，生成的 PNG 原图将自动压缩为轻量 JPG 格式存入酒馆，体积约为原图的 10%～20%，大幅减少存储占用。
         </p>
+
+        <div class="bbi-sub-switch-wrap" :class="{ 'is-disabled': !settings.storage.saveAsJpeg }">
+          <label class="bbi-switch-row bbi-sub-switch-row">
+            <span class="bbi-field-label">压缩后仍保留生图元数据（写入 EXIF）</span>
+            <input
+              v-model="settings.storage.keepJpegExif"
+              type="checkbox"
+              class="bbi-checkbox"
+              :disabled="!settings.storage.saveAsJpeg"
+            />
+          </label>
+          <p class="bbi-field-hint">
+            <template v-if="!settings.storage.keepJpegExif">
+              <strong>当前关闭（推荐防泄露）</strong>：压缩为 JPG 时彻底清除图片文件内的画师串与提示词信息，把图片发给他人无泄露风险（读图器也无法再从该 JPG 文件中提取参数）。
+            </template>
+            <template v-else>
+              <strong>当前开启</strong>：压缩时将生图参数与画师串写入 JPG 的 EXIF <code>UserComment</code> 段，方便日后在柏宝绘「原图导入」或支持 EXIF 解析的专用外部工具中读取（NAI 官网仅支持 PNG 通道，无法直接读取 JPG）；<strong>注意：若将此 JPG 原文件发给他人，对方仍可通过 EXIF 工具查看你的提示词。</strong>
+            </template>
+          </p>
+          <p class="bbi-field-hint bbi-micro-note">
+            注：无论此项开关如何，柏宝绘都会在你的酒馆本地单独保存一份轻量侧写记录供「图库」与楼层卡片随时查看提示词（该记录留在酒馆内，不会嵌进图片文件随图发出）。
+          </p>
+        </div>
 
         <label class="bbi-switch-row">
           <span class="bbi-field-label">楼层图片默认折叠</span>
@@ -1400,6 +1423,25 @@ async function confirmUpdate() {
   color: var(--bbi-ink);
 }
 
+.bbi-sub-switch-wrap {
+  margin: 2px 0 8px 10px;
+  padding-left: 12px;
+  border-left: 2px solid var(--bbi-line-strong);
+  transition: opacity var(--bbi-dur) var(--bbi-ease);
+}
+.bbi-sub-switch-wrap.is-disabled {
+  opacity: 0.5;
+}
+.bbi-sub-switch-row {
+  padding-top: 2px;
+}
+.bbi-micro-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
+  opacity: 0.88;
+}
+
 .bbi-auto-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1729,6 +1771,11 @@ async function confirmUpdate() {
 }
 .dm-settings-list {
   margin-top: 8px;
+  /* 最多显示 5 个导演模式条目（5 × 42px + 4 × 8px ≈ 242px），超出可上下滑动，避免撑长设置面板 */
+  max-height: 244px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
 }
 .dm-current-tag {
   display: inline-block;

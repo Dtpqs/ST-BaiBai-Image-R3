@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   assembleDirectorSpec,
+  BUILTIN_DIRECTOR_MODE_IDS,
   builtinDirectorFullSpec,
   directorPresetsDefaults,
+  directorThinkingSupplement,
   listDirectorModeOptions,
   NAI_BASE_SKELETON,
   newDirectorCustomMode,
@@ -11,7 +13,8 @@ import {
   serializeDirectorPresetsBackup,
   STYLE_MODE_INJECTORS,
 } from '@/autoTag/directorModes';
-import { buildAutoTagMessages } from '@/autoTag/prompt';
+import { buildMomoSampleImage } from '@/autoTag/momoDirector';
+import { buildAutoTagMessages, expandNlSections } from '@/autoTag/prompt';
 import {
   activateNaiPlan,
   activeNaiPlan,
@@ -65,24 +68,32 @@ describe('director modes & modular prompt pipeline', () => {
     const comic = builtinDirectorFullSpec('comic');
     const momo = builtinDirectorFullSpec('momo');
 
-    // 漫画分镜 V6 核心规则：弹性 2～4 格、双端 chibi 注入、禁 split screen / multiple views、零色彩与画风词干扰
+    // 漫画分镜 V7 核心规则：弹性 2～4 格、强制高权重分格硬锚点、7 种切镜语法、双端 chibi 注入、零色彩与画风词干扰
     expect(comic).toContain('Flexible 2–4 Panel Progression');
-    expect(comic).toContain('Chibi Inner-Drama / Contrast Cut');
+    expect(comic).toContain('1.15::comic, multiple views, split screen::, panel layout, white border');
+    expect(comic).toContain('Sensory & Object Montage');
+    expect(comic).toContain('Border-Breaking Pop-out');
     expect(comic).toContain('chibi, chibi inset, thought bubble');
-    expect(comic).toContain('do NOT write split screen, multiple views, or 4koma');
-    expect(comic).toContain('comic, multiple panels, diagonal split');
-    expect(comic).toContain('warm colors, cold colors, muted colors, warm mood, yellow tint, or sepia');
+    expect(comic).toContain('`warm colors`, `cold colors`, `muted colors`, `warm mood`, `yellow tint`, or `sepia`');
 
-    // 嬷嬷专用 V3 核心规则：默认 Mode A 第一人称 POV、单主角 + 画外匿名局部 tag、多图三维强制去重、不回避 NSFW + SFW 衣着完整、零色彩词干扰
-    expect(momo).toContain('[Momo Gaze — Direct Tag Construction & Multi-Image Diversity Rules]');
-    expect(momo).toContain('DEFAULT to Mode A (First-Person POV)');
+    // 嬷系三档核心规则：嬷嬷通用(单双人自由) / 嬷C专用(U第一视角看C) / 嬷U专用(C第一视角看U)、性别专属POV、局部身体特征防污染隔离块、NSFW体位防反转、解禁微表情、零色彩词干扰
+    const momoC = builtinDirectorFullSpec('momo_c');
+    const momoU = builtinDirectorFullSpec('momo_u');
+    expect(momo).toContain('[Momo Gaze — Universal Sensual Gaze (Flexible Solo, Sex-Specific POV & Staggered Duo)]');
     expect(momo).toContain('depth of field, blurry background, bokeh');
-    expect(momo).toContain('pov, pov hands (or pov crotch in NSFW)');
-    expect(momo).toContain('put ONLY the favored character (1 item) in characters[]');
-    expect(momo).toContain('HARD Multi-Image De-Duplication Rule');
-    expect(momo).toContain('Never dodge NSFW');
-    expect(momo).toContain('Clothed SFW fidelity');
-    expect(momo).toContain('strictly forbid warm colors, cold colors, muted colors, warm mood, yellow tint, sepia');
+    expect(momo).toContain('upturned eyes');
+    expect(momo).toContain('Upper-body vs Lower-body State Ledger');
+    expect(momo).toContain('Explicit NSFW / Sex — Anti-Inversion & Anatomical Isolation Rules');
+    expect(momo).toContain('female pov');
+    expect(momo).toContain('male pov');
+    expect(momo).toContain('NEVER write `pov crotch`');
+    expect(momo).toContain('strictly FORBID `warm colors`, `cold colors`, `muted colors`, `warm mood`, `yellow tint`, `sepia`');
+    expect(momoC).toContain('[Momo-C Gaze — First-Person User-Camera Gazing at {{char}}');
+    expect(momoC).toContain('Partial-Body Anchor Block');
+    expect(momoC).toContain('Visible-Part Trait Fidelity');
+    expect(momoU).toContain('[Momo-U Gaze — First-Person {{char}}-Camera Gazing at {{user}}');
+    expect(momoU).toContain('Partial-Body Anchor Block');
+    expect(momoU).toContain('Visible-Part Trait Fidelity');
   });
 
   it('dynamically injects active director mode into NAI autoTag messages and expands {{#nl}} sections', async () => {
@@ -100,17 +111,37 @@ describe('director modes & modular prompt pipeline', () => {
       const comicMsgs = await buildAutoTagMessages(mockContext(), 1, settings.autoTag, null);
       const comicText = comicMsgs.map(m => m.content).join('\n');
       expect(comicText).toContain('Director Mode: [Comic Storyboard / Flexible 2–4 Panel Progression]');
-      expect(comicText).toContain('do NOT write split screen, multiple views, or 4koma');
-      expect(comicText).toContain('【当前导演模式补充｜漫画分镜（最高优先级覆盖）】');
+      expect(comicText).toContain('1.15::comic, multiple views, split screen::');
+      expect(comicText).toContain('【当前导演模式补充｜漫画分镜（最高优先级覆盖单帧限制）】');
+      expect(comicText).toContain('【漫画分镜 · 本轮动态导演抽签指令（仅本轮生效，严格执行）】');
       expect(comicText).not.toContain('{{#nl}}');
 
-      // 2. 切到嬷嬷专用
+      // 2. 切到嬷嬷通用 / 嬷C专用 / 嬷U专用
       setActiveDirectorMode('momo');
       const momoMsgs = await buildAutoTagMessages(mockContext(), 1, settings.autoTag, null);
       const momoText = momoMsgs.map(m => m.content).join('\n');
-      expect(momoText).toContain('[Momo Gaze — Direct Tag Construction & Multi-Image Diversity Rules]');
-      expect(momoText).toContain('HARD Multi-Image De-Duplication Rule');
-      expect(momoText).toContain('【当前导演模式补充｜嬷嬷专用（最高优先级覆盖）】');
+      expect(momoText).toContain('[Momo Gaze — Universal Sensual Gaze (Flexible Solo, Sex-Specific POV & Staggered Duo)]');
+      expect(momoText).toContain('【当前导演模式补充｜嬷嬷通用（可单人可双人 · 磕 CP & 随心嬷）（最高优先级覆盖）】');
+      expect(momoText).toContain('【嬷系审美凝视 · 本轮最高优先级镜头、性别专属POV与局部特征防污染铁律】');
+      expect(momoText).not.toContain('{{#nl}}');
+
+      setActiveDirectorMode('momo_c');
+      const momoCMsgs = await buildAutoTagMessages(mockContext(), 1, settings.autoTag, null);
+      const momoCText = momoCMsgs.map(m => m.content).join('\n');
+      expect(momoCText).toContain('【嬷C专用 = 主控「User」以第一人称眼睛凝视角色】');
+      expect(momoCText).toContain('female pov');
+      expect(momoCText).toContain('无脸局部特征隔离块');
+      expect(momoCText).toContain('防男向体位词反转铁律');
+      expect(momoCText).not.toContain('{{#nl}}');
+
+      setActiveDirectorMode('momo_u');
+      const momoUMsgs = await buildAutoTagMessages(mockContext(), 1, settings.autoTag, null);
+      const momoUText = momoUMsgs.map(m => m.content).join('\n');
+      expect(momoUText).toContain('【嬷U专用 = 角色以第一人称眼睛凝视主控「User」】');
+      expect(momoUText).toContain('male pov');
+      expect(momoUText).toContain('无脸局部特征隔离块');
+      expect(momoUText).toContain('防男向体位词反转铁律');
+      expect(momoUText).not.toContain('{{#nl}}');
 
       // 3. 添加自定义模式并切换生效
       const custom = newDirectorCustomMode('去暖调对照组', `${NAI_BASE_SKELETON}\n\nVisual completion:\nCUSTOM_NO_WARM_MOOD_CONTROL_MARKER`);
@@ -137,7 +168,7 @@ describe('director modes & modular prompt pipeline', () => {
 
     expect(resolveDirectorModeSpec(config, 'default')).toContain('USER_TWEAKED_DEFAULT_TEXT');
     const opts = listDirectorModeOptions(config);
-    expect(opts.map(o => o.label)).toEqual(['默认', '漫画分镜', '嬷嬷专用', '黑白漫画实验']);
+    expect(opts.map(o => o.label)).toEqual(['默认', '漫画分镜', '嬷嬷通用', '嬷C专用', '嬷U专用', '黑白漫画实验']);
     expect(opts[0].isCustomEdited).toBe(true);
     expect(opts[1].isCustomEdited).toBe(false);
 
@@ -200,5 +231,58 @@ describe('director modes & modular prompt pipeline', () => {
       settings.nai.plans = savedPlans;
       settings.nai.activePlanId = savedActivePlanId;
     }
+  });
+
+  it('expands {{#nl}} / {{^nl}} cleanly across all 5 builtin director modes & isolates partial-body character blocks in momo_c/momo_u samples', () => {
+    const dp = directorPresetsDefaults();
+    for (const modeId of BUILTIN_DIRECTOR_MODE_IDS) {
+      for (const nlOn of [true, false]) {
+        const specExpanded = expandNlSections(builtinDirectorFullSpec(modeId), nlOn);
+        const supExpanded = expandNlSections(directorThinkingSupplement(dp, modeId), nlOn);
+        expect(specExpanded, `${modeId} spec nl=${nlOn}`).not.toMatch(/\{\{[#^/]nl\}\}/);
+        expect(supExpanded, `${modeId} supplement nl=${nlOn}`).not.toMatch(/\{\{[#^/]nl\}\}/);
+      }
+    }
+
+    // 接触态示例必须同时包含 characters[0] 主焦点角色 + characters[1] 带性别/无脸/局部特征的观察者隔离块，且使用 female pov / male pov
+    const cTouch = buildMomoSampleImage({
+      variant: 'momo_c',
+      userName: '主控',
+      charName: '沈清晏',
+      nlOn: true,
+      hasLibrary: true,
+      lockedSize: null,
+      rng: () => 0,
+    });
+    expect(String(cTouch.tag)).toContain('female pov');
+    expect(String(cTouch.tag)).not.toContain('pov crotch');
+    const cChars = cTouch.characters as Array<{ name: string; tag: string; nl?: string }>;
+    expect(cChars).toHaveLength(2);
+    expect(cChars[0].name).toBe('沈清晏');
+    expect(cChars[1].name).toBe('主控');
+    expect(cChars[1].tag).toContain('girl');
+    expect(cChars[1].tag).toContain('faceless female');
+    expect(cChars[1].tag).toContain('head out of frame');
+
+    const uTouch = buildMomoSampleImage({
+      variant: 'momo_u',
+      userName: '主控',
+      charName: '沈清晏',
+      nlOn: false,
+      hasLibrary: true,
+      lockedSize: 'portrait',
+      rng: () => 0,
+    });
+    expect(String(uTouch.tag)).toContain('male pov');
+    expect(String(uTouch.tag)).not.toContain('pov crotch');
+    expect(uTouch.nl).toBeUndefined();
+    const uChars = uTouch.characters as Array<{ name: string; tag: string; nl?: string }>;
+    expect(uChars).toHaveLength(2);
+    expect(uChars[0].name).toBe('主控');
+    expect(uChars[1].name).toBe('沈清晏');
+    expect(uChars[1].tag).toContain('boy');
+    expect(uChars[1].tag).toContain('faceless male');
+    expect(uChars[1].tag).toContain('head out of frame');
+    expect(uChars[1].tag).toContain('tattoo on hand');
   });
 });

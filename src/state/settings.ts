@@ -294,6 +294,10 @@ export interface NaiArtistPreset {
    * 删条目时按此路径删文件;复制条目不带走(否则两条目共指一个文件,删一边另一边破图)。
    */
   previewPath?: string;
+  /**
+   * 从原图导入画师串时提取留存的原图参考种子(纯文本记录,不参与生图请求与 boundParams 锁种)。
+   */
+  sourceSeed?: string;
 }
 
 /** 官方站地址。内置那条接入点的 url 恒为它(UI 禁改,normalize 也把脏数据纠回来)。 */
@@ -697,12 +701,15 @@ export interface AutoTagSettings {
 /** 落盘存储行为(影响新生成图片的保存格式)。 */
 export interface StoragePrefs {
   /**
-   * 新图统一转存 JPG(固定质量 0.9)再落盘,不再保存 PNG。
-   * 体积约为 PNG 的 10–20%;代价是图内嵌的生成参数(NAI tEXt / ComfyUI 工作流块,
-   * 即「拖回官方站复现」依赖的信息)随转码丢失——提示词与种子仍保存在 extra 里,
-   * 但无法再从图片本身提取。仅影响新图,存量 PNG 不动;转码失败自动回退 PNG。
+   * 自动转为 JPG 节省空间:新图统一转存 JPG(固定质量 0.9)再落盘,不再保存 PNG。
+   * 体积约为 PNG 的 10–20%;仅影响新图,存量 PNG 不动;转码失败自动回退原格式。
    */
   saveAsJpeg: boolean;
+  /**
+   * 压缩后仍保留生图元数据(写入 JPG 的 EXIF UserComment 段)。
+   * 默认 false(防对外分享图片时通过 EXIF 泄露画师串与提示词);仅当 saveAsJpeg=true 时生效。
+   */
+  keepJpegExif: boolean;
 }
 
 export interface ExcludesSettings {
@@ -1552,7 +1559,7 @@ function defaults(): ImageSettings {
       selectDraw: selectDrawDefaults(),
     },
     excludes: excludesDefaults(),
-    storage: { saveAsJpeg: true },
+    storage: { saveAsJpeg: true, keepJpegExif: false },
     favoriteImages: [],
   };
 }
@@ -2114,6 +2121,8 @@ function normalizeArtistPreset(raw: unknown, seq: number): NaiArtistPreset {
     // 可选键:非字符串/空串一律视为无预览(不落 undefined 以外的脏数据)
     previewPath:
       typeof o.previewPath === 'string' && o.previewPath ? o.previewPath : undefined,
+    sourceSeed:
+      typeof o.sourceSeed === 'string' && o.sourceSeed.trim() ? o.sourceSeed.trim() : undefined,
   };
 }
 
@@ -2550,10 +2559,11 @@ function normalize(raw: unknown): ImageSettings {
     }
   }
   merged.excludes = normalizeExcludes(r.excludes);
-  // 存储行为:嵌套对象逐字段兜底(老数据无 storage 键 → 默认关)
+  // 存储行为:嵌套对象逐字段兜底(老数据无 storage 键 → 默认值;keepJpegExif 默认 false 防外泄)
   const rs = (r.storage ?? {}) as Partial<StoragePrefs>;
   merged.storage = {
     saveAsJpeg: typeof rs.saveAsJpeg === 'boolean' ? rs.saveAsJpeg : d.storage.saveAsJpeg,
+    keepJpegExif: typeof rs.keepJpegExif === 'boolean' ? rs.keepJpegExif : false,
   };
   merged.favoriteImages = Array.isArray(r.favoriteImages)
     ? Array.from(

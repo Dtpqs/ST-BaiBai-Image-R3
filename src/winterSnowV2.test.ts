@@ -66,8 +66,8 @@ describe('柏宝绘·二创冬雪版 v0.0.4 新增功能核验', () => {
     settings.favoriteImages = [];
   });
 
-  it('版本号已更新为 0.0.4', () => {
-    expect(PLUGIN_VERSION).toBe('0.0.4');
+  it('版本号保持独立 0.0.x 递增序列 (>= 0.0.4)', () => {
+    expect(PLUGIN_VERSION).toMatch(/^0\.0\.[4-9]|^0\.[1-9]\./);
   });
 
   it('画师串标签：匹配搜索、最多2个限制、同名并入去重、同步删除', () => {

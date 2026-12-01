@@ -1,4 +1,9 @@
 import { unzipSync } from 'fflate';
+import {
+  ensureComicPanelPositiveAnchor,
+  hasExplicitComicPanelAnchor,
+  stripComicConflictNegatives,
+} from '@/autoTag/comicStoryboard';
 import { randomUuid } from '@/randomUuid';
 
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
@@ -266,6 +271,11 @@ export interface NaiGenerateValues {
   seed?: number;
   /** 画幅方向;缺省竖屏(与改动前的固定默认一致)。 */
   size?: Orientation;
+  /**
+   * 是否为「漫画分镜」模式生图：
+   * 仅当显式为 true 或 prompt 带有漫画模式专属分格锚点时生效，其他模式严格为 false 零干扰。
+   */
+  comicDirectorMode?: boolean;
 }
 
 /**
@@ -346,10 +356,17 @@ export function naiUndesiredContent(nai: NaiRunConfig): string {
  * 字段处各调一次,两处必须同源。拼装改动一律留在本函数内部——在某个调用点单独加料会让
  * NAI3(读 input)与 NAI4/4.5(读 v4_prompt)拿到不同的提示词,且只在 NAI3 上暴露。
  */
-export function fullPositivePrompt(nai: NaiRunConfig, prompt: string, nl = ''): string {
+export function fullPositivePrompt(
+  nai: NaiRunConfig,
+  prompt: string,
+  nl = '',
+  comicMode = false,
+): string {
   const artist = naiArtistPrompt(nai);
   const quality = naiQualityTags(nai);
-  const tags = [artist, prompt.trim(), quality].filter(Boolean).join(', ');
+  // 仅当显式为漫画分镜模式时才注入 comic 分格词；若是嬷系 CG 微距浮窗（1.15::multiple views::）则保留原正向词不强塞 comic
+  const effectivePrompt = comicMode ? ensureComicPanelPositiveAnchor(prompt) : prompt.trim();
+  const tags = [artist, effectivePrompt, quality].filter(Boolean).join(', ');
   return nai.naturalLanguage !== false && naiSupportsCharacterPrompts(nai.model) && nl.trim() ? `${tags}. ${nl.trim()}` : tags;
 }
 
@@ -370,9 +387,21 @@ function characterCaption(character: ImageCharacterPrompt, sendNl = true): strin
 
 /**
  * 负面完整 prompt = 当前画师串的值 → 模型官方负面词(见 naiUndesiredContent)。
+ * 仅在漫画分镜模式下剥离反多格/反漫画排版的冲突词，其余模式原封不动。
  */
-export function fullNegativePrompt(nai: NaiRunConfig): string {
-  return naiUndesiredContent(nai);
+export function fullNegativePrompt(nai: NaiRunConfig, comicMode = false): string {
+  const base = naiUndesiredContent(nai);
+  return comicMode ? stripComicConflictNegatives(base) : base;
+}
+
+function isEffectiveComicValues(values: NaiGenerateValues): boolean {
+  if (values.comicDirectorMode) return true;
+  const low = values.prompt.toLowerCase();
+  return low.includes('1.15::comic') || low.includes('1.2::comic');
+}
+
+function needsMultiViewNegativeStrip(values: NaiGenerateValues): boolean {
+  return isEffectiveComicValues(values) || hasExplicitComicPanelAnchor(values.prompt);
 }
 
 /**
@@ -385,8 +414,10 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
   const { width, height } = parseResolution(pickSize(nai, orientation) || '832×1216');
   // 显式传入 > 面板固定种子 > 随机
   const seed = values.seed ?? (nai.seed > 0 ? nai.seed : naiRandomSeed());
-  const prompt = fullPositivePrompt(nai, values.prompt, values.nl);
-  const negative = fullNegativePrompt(nai);
+  const comicMode = isEffectiveComicValues(values);
+  const stripMultiNeg = needsMultiViewNegativeStrip(values);
+  const prompt = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
+  const negative = fullNegativePrompt(nai, stripMultiNeg);
   const skipCfg = skipCfgAboveSigma(width, height, nai.model, nai.varietyBoost);
   const fixed = naiFixedSettings(nai.model);
   const sampler =
@@ -670,8 +701,21 @@ export async function generateNaiImage(
     toastr.warning(`vibe「${skipped.join('、')}」${reason},已跳过`, '柏宝绘');
   }
 
+  const comicMode = isEffectiveComicValues(values);
+  const stripMultiNeg = needsMultiViewNegativeStrip(values);
+  const finalPos = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
+  const finalNeg = fullNegativePrompt(nai, stripMultiNeg);
+  if (comicMode) {
+    console.info('[柏宝绘][漫画分镜 Payload 核验]', {
+      model: nai.model,
+      positive: finalPos,
+      negative: finalNeg,
+      charactersCount: values.characters?.length ?? 0,
+    });
+  }
+
   const body = {
-    input: fullPositivePrompt(nai, values.prompt, values.nl),
+    input: finalPos,
     model: nai.model,
     action: 'generate',
     parameters: params,
@@ -708,8 +752,8 @@ export async function generateNaiImage(
     result,
     usage: {
       // positive 即顶层 input / v4_prompt 里那份全文（含画师串与质量词）
-      positive: fullPositivePrompt(nai, values.prompt, values.nl),
-      negative: fullNegativePrompt(nai),
+      positive: finalPos,
+      negative: finalNeg,
       width: params.width as number,
       height: params.height as number,
       artist,

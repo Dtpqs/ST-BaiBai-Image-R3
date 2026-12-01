@@ -1,4 +1,6 @@
 import type { ComfyImageResult } from '@/backends/comfyui';
+import { parsePngTextChunksFromBytes } from '@/backends/imageMetadata';
+import { injectJpegUserComment } from '@/backends/jpegExif';
 import { utf8ToBase64 } from '@/base64';
 import { normalizeImagePath } from '@/floor/missingImages';
 import { deleteUploadedFile, uploadBase64File } from '@/floor/upload';
@@ -307,23 +309,91 @@ async function reencodeAsJpeg(source: Blob): Promise<Blob> {
   }
 }
 
+function uint8ToBase64Bytes(bytes: Uint8Array): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+
 /**
- * 按设置准备待落盘的图片：开关开启时重编码为 JPG，关闭时原样返回。
+ * 组装供「JPG 保留元数据(写入 EXIF)」使用的紧凑 JSON 文本：
+ * - 若原 PNG 已带官方 `Comment` JSON（NAI 原生结构），直接保留并在顶层补充 `bbi_artist` 等无损回溯信息；
+ * - 否则按本次 `GenerationMeta` 快照组装结构化 JSON，支持本插件「原图导入」及专用 EXIF 读取工具 100% 精准读回。
+ */
+export function buildExifMetadataPayload(
+  originalBytes: Uint8Array,
+  originalFormat: string,
+  seed?: number,
+  meta?: GenerationMeta,
+): string {
+  if (originalFormat === 'png') {
+    const { metadata } = parsePngTextChunksFromBytes(originalBytes);
+    if (metadata.Comment && metadata.Comment.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(metadata.Comment) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (metadata.Source && !('Source' in parsed)) parsed.Source = metadata.Source;
+          return JSON.stringify(parsed);
+        }
+      } catch {
+        /* 回落下方 meta 组装 */
+      }
+    }
+  }
+  if (!meta) return '';
+  return JSON.stringify({
+    format: 'bbi-exif-meta',
+    backend: meta.backend,
+    model: meta.model,
+    width: meta.width,
+    height: meta.height,
+    seed: seed ?? null,
+    positive: meta.positive,
+    negative: meta.negative,
+    artist: meta.artist,
+    params: meta.params,
+  });
+}
+
+/**
+ * 按设置准备待落盘的图片：
+ * - 主开关 `saveAsJpeg` 开启时重编码为 JPG；
+ *   - 子开关 `keepJpegExif` 关闭（默认）：彻底抹除 PNG 块与 Alpha 隐写，零提示词残留防外泄；
+ *   - 子开关 `keepJpegExif` 开启：在压缩后将生图元数据写入 JPG 的 EXIF `UserComment` 段；
+ * - 主开关关闭时原样返回 PNG。
  * 转码链路任何一步失败都回退原格式——宁可多占磁盘也不能把图开坏或丢失。
  */
-export async function prepareImageForStorage(result: ComfyImageResult): Promise<{
+export async function prepareImageForStorage(
+  result: ComfyImageResult,
+  exifContext?: { seed?: number; meta?: GenerationMeta },
+): Promise<{
   base64: string;
   format: string;
 }> {
   if (settings.storage.saveAsJpeg) {
     try {
-      // data URL/blob URL 都能被 fetch 成 Blob
       const response = await fetch(result.url);
       if (!response.ok) throw new Error(`读取图片失败 (${response.status})`);
       const original = await response.blob();
-      // 本就是 JPG(webp 等不可再压)时直接跳过重编码，避免二次有损
       if (result.format !== 'jpg' && result.format !== 'jpeg') {
         const jpeg = await reencodeAsJpeg(original);
+        if (settings.storage.keepJpegExif) {
+          const origBytes = new Uint8Array(await original.arrayBuffer());
+          const commentJson = buildExifMetadataPayload(
+            origBytes,
+            result.format,
+            exifContext?.seed,
+            exifContext?.meta,
+          );
+          if (commentJson) {
+            const jpegBytes = new Uint8Array(await jpeg.arrayBuffer());
+            const withExif = injectJpegUserComment(jpegBytes, commentJson);
+            return { base64: uint8ToBase64Bytes(withExif), format: 'jpg' };
+          }
+        }
         return { base64: await blobToBase64(jpeg), format: 'jpg' };
       }
       return { base64: await blobToBase64(original), format: result.format };
@@ -356,8 +426,8 @@ async function uploadImageWithSidecar(
   meta?: GenerationMeta,
 ): Promise<{ path: string; genId: string; createdAt: number; imageFile: string }> {
   const genId = generationId();
-  // 先按设置决定落盘格式(开关开启时重编码为 JPG),文件名后缀跟随实际格式
-  const { base64, format } = await prepareImageForStorage(result);
+  // 先按设置决定落盘格式(开关开启时重编码为 JPG,并按子开关决定是否写入 EXIF),文件名后缀跟随实际格式
+  const { base64, format } = await prepareImageForStorage(result, { seed, meta });
   const imageFile = imageFileName(characterName, swipeId, hash, genId, format);
   const path = await uploadUserImage(`柏宝绘_${characterName}`, imageFile, base64, format);
   const createdAt = Date.now();

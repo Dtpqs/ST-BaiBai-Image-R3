@@ -16,8 +16,10 @@ import BbiTextarea from '@/components/BbiTextarea.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
+import ArtistImageImportModal from '@/pages/backend/panels/ArtistImageImportModal.vue';
 import ArtistTile from '@/pages/backend/panels/ArtistTile.vue';
 import { artistPreviewSrc, bumpArtistPreview } from '@/pages/backend/panels/artistPreview';
+import { copyText } from '@/st/clipboard';
 import { makeJpegThumbnail, readFileAsDataUrl } from '@/st/imageFile';
 import { ARTIST_PREVIEW_FOLDER, deleteUserImage, uploadUserImage } from '@/st/images';
 import {
@@ -259,6 +261,7 @@ function duplicateFromEdit() {
     boundDirectorMode: editBoundDirectorMode.value.trim() || undefined,
     boundQuickVibeGroupId: editBoundQuickVibeGroup.value.trim() || undefined,
     tags: cleanedTags.length ? cleanedTags : undefined,
+    sourceSeed: item.preset.sourceSeed,
   };
   const list = settings.nai.artistPresets;
   const index = list.findIndex(p => p.id === item.preset.id);
@@ -557,6 +560,29 @@ async function confirmDelete() {
 function planNames(plans: NaiPlan[]): string {
   return plans.map(p => `「${p.name || '未命名方案'}」`).join('');
 }
+
+/* ============ 从原图批量提取画师串 ============ */
+
+const imageImportInput = ref<HTMLInputElement | null>(null);
+const imageImportOpen = ref(false);
+const imageImportFiles = ref<File[]>([]);
+
+function triggerImageImport() {
+  imageImportInput.value?.click();
+}
+
+function onImageImportPick(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const picked = input.files ? Array.from(input.files) : [];
+  input.value = '';
+  if (!picked.length) return;
+  imageImportFiles.value = picked;
+  imageImportOpen.value = true;
+}
+
+function copySourceSeed(seed: string) {
+  void copyText(seed, '原图种子已复制');
+}
 </script>
 
 <template>
@@ -590,18 +616,27 @@ function planNames(plans: NaiPlan[]): string {
       <template v-if="!multi">
         <button class="bbi-btn bbi-btn-sm" type="button" @click="addArtist">
           <Icon name="plus" :size="12" />
-          新建画师串
+          新建
+        </button>
+        <button
+          class="bbi-btn bbi-btn-sm"
+          type="button"
+          title="从本地 PNG / WebP / JPG 原图批量读取提示词与预览图"
+          @click="triggerImageImport"
+        >
+          <Icon name="generate" :size="12" />
+          原图导入
         </button>
         <button class="bbi-btn bbi-btn-sm" type="button" @click="openTagManager">
           <Icon name="tag" :size="12" />
-          标签管理
+          标签
         </button>
         <span class="list-foot-spacer"></span>
         <button
           v-if="settings.nai.artistPresets.length"
           class="quiet-btn"
           type="button"
-          title="勾选多条一起删除"
+          title="勾选多条批量删除"
           @click="toggleMulti"
         >
           <Icon name="checklist" :size="13" />
@@ -816,6 +851,15 @@ function planNames(plans: NaiPlan[]): string {
           </div>
 
           <p class="bbi-field-hint">正/负面词随画师串一起切换，各自留空时使用当前模型的官方词。</p>
+
+          <p
+            v-if="editItem.preset.sourceSeed"
+            class="bbi-field-hint al-seed-record"
+            title="点击复制原图参考种子（仅作数据记录，不会锁死生图随机种子）"
+            @click="copySourceSeed(editItem.preset.sourceSeed)"
+          >
+            原图参考种子：<span>{{ editItem.preset.sourceSeed }}</span>（仅作留存记录，点击可复制）
+          </p>
         </div>
       </div>
 
@@ -1038,6 +1082,15 @@ function planNames(plans: NaiPlan[]): string {
   </ConfirmDialog>
 
   <input ref="previewFileInput" type="file" accept="image/*" hidden @change="onPreviewFileChange" />
+  <input
+    ref="imageImportInput"
+    type="file"
+    accept=".png, .webp, .jpg, .jpeg, image/png, image/webp, image/jpeg, application/octet-stream"
+    multiple
+    hidden
+    @change="onImageImportPick"
+  />
+  <ArtistImageImportModal v-model:open="imageImportOpen" :files="imageImportFiles" />
 </template>
 
 <style scoped>
@@ -1299,6 +1352,19 @@ function planNames(plans: NaiPlan[]): string {
 .al-bind-mode-row :deep(.bbi-select-box) {
   width: 210px;
   max-width: 65%;
+}
+.al-seed-record {
+  margin-top: -4px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.al-seed-record span {
+  font-family: var(--bbi-font-mono);
+}
+.al-seed-record:hover {
+  color: var(--bbi-accent);
 }
 
 /* —— 标签管理弹窗：收紧双列等高网格，长名称框内横向可滑，超出列表纵向可滑 —— */
