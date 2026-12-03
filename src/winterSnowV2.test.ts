@@ -26,6 +26,8 @@ import {
 } from '@/backends/naiArtistLib';
 import {
   applyQuickVibeGroupToPlan,
+  clearAllVibesInPlan,
+  clearQuickVibeGroupFromPlan,
   effectiveNai,
   isFavoriteImage,
   newNaiArtist,
@@ -146,6 +148,22 @@ describe('柏宝绘·二创冬雪版 v0.0.4 新增功能核验', () => {
     ]);
     // Vibe 库原值分毫不改
     expect(v2.strength).toBe(0.4);
+
+    // 取消该快捷 Vibe 组：仅移除本组成员勾选与独立覆盖，保留组外 Vibe
+    const v3 = makeVibe('v3', '背景风', 0.5);
+    settings.nai.vibes.push(v3);
+    plan.vibeIds.push('v3');
+    plan.vibeStrengths = { ...plan.vibeStrengths, v3: 0.7 };
+
+    clearQuickVibeGroupFromPlan(plan, qg);
+    expect(plan.vibeIds).toEqual(['v3']);
+    expect(plan.vibeStrengths).toEqual({ v3: 0.7 });
+
+    // 快捷 Vibe 全关：一次性清掉当前方案全部已勾选 Vibe
+    applyQuickVibeGroupToPlan(plan, qg);
+    plan.vibeIds.push('v3');
+    clearAllVibesInPlan(plan);
+    expect(plan.vibeIds).toEqual([]);
   });
 
   it('画师串 ZIP 备份：支持打包预览图、标签、快捷 Vibe 组引用及重名策略导入', async () => {

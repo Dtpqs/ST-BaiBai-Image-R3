@@ -2,6 +2,7 @@ import { unzipSync } from 'fflate';
 import {
   ensureComicPanelPositiveAnchor,
   hasExplicitComicPanelAnchor,
+  stripChibiOnlyNegatives,
   stripComicConflictNegatives,
 } from '@/autoTag/comicStoryboard';
 import { randomUuid } from '@/randomUuid';
@@ -387,17 +388,32 @@ function characterCaption(character: ImageCharacterPrompt, sendNl = true): strin
 
 /**
  * 负面完整 prompt = 当前画师串的值 → 模型官方负面词(见 naiUndesiredContent)。
- * 仅在漫画分镜模式下剥离反多格/反漫画排版的冲突词，其余模式原封不动。
+ * 漫画分镜模式下剥离反多格/反漫画排版的冲突词；当本图正向词或画师串含 `chibi` 时按需剥离负面 `chibi`。
  */
-export function fullNegativePrompt(nai: NaiRunConfig, comicMode = false): string {
+export function fullNegativePrompt(
+  nai: NaiRunConfig,
+  comicMode = false,
+  stripChibi = false,
+): string {
   const base = naiUndesiredContent(nai);
-  return comicMode ? stripComicConflictNegatives(base) : base;
+  if (comicMode) return stripComicConflictNegatives(base, { stripChibi });
+  return stripChibi ? stripChibiOnlyNegatives(base) : base;
 }
 
 function isEffectiveComicValues(values: NaiGenerateValues): boolean {
   if (values.comicDirectorMode) return true;
   const low = values.prompt.toLowerCase();
-  return low.includes('1.15::comic') || low.includes('1.2::comic');
+  if (low.includes('1.15::comic') || low.includes('1.2::comic')) return true;
+  // 仅当提示词明确包含 comic + 分格词时才算漫画卡片；嬷系 CG 微距浮窗（multiple views + zoom layer，无 comic）绝不误触发 comic 锚点注入
+  return /\bcomic\b/.test(low) && hasExplicitComicPanelAnchor(values.prompt);
+}
+
+function hasPositiveChibi(values: NaiGenerateValues, nai?: NaiRunConfig): boolean {
+  if (nai && /\bchibi\b/i.test(naiArtistPrompt(nai))) return true;
+  if (/\bchibi\b/i.test(values.prompt) || /\bchibi\b/i.test(values.nl ?? '')) return true;
+  return (values.characters ?? []).some(
+    ch => /\bchibi\b/i.test(ch.tag) || /\bchibi\b/i.test(ch.nl),
+  );
 }
 
 function needsMultiViewNegativeStrip(values: NaiGenerateValues): boolean {
@@ -416,8 +432,10 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
   const seed = values.seed ?? (nai.seed > 0 ? nai.seed : naiRandomSeed());
   const comicMode = isEffectiveComicValues(values);
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
+  const artistHasChibi = /\bchibi\b/i.test(naiArtistPrompt(nai));
+  const stripChibiNeg = (stripMultiNeg && hasPositiveChibi(values, nai)) || artistHasChibi;
   const prompt = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
-  const negative = fullNegativePrompt(nai, stripMultiNeg);
+  const negative = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg);
   const skipCfg = skipCfgAboveSigma(width, height, nai.model, nai.varietyBoost);
   const fixed = naiFixedSettings(nai.model);
   const sampler =
@@ -703,8 +721,10 @@ export async function generateNaiImage(
 
   const comicMode = isEffectiveComicValues(values);
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
+  const artistHasChibi = /\bchibi\b/i.test(naiArtistPrompt(nai));
+  const stripChibiNeg = (stripMultiNeg && hasPositiveChibi(values, nai)) || artistHasChibi;
   const finalPos = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
-  const finalNeg = fullNegativePrompt(nai, stripMultiNeg);
+  const finalNeg = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg);
   if (comicMode) {
     console.info('[柏宝绘][漫画分镜 Payload 核验]', {
       model: nai.model,

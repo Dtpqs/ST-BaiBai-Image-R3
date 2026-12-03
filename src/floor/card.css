@@ -360,6 +360,17 @@
   color: #f6c453;
 }
 
+/* 快捷重Roll(循环K):柔和强调描边 + 亮色图标，与普通重绘一眼区分 */
+.bbi-fab--quick-reroll {
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--bbi-accent) 70%, white 30%);
+  color: color-mix(in oklch, var(--bbi-accent) 45%, white 55%);
+}
+.bbi-fab--quick-reroll:hover:not(:disabled) {
+  background: var(--bbi-accent);
+  color: var(--bbi-accent-ink);
+  box-shadow: none;
+}
+
 /* ——— 翻页器:叠在图片右下角的胶囊 ——— */
 
 .bbi-figure__pager {

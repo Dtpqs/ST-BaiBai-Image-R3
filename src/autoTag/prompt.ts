@@ -22,9 +22,9 @@ import {
   buildComicSampleImage,
 } from '@/autoTag/comicStoryboard';
 import {
-  directorThinkingSupplement,
   normalizeDirectorPresets,
   resolveDirectorModeSpec,
+  resolveDirectorThinkingForMode,
 } from '@/autoTag/directorModes';
 import {
   buildMomoDirectorNote,
@@ -160,14 +160,10 @@ function backendThinkingPrompt(options: AutoTagSettings, nlOn: boolean, naiCharP
     }
     const explicit = (options.prompts?.naiV5Thinking ?? '').trim();
     const dp = effectiveDirectorPresets(options);
-    // 漫画分镜与嬷系三档即使 NAI 思维链有过微调，依然保留对应模式补充约束（默认与自定义模式保持原行为）
-    const supplement =
-      dp.activeModeId === 'comic' || isMomoModeId(dp.activeModeId)
-        ? directorThinkingSupplement(dp, dp.activeModeId)
-        : explicit
-          ? ''
-          : directorThinkingSupplement(dp, dp.activeModeId);
-    const template = (explicit || DEFAULT_NAI_V5_THINKING) + supplement;
+    // 若显式传入了旧单测/调用覆写的 naiV5Thinking，优先尊重该覆盖；否则按当前导演模式绑定的独立 NAI 思维链解析
+    const template = explicit
+      ? explicit
+      : resolveDirectorThinkingForMode(dp, DEFAULT_NAI_V5_THINKING, dp.activeModeId);
     return expandNlSections(template, nlOn);
   }
   if (settings.defaultBackend === 'comfyui') {

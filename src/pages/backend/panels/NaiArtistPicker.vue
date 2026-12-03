@@ -8,6 +8,7 @@ import ArtistTile from '@/pages/backend/panels/ArtistTile.vue';
 import {
   activeNaiPlan,
   ensureArtistTags,
+  ensureQuickRerollPlans,
   naiArtistFor,
   newNaiArtist,
   selectNaiArtist,
@@ -92,9 +93,17 @@ function toggleTagFilter(tag: string) {
   activeTag.value = activeTag.value === tag ? '' : tag;
 }
 
-/** 目标方案:指定的那套;已被删 → 当前方案(弹窗关着时也恒有对象可读)。 */
+/** 目标方案是否为快捷重Roll方案（命中时不联动切换顶栏导演模式）。 */
+const isQuickRerollTarget = computed(() =>
+  ensureQuickRerollPlans().some(p => p.id === props.planId),
+);
+
+/** 目标方案:指定的那套(兼容主出图方案与快捷重Roll方案);已被删 → 当前主方案(弹窗关着时也恒有对象可读)。 */
 const targetPlan = computed<NaiPlan>(
-  () => settings.nai.plans.find(p => p.id === props.planId) ?? activeNaiPlan(),
+  () =>
+    settings.nai.plans.find(p => p.id === props.planId) ??
+    ensureQuickRerollPlans().find(p => p.id === props.planId) ??
+    activeNaiPlan(),
 );
 /** 按解析后的引用判定选中:悬空 id 视同「不使用」,与出图实际取值同口径。 */
 const currentId = computed(() => naiArtistFor(targetPlan.value)?.id ?? '');
@@ -113,7 +122,7 @@ const filtered = computed(() =>
 );
 
 function pick(id: string) {
-  selectNaiArtist(targetPlan.value, id);
+  selectNaiArtist(targetPlan.value, id, { syncDirectorMode: !isQuickRerollTarget.value });
   close();
 }
 

@@ -16,7 +16,19 @@ import {
 import { injectJpegUserComment, readJpegExif, readWebpContainerChunks } from '@/backends/jpegExif';
 import { buildNaiParameters, naiDefaultUndesired } from '@/backends/nai';
 import { buildExifMetadataPayload } from '@/floor/storage';
-import { activeNaiPlan, effectiveNai, settings } from '@/state/settings';
+import {
+  activateQuickRerollPlan,
+  activeNaiPlan,
+  activeQuickRerollPlan,
+  effectiveNai,
+  ensureDirectorPresets,
+  ensureQuickRerollPlans,
+  newNaiArtist,
+  newQuickRerollPlan,
+  selectNaiArtist,
+  setActiveDirectorMode,
+  settings,
+} from '@/state/settings';
 
 function makePngChunk(type: string, data: Uint8Array): Uint8Array {
   const out = new Uint8Array(12 + data.byteLength);
@@ -201,10 +213,10 @@ describe('Winter Snow v0.0.5 — Metadata Extraction, JPEG EXIF Privacy & Isolat
       const normalV4Pos = (normalParams.v4_prompt as any).caption.base_caption as string;
       expect(normalV4Pos).not.toContain('1.15::comic');
 
-      // 2) 漫画分镜模式下：自动剔除反分格负面词与网点限制词，并在 Base.tag 最前端补齐分格硬锚点
+      // 2) 漫画分镜模式下：自动剔除反分格负面词与网点限制词；仅当副 API 漏写 comic 时才补温和兜底 comic, multiple views
       const comicParams = buildNaiParameters(nai, {
         prompt: '1girl, indoors, window light, medium shot, close-up',
-        nl: 'A multi-panel comic page divided by white borders.',
+        nl: 'A dynamic multi-panel manga spread.',
         seed: 42,
         comicDirectorMode: true,
       });
@@ -216,7 +228,34 @@ describe('Winter Snow v0.0.5 — Metadata Extraction, JPEG EXIF Privacy & Isolat
       expect(comicNeg).toContain('bad hands');
 
       const comicV4Pos = (comicParams.v4_prompt as any).caption.base_caption as string;
-      expect(comicV4Pos).toContain('1.15::comic, multiple views, split screen::, 1girl, indoors');
+      expect(comicV4Pos).toContain('comic, multiple views, 1girl, indoors');
+      expect(comicV4Pos).not.toContain('split screen');
+      expect(comicV4Pos).not.toContain('1.15::comic');
+
+      // 3) 副 API 已写出自然自由分格词时，100% 原样放行不篡改，且仅在正向含 chibi 时按需剥离负面 chibi
+      const freeComicParams = buildNaiParameters(
+        {
+          ...nai,
+          artist: {
+            id: 'art_t',
+            name: 'test',
+            prompt: 'artist:demo',
+            quality: '',
+            negative: 'lowres, chibi, multiple panels, manga, bad hands',
+          },
+        },
+        {
+          prompt: '1girl, comic, multiple panels, diagonal split, chibi, chibi inset',
+          nl: 'An angled manga spread with a corner chibi inset.',
+          characters: [{ name: '小雪', tag: 'girl, long silver hair, chibi', nl: '' }],
+          seed: 42,
+          comicDirectorMode: true,
+        },
+      );
+      expect((freeComicParams.v4_prompt as any).caption.base_caption).toContain(
+        '1girl, comic, multiple panels, diagonal split, chibi, chibi inset',
+      );
+      expect(String(freeComicParams.negative_prompt)).toBe('lowres, bad hands');
     } finally {
       activeNaiPlan().model = savedModel;
     }
@@ -224,26 +263,26 @@ describe('Winter Snow v0.0.5 — Metadata Extraction, JPEG EXIF Privacy & Isolat
 
   it('strips custom comic-blocking negative tags and avoids repeating last floor comic geometry', () => {
     const customNeg =
-      'lowres, multiple views, Split Screen, 4koma, 2koma, comic, grid, collage, character sheet, ref sheet, bad anatomy';
+      'lowres, multiple views, multiple panels, manga, Split Screen, 4koma, 2koma, comic, grid, collage, character sheet, ref sheet, bad anatomy';
     expect(stripComicConflictNegatives(customNeg)).toBe('lowres, bad anatomy');
 
+    // 漏写 comic 才兜底补温和 comic, multiple views；已写 comic 原样放行不强塞 split screen 或 1.15::
     expect(ensureComicPanelPositiveAnchor('2girls, rooftop')).toBe(
-      '1.15::comic, multiple views, split screen::, 2girls, rooftop',
+      'comic, multiple views, 2girls, rooftop',
     );
-    // 已有权重分格锚点时不重复包裹
     expect(
-      ensureComicPanelPositiveAnchor('1.15::comic, multiple views, split screen::, 2girls'),
-    ).toBe('1.15::comic, multiple views, split screen::, 2girls');
+      ensureComicPanelPositiveAnchor('2girls, comic, multiple panels, diagonal split'),
+    ).toBe('2girls, comic, multiple panels, diagonal split');
 
-    // 跨楼层避重检测：直接从历史楼层原始 message.mes 解析上一楼用过的斜切版式并下达禁用令
+    // 跨楼层避重检测：直接从历史楼层原始 message.mes 解析上一楼用过的斜切版式并下达换新指令
     const prevFloorMes =
-      '剧情段落\n<bbi_image>1.15::comic, multiple views, split screen::, 1girl<nl>A horizontal spread with angled panel borders slicing across the frame.</nl><size>landscape</size></bbi_image>';
+      '剧情段落\n<bbi_image>1girl, comic, multiple panels, diagonal split<nl>A horizontal spread with angled diagonal divider.</nl><size>landscape</size></bbi_image>';
     const detected = detectRecentComicGeometryIds([prevFloorMes]);
     expect(detected).toContain('diagonal_slash');
 
     const note = buildComicRandomDirectorNote([prevFloorMes], () => 0.3);
-    expect(note).toContain('跨楼层避重令');
-    expect(note).toContain('锐角斜切对峙分格');
+    expect(note).toContain('跨楼层避重');
+    expect(note).toContain('锐角斜切多格叙事');
   });
 
   it('decodes NAI stealth_pngcomp payload from simulated alpha channel LSB column-first bits', () => {
@@ -311,5 +350,48 @@ describe('Winter Snow v0.0.5 — Metadata Extraction, JPEG EXIF Privacy & Isolat
       close: () => undefined,
     });
     expect(safeNull).toBeNull();
+  });
+
+  it('isolates Quick Reroll plans from main plan & director mode, and auto-strips negative chibi for chibi artist presets', () => {
+    const savedArtists = [...settings.nai.artistPresets];
+    const savedQuickPlans = [...ensureQuickRerollPlans()];
+    const savedActiveQr = settings.nai.activeQuickRerollPlanId;
+    const savedMode = ensureDirectorPresets().activeModeId;
+    try {
+      setActiveDirectorMode('default');
+      const chibiArtist = newNaiArtist('Q版画师串');
+      chibiArtist.prompt = 'artist:cute_demo, chibi';
+      chibiArtist.negative = 'lowres, chibi, super deformed, bad hands';
+      chibiArtist.boundDirectorMode = 'comic';
+      settings.nai.artistPresets.push(chibiArtist);
+
+      const qr = newQuickRerollPlan('快捷Q版重Roll', activeNaiPlan());
+      ensureQuickRerollPlans().push(qr);
+      activateQuickRerollPlan(qr.id);
+
+      // 快捷重Roll方案选画师串时 syncDirectorMode=false，不干扰主方案与顶栏导演模式
+      selectNaiArtist(qr, chibiArtist.id, { syncDirectorMode: false });
+      expect(activeQuickRerollPlan()?.id).toBe(qr.id);
+      expect(ensureDirectorPresets().activeModeId).toBe('default');
+      expect(activeNaiPlan().artistId).not.toBe(chibiArtist.id);
+
+      // 快捷重Roll方案使用含 chibi 的画师串出图（非漫画模式），自动按需剥离负面 chibi / super deformed
+      const params = buildNaiParameters(effectiveNai(qr), {
+        prompt: '1girl, classroom, smiling',
+        nl: 'A girl smiles in class.',
+        seed: 99,
+      });
+      expect(String(params.negative_prompt)).toBe('lowres, bad hands');
+
+      // 停用快捷重Roll后返回 null（正文卡片隐藏循环K按钮），方案列表仍完整保留
+      activateQuickRerollPlan('');
+      expect(activeQuickRerollPlan()).toBeNull();
+      expect(ensureQuickRerollPlans().some(p => p.id === qr.id)).toBe(true);
+    } finally {
+      settings.nai.artistPresets = savedArtists;
+      settings.nai.quickRerollPlans = savedQuickPlans;
+      settings.nai.activeQuickRerollPlanId = savedActiveQr;
+      setActiveDirectorMode(savedMode);
+    }
   });
 });

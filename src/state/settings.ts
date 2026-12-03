@@ -433,6 +433,13 @@ export interface NaiSettings {
   plans: NaiPlan[];
   /** 当前方案 id;悬空时由 normalize 回落到第一条。 */
   activePlanId: string;
+  /**
+   * 快捷重Roll方案库（允许为空）：仅用于正文卡片的「快捷重Roll（循环K）」按钮，
+   * 绝不影响主出图方案与顶栏导演模式。
+   */
+  quickRerollPlans?: NaiPlan[];
+  /** 当前激活绑定到快捷重Roll按钮的方案 id；空串 = 停用（正文卡片不显示快捷重Roll按钮）。 */
+  activeQuickRerollPlanId?: string;
 }
 
 /**
@@ -1112,7 +1119,7 @@ V5 的一张图 = 一个 Base 块 + 每个本图可见的个体角色各一块�
   景别：<close-up / upper body / medium shot / full body / wide shot 中只选一个，且必须完整容纳下面的核心互动>
   核心互动：<多人共同参与的那个动作：谁的哪个身体部位接触了什么，先用中文点明接触点，再给英文 tag；单人画面本槽写 "-"，唯一角色的动作是他角色块的个人动作，不进 Base>
   场景：<地点 + 画面里实际可见的关键道具>
-  环境光：<光源 + 时间 + 色调>
+  环境光：<1 个贴合情景的物理光源或时间；仅当正文明确描写夕阳/月夜/烛火等强氛围时再适量补 1 个辅助光>
   size：<portrait / landscape>
 
 ■ P<编号>｜<角色名或正文指称>（每个本图可见的个体角色各写一块；【一次性】角色用正文的指称原词作块名）
@@ -1134,12 +1141,12 @@ V5 的一张图 = 一个 Base 块 + 每个本图可见的个体角色各一块�
    - 表情与视线填后端规范给出的标准 danbooru 词，不写中文感受也不自创词组（想写「温柔地笑」就填 smile）；只能从规范列出的词里挑，规范没列的词一律不许用，拿不准就填 expressionless / looking at another。两项都不得留空，面无表情也要主动填 expressionless。
    - 若正文明确为显式 NSFW 场景：每个角色镜头中实际可见的性器官与身体部位写进他自己的角色块（落其 characters[].tag），多人共同参与的性行为与整体接触写进 Base 的核心互动，并按后端规范用 source# / target# / mutual# 标明谁施谁受；不得只用 nsfw、nude、sex 泛化词代替关键解剖信息，被完全遮住或画面外的部位不得写成可见。
    - 可见服装照 C 中该角色当前状态的视觉指纹逐件写全，只写本景别看得见的部件；镜头外不可见的部件可以省略，但省略不等于脱掉，后续重新可见且中间没有变化时必须恢复。槽位里不许退回 school uniform、dress、pantyhose 这种笼统孤立词——C 段定的是 navy school blazer 就写 navy school blazer，写笼统词等于让模型自己重新设计这套衣服，同一角色每张图都会换个款式。
-   - 场景和环境光：场景只写正文、上下文或世界设定能支持的事实，地形、地面材质、天气痕迹和环境状态都算事实，没依据就别写；环境光则相反，光源、时间和色调正文不会写，必须由你主动定，缺了画面就是平庸的大头照。
+   - 场景和环境光：场景只写正文、上下文或世界设定能支持的事实，地形、地面材质、天气痕迹和环境状态都算事实，没依据就别写；环境光按场景自然匹配——日常场景给 1 个贴合环境的干净物理光源（如 window light、indoor lighting、natural light、soft lighting），仅在正文明确交代夕阳、月夜、烛火或戏剧逆光时再适量补 1 个辅助光影，色彩落回具体景物与材质本身，不凭空堆叠多层染色光或全局滤镜色调。
 
 第三层｜落笔前自查（只核对，不预写答案）
 
 这一层只逐张核对下面几条，每点写一句结论即可。<thinking> 里禁止出现任何最终答案的草稿——不写完整 tag 串、{{#nl}}不写完整 nl 句、{{/nl}}更不要写出 JSON 对象或 "JSON:" 之类的标题。答案只在 </thinking> 之后出现一次，在思考里先写一遍等于把整份输出付两遍钱。核对完直接闭合 </thinking> 并输出 JSON：
-   - 每张图的 Base tag 逐槽核对过：人数、景别、场景、环境光、多人画面的核心互动，每一项都能在 tag 里找到对应的词，环境光不许漏（光源/时间/色调至少落一个具体词）；{{#nl}}nl 与 tag 描述同一画面，且所有 nl（Base 与每个角色）一律用英文写——正文和上面的思考是中文也不例外，中文 nl 会被生图模型读得更差，还要多花几倍 token；角色名是唯一例外：每个角色的 name 与 nl 里出现的名字都逐字对应档案/正文原名（中文名写中文），没有任何音译或变体；每个角色块都变成了 characters[] 里的一项，name/tag/nl 都不为空。{{/nl}}{{^nl}}每个角色的 name 都逐字对应档案/正文原名（中文名写中文），没有任何音译或变体；每个角色块都变成了 characters[] 里的一项，name/tag 都不为空；本次只写 tag，Base 与各角色都不写 nl。{{/nl}}
+   - 每张图的 Base tag 逐槽核对过：人数、景别、场景、环境光、多人画面的核心互动，每一项都能在 tag 里找到对应的词，环境光不许漏（按场景适量落词，日常 1 个干净物理光源即可，不堆叠多余染色光与全局滤镜色调）；{{#nl}}nl 与 tag 描述同一画面，且所有 nl（Base 与每个角色）一律用英文写——正文和上面的思考是中文也不例外，中文 nl 会被生图模型读得更差，还要多花几倍 token；角色名是唯一例外：每个角色的 name 与 nl 里出现的名字都逐字对应档案/正文原名（中文名写中文），没有任何音译或变体；每个角色块都变成了 characters[] 里的一项，name/tag/nl 都不为空。{{/nl}}{{^nl}}每个角色的 name 都逐字对应档案/正文原名（中文名写中文），没有任何音译或变体；每个角色块都变成了 characters[] 里的一项，name/tag 都不为空；本次只写 tag，Base 与各角色都不写 nl。{{/nl}}
    - 每个剧情 tag 都能追溯到正文/设定；地形、地面、道路、天气和环境状态 tag 没依据就删除。
    - Base 的 tag {{#nl}}和 nl 里都{{/nl}}{{^nl}}里{{/nl}}没有混进任何单个角色的外貌、服装或个人动作；每个角色的服装和个人动作都在他自己的 characters[].tag 里实际出现了，没有谁的服装或动作只写在槽位{{#nl}}或 nl {{/nl}}里却没进 tag，也没有 school uniform、pantyhose 这类被简写掉的笼统词；每个角色都各有一个表情词和一个视线词，没有谁只有动作没有表情。
    - 这一层只核对、不改决定：发现问题就在落 tag 时直接改对，不要在思考里写出「超限，需精简」「让位」「改为」这类修订过程。张数在 E 段就已经定死，这里不该再变。
@@ -1511,6 +1518,8 @@ function naiDefaults(): NaiSettings {
     vibes: [],
     plans: [plan],
     activePlanId: plan.id,
+    quickRerollPlans: [],
+    activeQuickRerollPlanId: '',
   };
 }
 
@@ -1698,6 +1707,49 @@ export function effectiveComfyConn(): ComfyRunConn {
 export function activeNaiPlan(): NaiPlan {
   const list = settings.nai.plans;
   return list.find(p => p.id === settings.nai.activePlanId) ?? list[0] ?? newNaiPlan();
+}
+
+/** 确保快捷重Roll方案列表已初始化为数组，供 UI 与读写统一调用。 */
+export function ensureQuickRerollPlans(): NaiPlan[] {
+  if (!Array.isArray(settings.nai.quickRerollPlans)) {
+    settings.nai.quickRerollPlans = [];
+  }
+  return settings.nai.quickRerollPlans;
+}
+
+/** 当前绑定到正文卡片「快捷重Roll」按钮的方案；未配置或停用时返回 null。 */
+export function activeQuickRerollPlan(): NaiPlan | null {
+  const id = (settings.nai.activeQuickRerollPlanId ?? '').trim();
+  if (!id) return null;
+  const list = settings.nai.quickRerollPlans;
+  if (!Array.isArray(list) || !list.length) return null;
+  return list.find(p => p.id === id) ?? null;
+}
+
+/** 切换快捷重Roll绑定方案（空串 = 停用）；严格隔离，绝不触碰主方案或顶栏导演模式。 */
+export function activateQuickRerollPlan(planId: string): void {
+  const id = planId.trim();
+  if (!id) {
+    settings.nai.activeQuickRerollPlanId = '';
+    return;
+  }
+  const list = ensureQuickRerollPlans();
+  if (list.some(p => p.id === id)) {
+    settings.nai.activeQuickRerollPlanId = id;
+  }
+}
+
+/** 新建一条快捷重Roll方案：默认复制当前主出图方案的接入点、模型与采样参数，仅换新 id 与名称。 */
+export function newQuickRerollPlan(name?: string, base: NaiPlan = activeNaiPlan()): NaiPlan {
+  const list = ensureQuickRerollPlans();
+  const nextName = name?.trim() || `快捷重Roll ${list.length + 1}`;
+  return {
+    ...base,
+    id: `qr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: nextName,
+    vibeIds: [...base.vibeIds],
+    vibeStrengths: base.vibeStrengths ? { ...base.vibeStrengths } : {},
+  };
 }
 
 /**
@@ -2373,6 +2425,40 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
       ? o.activePlanId
       : plans[0].id;
 
+  const rawQuickReroll = Array.isArray((o as Partial<NaiSettings>).quickRerollPlans)
+    ? ((o as Partial<NaiSettings>).quickRerollPlans as unknown[])
+    : [];
+  const quickRerollPlans: NaiPlan[] = [];
+  rawQuickReroll.forEach((rawP, idx) => {
+    const p = normalizeNaiPlan(rawP, idx);
+    if (!endpoints.some(e => e.id === p.endpointId)) p.endpointId = endpoints[0].id;
+    if (
+      p.artistId &&
+      !artistPresets.some(a => a.id === p.artistId) &&
+      !isBuiltinNaiArtist(p.artistId)
+    ) {
+      p.artistId = '';
+    }
+    p.vibeIds = p.vibeIds.filter(id => vibeIdSet.has(id));
+    if (p.vibeStrengths) {
+      const cleaned: Record<string, number> = {};
+      for (const [vid, val] of Object.entries(p.vibeStrengths)) {
+        if (vibeIdSet.has(vid)) cleaned[vid] = val;
+      }
+      p.vibeStrengths = cleaned;
+    } else {
+      p.vibeStrengths = {};
+    }
+    quickRerollPlans.push(p);
+  });
+  const rawActiveQrId =
+    typeof (o as Partial<NaiSettings>).activeQuickRerollPlanId === 'string'
+      ? (o as Partial<NaiSettings>).activeQuickRerollPlanId!.trim()
+      : '';
+  const activeQuickRerollPlanId = quickRerollPlans.some(p => p.id === rawActiveQrId)
+    ? rawActiveQrId
+    : '';
+
   return {
     endpoints,
     artistPresets,
@@ -2381,6 +2467,8 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
     vibes,
     plans,
     activePlanId,
+    quickRerollPlans,
+    activeQuickRerollPlanId,
   };
 }
 
@@ -2538,17 +2626,51 @@ function normalize(raw: unknown): ImageSettings {
       if (!hasExplicitDirector && legacyV5 && legacyV5 !== DEFAULT_NAI_V5_SPEC.trim()) {
         dp.builtinOverrides.default = legacyV5;
       }
+      // 从旧版升级到独立「NAI 思维链」库时，若旧 prompts.naiV5Thinking 有自定义内容且尚未迁入，
+      // 自动平滑承接到内置 [默认] 思维链（已存过 builtinThinkingOverrides.default 则不覆盖）。
+      const hasExplicitThinkingLib =
+        rt.directorPresets &&
+        typeof rt.directorPresets === 'object' &&
+        'builtinThinkingOverrides' in (rt.directorPresets as unknown as Record<string, unknown>);
+      const legacyV5Thinking =
+        typeof (rt.prompts as Partial<AutoTagPrompts> | undefined)?.naiV5Thinking === 'string'
+          ? ((rt.prompts as Partial<AutoTagPrompts>).naiV5Thinking ?? '').trim()
+          : '';
+      if (
+        !hasExplicitThinkingLib &&
+        !dp.builtinThinkingOverrides.default &&
+        legacyV5Thinking &&
+        legacyV5Thinking !== DEFAULT_NAI_V5_THINKING.trim()
+      ) {
+        dp.builtinThinkingOverrides.default = legacyV5Thinking;
+      }
       return dp;
     })(),
     selectDraw: normalizeSelectDraw(rt.selectDraw),
   };
-  // 若已完成旧版 naiV5Spec 到导演模式的迁移，同步清掉 prompts.naiV5Spec，使多模式切换顺畅生效
+  // 若已完成旧版 naiV5Spec / naiV5Thinking 到导演模式与独立思维链库的迁移，同步清掉旧键以免遮盖多模式切换
   if (
     !(rt.directorPresets && typeof rt.directorPresets === 'object') &&
     merged.autoTag.directorPresets?.builtinOverrides.default &&
     merged.autoTag.prompts.naiV5Spec.trim() === merged.autoTag.directorPresets.builtinOverrides.default.trim()
   ) {
     merged.autoTag.prompts.naiV5Spec = '';
+  }
+  const hadExplicitThinkingLib =
+    rt.directorPresets &&
+    typeof rt.directorPresets === 'object' &&
+    'builtinThinkingOverrides' in (rt.directorPresets as unknown as Record<string, unknown>);
+  if (
+    !hadExplicitThinkingLib &&
+    merged.autoTag.directorPresets?.builtinThinkingOverrides.default &&
+    merged.autoTag.prompts.naiV5Thinking.trim() ===
+      merged.autoTag.directorPresets.builtinThinkingOverrides.default.trim()
+  ) {
+    // 若外层数据本来有 directorPresets（从 v0.0.5 升 v0.0.6），清掉旧键使独立思维链库接管；
+    // 若连 directorPresets 都没有（如纯旧版 thinkingSplitMigration 测试），保留 prompts.naiV5Thinking 不破旧契约。
+    if (rt.directorPresets && typeof rt.directorPresets === 'object') {
+      merged.autoTag.prompts.naiV5Thinking = '';
+    }
   }
   // 校验画师串绑定的导演模式是否仍合法（被删除的自定义模式回退为未绑定）
   if (merged.autoTag.directorPresets) {
@@ -2993,6 +3115,23 @@ export function applyQuickVibeGroupToPlan(p: NaiPlan, group: NaiQuickVibeGroup):
   p.vibeStrengths = nextStrengths;
 }
 
+/** 从指定方案中取消某套快捷 Vibe 组的成员勾选，并清掉对应的方案独立强度覆盖（不动 Vibe 库本身）。 */
+export function clearQuickVibeGroupFromPlan(p: NaiPlan, group: NaiQuickVibeGroup): void {
+  const removeIds = new Set(group.items.map(it => it.vibeId));
+  if (!removeIds.size) return;
+  p.vibeIds = p.vibeIds.filter(id => !removeIds.has(id));
+  if (p.vibeStrengths) {
+    for (const id of removeIds) {
+      delete p.vibeStrengths[id];
+    }
+  }
+}
+
+/** 一键清空指定方案中已勾选的全部 Vibe（保留未勾选的独立数值不影响，直接清勾选）。 */
+export function clearAllVibesInPlan(p: NaiPlan): void {
+  p.vibeIds = [];
+}
+
 /** 图库收藏索引：只记录归一化图片路径，零冗余复制。 */
 export function isFavoriteImage(path: string): boolean {
   if (!path) return false;
@@ -3031,7 +3170,11 @@ export function removeFavoriteImages(paths: Iterable<string>): number {
   return before - settings.favoriteImages.length;
 }
 
-export function selectNaiArtist(p: NaiPlan, id: string): void {
+export function selectNaiArtist(
+  p: NaiPlan,
+  id: string,
+  opts: { syncDirectorMode?: boolean } = {},
+): void {
   p.artistId = id;
   const artist = naiArtistFor(p);
   const bound = artist?.boundParams;
@@ -3040,7 +3183,7 @@ export function selectNaiArtist(p: NaiPlan, id: string): void {
     const qg = ensureQuickVibeGroups().find(g => g.id === artist.boundQuickVibeGroupId);
     if (qg) applyQuickVibeGroupToPlan(p, qg);
   }
-  if (artist?.boundDirectorMode) {
+  if (opts.syncDirectorMode !== false && artist?.boundDirectorMode) {
     const dp = ensureDirectorPresets();
     if (isValidDirectorModeId(dp, artist.boundDirectorMode)) {
       dp.activeModeId = artist.boundDirectorMode;

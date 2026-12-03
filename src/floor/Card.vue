@@ -40,11 +40,13 @@ import {
   activeComfyPreset,
   activeNaiPlan,
   activeOrientationLock,
+  activeQuickRerollPlan,
   imageDisplayMaxHeight,
   isFavoriteImage,
   settings,
   toggleFavoriteImage,
   type ComfyKind,
+  type NaiPlan,
 } from '@/state/settings';
 import { beginImage, failImage, finishImage, safeHistory } from '@/state/history';
 import { copyText } from '@/st/clipboard';
@@ -318,10 +320,21 @@ const pendingHint = computed(() => {
     : '未配置 ComfyUI,请到柏宝绘「渠道」页填写工作流';
 });
 
-async function generate(): Promise<void> {
+/** 当前绑定的快捷重Roll方案（仅 NAI 渠道生效；未绑定或停用时为 null，卡片不展示该按钮）。 */
+const quickRerollPlan = computed(() => (naiActive.value ? activeQuickRerollPlan() : null));
+
+async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
   if (busy.value || planning.value || !canGenerate.value) return;
   const slot = key.value;
   const currentHash = hash.value;
+  // 快照快捷重Roll方案（若通过循环K触发），避免排队或重水合期间引用漂移
+  const planSnapshot: NaiPlan | undefined = naiPlanOverride
+    ? {
+        ...naiPlanOverride,
+        vibeIds: [...naiPlanOverride.vibeIds],
+        vibeStrengths: naiPlanOverride.vibeStrengths ? { ...naiPlanOverride.vibeStrengths } : {},
+      }
+    : undefined;
   // 本次任务的输入全部就地取值:请求在途时本组件很可能已被重水合销毁
   // (任一兄弟槽位出图都会触发全楼重建),销毁后再读 props 不可靠。
   const job = {
@@ -336,6 +349,7 @@ async function generate(): Promise<void> {
     size: effectiveSize.value,
     // 深拷贝:分镜在途期间本组件可能已被重水合销毁
     comic: props.kind === 'comic' && props.layout ? (JSON.parse(JSON.stringify(props.layout)) as ComicLayout) : undefined,
+    ...(planSnapshot ? { naiPlanOverride: planSnapshot } : {}),
   };
   // 漫画没有 tag,历史里记人读形态的分镜,回溯时才看得出画的是哪一页
   const historyPrompt = job.comic ? promptText.value : job.prompt;
@@ -347,13 +361,13 @@ async function generate(): Promise<void> {
   try {
     // 发起时就确定种子(NAI 方案种子 > 0 时用固定值;否则随机),随结果落盘进 extra
     // (entry.seed),历史翻页可查/可复用。口径在 generate.ts,与公开接口同源。
-    const seed = decideSeed(settings.defaultBackend);
+    const seed = decideSeed(settings.defaultBackend, undefined, planSnapshot);
     // 历史埋点:seed 已定、请求将发,此刻登记。图片本身不进 store(dataURL 会爆内存,
     // 且图随后就落盘进 ST 了)——只留元信息 + 楼层坐标,够回溯「这张图是怎么来的」。
     historyId = safeHistory(() =>
       beginImage({
         backend: naiActive.value ? 'nai' : 'comfyui',
-        model: naiActive.value ? activeNaiPlan().model : activeComfyPreset().name,
+        model: naiActive.value ? (planSnapshot ?? activeNaiPlan()).model : activeComfyPreset().name,
         prompt: historyPrompt,
         nl: job.nl,
         negative: job.negative,
@@ -665,6 +679,20 @@ onMounted(() => {
             @click="menuOpen = false; collapsed = true"
           >
             <Icon name="chevron" :size="15" style="transform: rotate(180deg)" />
+          </button>
+          <button
+            v-if="shownEntry && quickRerollPlan"
+            class="bbi-fab bbi-fab--quick-reroll"
+            type="button"
+            :disabled="!canGenerate"
+            :title="
+              canGenerate
+                ? `快捷重Roll · ${quickRerollPlan.name || '未命名方案'}`
+                : blockReason || '请先在柏宝绘「渠道」页完成配置'
+            "
+            @click="menuOpen = false; generate(quickRerollPlan)"
+          >
+            <Icon name="refresh-k" :size="15" />
           </button>
           <button
             v-if="shownEntry"

@@ -150,6 +150,13 @@ function duplicateAsCustom() {
   const trimmedSpec = specDraft.value.trim();
   const copy = newDirectorCustomMode(baseName, trimmedSpec === defText ? '' : specDraft.value);
   config.customModes.push(copy);
+  // 另存为新模式时自动继承原模式当前所绑定的思维链（若原为内置漫画/嬷系模式，则副本自动绑到对应内置思维链）
+  const sourceThinkingId = isBuiltinDirectorModeId(props.modeId)
+    ? props.modeId
+    : config.customModeThinkingBindings[props.modeId] || 'default';
+  if (sourceThinkingId && sourceThinkingId !== 'default') {
+    config.customModeThinkingBindings[copy.id] = sourceThinkingId;
+  }
   setActiveDirectorMode(copy.id);
   const toastr = (globalThis as Record<string, any>).toastr;
   toastr?.success?.(`已另存为新模式「${copy.name}」并切换`, '导演模式');
@@ -166,6 +173,8 @@ function confirmRemoveCustom() {
   if (config.activeModeId === props.modeId) {
     config.activeModeId = 'default';
   }
+  // 清理该自定义模式的思维链绑定
+  delete config.customModeThinkingBindings[props.modeId];
   // 清理画师串中指向该已删自定义模式的绑定
   for (const artist of settings.nai.artistPresets) {
     if (artist.boundDirectorMode === props.modeId) {

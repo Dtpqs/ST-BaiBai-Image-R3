@@ -67,12 +67,18 @@ import { isValidDirectorModeId, listDirectorModeOptions } from '@/autoTag/direct
 import { getContext } from '@/st/context';
 import {
   activateNaiPlan,
+  activateQuickRerollPlan,
+  activeQuickRerollPlan,
   applyQuickVibeGroupToPlan,
   captureNaiParams,
+  clearAllVibesInPlan,
+  clearQuickVibeGroupFromPlan,
   ensureArtistTags,
   ensureDirectorPresets,
+  ensureQuickRerollPlans,
   ensureQuickVibeGroups,
   newNaiQuickVibeGroup,
+  newQuickRerollPlan,
   selectNaiArtist,
   setActiveDirectorMode,
   activeNaiPlan,
@@ -111,7 +117,7 @@ function modelLabel(model: string): string {
  * 方案与接入点共用一个删除确认框(同 ComfyUIPanel):同一时刻只会有一个待删对象。
  * 存 id 而非对象引用——确认前库可能被别处改动,删时按 id 现查。
  */
-type DeleteTarget = { type: 'plan' | 'endpoint'; id: string; name: string };
+type DeleteTarget = { type: 'plan' | 'quickRerollPlan' | 'endpoint'; id: string; name: string };
 const pendingDelete = ref<DeleteTarget | null>(null);
 const deleteOpen = computed({
   get: () => !!pendingDelete.value,
@@ -121,6 +127,7 @@ const deleteOpen = computed({
 });
 const DELETE_TITLES: Record<DeleteTarget['type'], string> = {
   plan: '删除出图方案',
+  quickRerollPlan: '删除快捷重Roll方案',
   endpoint: '删除接入点',
 };
 
@@ -129,6 +136,7 @@ function confirmDelete() {
   pendingDelete.value = null;
   if (!target) return;
   if (target.type === 'plan') removePlan(target.id);
+  else if (target.type === 'quickRerollPlan') removeQuickRerollPlan(target.id);
   else removeEndpoint(target.id);
 }
 
@@ -138,7 +146,9 @@ function planNames(plans: NaiPlan[]): string {
 
 /** 按**解析后**的引用统计:悬空引用回落到谁,就算谁在用(与出图实际取值同口径)。 */
 function plansUsingEndpoint(id: string): NaiPlan[] {
-  return settings.nai.plans.filter(p => naiEndpointFor(p).id === id);
+  return [...settings.nai.plans, ...ensureQuickRerollPlans()].filter(
+    p => naiEndpointFor(p).id === id,
+  );
 }
 
 /* ============ 出图方案 ============ */
@@ -153,17 +163,81 @@ function switchTo(target: { id: string }) {
   activateNaiPlan(target.id);
 }
 
+/* ============ 快捷重Roll方案（仅绑定正文卡片的循环K按钮，绝不影响主出图方案与导演模式） ============ */
+
+const quickRerollPlans = computed(() => ensureQuickRerollPlans());
+const activeQuickReroll = computed(() => activeQuickRerollPlan());
+
+function switchQuickRerollTo(target: { id: string } | null) {
+  if (!target) {
+    activateQuickRerollPlan('');
+    return;
+  }
+  // 再次点击当前已选中的项不取消（由「停用」或单选行清晰控制）；直接切过去即可
+  activateQuickRerollPlan(target.id);
+}
+
+function addQuickRerollPlan() {
+  const list = ensureQuickRerollPlans();
+  const created = newQuickRerollPlan(`快捷重Roll ${list.length + 1}`, active.value);
+  list.push(created);
+  // 首次新建或当前未启用时，顺手自动绑定到快捷重Roll按钮，省去再点一次
+  if (!activeQuickReroll.value) {
+    activateQuickRerollPlan(created.id);
+  }
+  openPlan(created);
+}
+
+function duplicateQuickRerollPlan(source: NaiPlan) {
+  const list = ensureQuickRerollPlans();
+  const created = newQuickRerollPlan(`${source.name || '未命名方案'} 副本`, source);
+  const index = list.findIndex(p => p.id === source.id);
+  list.splice(index < 0 ? list.length : index + 1, 0, created);
+  openPlan(created);
+}
+
+function askRemoveQuickRerollPlan(target: NaiPlan) {
+  pendingDelete.value = {
+    type: 'quickRerollPlan',
+    id: target.id,
+    name: target.name || '未命名快捷重Roll方案',
+  };
+}
+
+function removeQuickRerollPlan(id: string) {
+  const list = ensureQuickRerollPlans();
+  const index = list.findIndex(p => p.id === id);
+  if (index < 0) return;
+  const wasActive = activeQuickReroll.value?.id === id;
+  list.splice(index, 1);
+  if (editingPlanId.value === id) editingPlanId.value = '';
+  if (wasActive) {
+    // 删掉的是当前绑定项：还有剩余就顺位接上，删空则自动隐藏卡片上的快捷重Roll按钮
+    settings.nai.activeQuickRerollPlanId = list.length
+      ? list[Math.min(index, list.length - 1)].id
+      : '';
+  }
+}
+
 /**
- * 方案编辑弹窗的对象。编辑与「选中出图」脱钩:改哪套就点哪套的 ✎,不必先把它设成当前。
- * 弹窗关着时回落当前方案,让下面那些按方案取值的 computed 恒有对象可读。
- * 改动即时生效、没有草稿:与 ComfyUI 方案同一手感。
+ * 方案编辑弹窗的对象（主出图方案与快捷重Roll方案共用同一套弹窗）。
+ * 编辑与「选中出图」脱钩:改哪套就点哪套的 ✎,不必先把它设成当前。
  */
 const editingPlanId = ref('');
+const editingIsQuickReroll = computed(() =>
+  !!editingPlanId.value && ensureQuickRerollPlans().some(p => p.id === editingPlanId.value),
+);
 const plan = computed(
-  () => settings.nai.plans.find(p => p.id === editingPlanId.value) ?? active.value,
+  () =>
+    settings.nai.plans.find(p => p.id === editingPlanId.value) ??
+    ensureQuickRerollPlans().find(p => p.id === editingPlanId.value) ??
+    active.value,
 );
 const planOpen = computed(
-  () => !!editingPlanId.value && settings.nai.plans.some(p => p.id === editingPlanId.value),
+  () =>
+    !!editingPlanId.value &&
+    (settings.nai.plans.some(p => p.id === editingPlanId.value) ||
+      ensureQuickRerollPlans().some(p => p.id === editingPlanId.value)),
 );
 
 function openPlan(target: { id: string }) {
@@ -291,7 +365,7 @@ const planArtistBoundMode = computed<string>({
     const artist = planArtist.value;
     if (!artist || planArtistBuiltin.value) return;
     artist.boundDirectorMode = v.trim() || undefined;
-    if (artist.boundDirectorMode && plan.value.id === active.value.id) {
+    if (artist.boundDirectorMode && !editingIsQuickReroll.value && plan.value.id === active.value.id) {
       setActiveDirectorMode(artist.boundDirectorMode);
     }
   },
@@ -301,7 +375,9 @@ const planArtistBoundMode = computed<string>({
 const artistSharedWith = computed(() => {
   const a = planArtist.value;
   if (!a) return [];
-  return settings.nai.plans.filter(p => p.id !== plan.value.id && p.artistId === a.id);
+  return [...settings.nai.plans, ...ensureQuickRerollPlans()].filter(
+    p => p.id !== plan.value.id && p.artistId === a.id,
+  );
 });
 
 /** 挑选弹窗只服务正在编辑的这套方案(plan.id)。 */
@@ -557,9 +633,26 @@ function isQuickGroupActiveInPlan(group: NaiQuickVibeGroup): boolean {
   return true;
 }
 
+function isQuickGroupPartlyActiveInPlan(group: NaiQuickVibeGroup): boolean {
+  if (!group.items.length || !plan.value.vibeIds.length) return false;
+  const planSet = new Set(plan.value.vibeIds);
+  return group.items.some(it => planSet.has(it.vibeId));
+}
+
 function applyQuickGroup(group: NaiQuickVibeGroup) {
   applyQuickVibeGroupToPlan(plan.value, group);
   toastr.success(`已套用快捷 Vibe 组「${group.name}」`, 'Vibe');
+}
+
+function cancelQuickGroup(group: NaiQuickVibeGroup) {
+  clearQuickVibeGroupFromPlan(plan.value, group);
+  toastr.info(`已取消快捷 Vibe 组「${group.name}」`, 'Vibe');
+}
+
+function clearAllPlanVibes() {
+  if (!plan.value.vibeIds.length) return;
+  clearAllVibesInPlan(plan.value);
+  toastr.info('已关闭当前方案的全部 Vibe', 'Vibe');
 }
 
 function toggleBindQuickGroupToArtist(group: NaiQuickVibeGroup) {
@@ -1078,8 +1171,8 @@ async function removeVibe(vibe: NaiVibe) {
   }
   const index = settings.nai.vibes.indexOf(vibe);
   if (index >= 0) settings.nai.vibes.splice(index, 1);
-  // 各方案的勾选、单独强度与快捷 Vibe 组引用一并清掉,不留指向已删 vibe 的悬空 id
-  for (const p of settings.nai.plans) {
+  // 各方案（含快捷重Roll方案）的勾选、单独强度与快捷 Vibe 组引用一并清掉,不留指向已删 vibe 的悬空 id
+  for (const p of [...settings.nai.plans, ...ensureQuickRerollPlans()]) {
     if (p.vibeIds.includes(vibe.id)) p.vibeIds = p.vibeIds.filter(id => id !== vibe.id);
     if (p.vibeStrengths && vibe.id in p.vibeStrengths) delete p.vibeStrengths[vibe.id];
   }
@@ -1292,6 +1385,87 @@ async function executeBackupImport(parsed: ParsedArtistBackup, strategy: ArtistD
           >
             用 NovelAI 出图
           </button>
+        </div>
+      </Collapsible>
+
+      <Collapsible title="快捷重Roll方案" :open="false">
+        <p class="bbi-field-hint vibe-hint">
+          专为正文图片快速换画师串 / 换 Q 版串重 Roll 设计，自动绑定到图片菜单中重绘按钮左侧的「循环 K」按钮。仅影响快捷重Roll，绝不改动上方主出图方案与顶栏导演模式；未启用或清空时自动隐藏该按钮。
+        </p>
+        <div v-if="quickRerollPlans.length" class="grp" role="radiogroup" aria-label="快捷重Roll方案">
+          <div
+            v-for="p in quickRerollPlans"
+            :key="p.id"
+            class="grp-item plan-item"
+            :class="{ 'is-on': activeQuickReroll?.id === p.id }"
+          >
+            <button
+              class="item-main"
+              type="button"
+              role="radio"
+              :aria-checked="activeQuickReroll?.id === p.id"
+              :title="
+                activeQuickReroll?.id === p.id
+                  ? '当前绑定到快捷重Roll按钮的方案'
+                  : '改用这套方案绑定快捷重Roll按钮'
+              "
+              @click="switchQuickRerollTo(p)"
+            >
+              <span class="plan-radio" aria-hidden="true"></span>
+              <span class="item-name">{{ p.name || '未命名快捷重Roll方案' }}</span>
+            </button>
+            <span class="item-ops">
+              <button
+                class="icon-btn"
+                type="button"
+                title="编辑这套快捷重Roll方案"
+                aria-label="编辑这套快捷重Roll方案"
+                @click="openPlan(p)"
+              >
+                <Icon name="edit" :size="14" />
+              </button>
+              <button
+                class="icon-btn"
+                type="button"
+                title="复制这套快捷重Roll方案"
+                aria-label="复制这套快捷重Roll方案"
+                @click="duplicateQuickRerollPlan(p)"
+              >
+                <Icon name="copy" :size="14" />
+              </button>
+              <button
+                class="icon-btn is-danger"
+                type="button"
+                title="删除这套快捷重Roll方案"
+                aria-label="删除这套快捷重Roll方案"
+                @click="askRemoveQuickRerollPlan(p)"
+              >
+                <Icon name="trash" :size="14" />
+              </button>
+            </span>
+          </div>
+        </div>
+        <p v-else class="bbi-field-hint">
+          尚未新建快捷重Roll方案。点下方「新建方案」会自动复制当前主方案参数，只需换一条画师串即可一键换串重Roll。
+        </p>
+        <div class="list-foot">
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="addQuickRerollPlan">
+            <Icon name="plus" :size="12" />
+            新建方案
+          </button>
+          <span class="list-foot-spacer"></span>
+          <button
+            v-if="activeQuickReroll"
+            class="quiet-btn"
+            type="button"
+            title="停用快捷重Roll（保留方案列表，但正文图片上暂时隐藏循环K按钮）"
+            @click="switchQuickRerollTo(null)"
+          >
+            停用按钮
+          </button>
+          <span v-else-if="quickRerollPlans.length" class="bbi-field-hint" style="margin: 0">
+            已停用 · 点上方任一方案即可启用
+          </span>
         </div>
       </Collapsible>
 
@@ -1734,9 +1908,9 @@ async function executeBackupImport(parsed: ParsedArtistBackup, strategy: ArtistD
 
     <!-- ===== 方案编辑弹窗:按「来源 / 画风 / Vibe / 画面 / 采样」分组,改动即时生效 ===== -->
     <ModalMask :open="planOpen" @close="closePlan">
-      <div v-if="planOpen" class="bbi-modal plan-modal" role="dialog" aria-modal="true" aria-label="编辑出图方案">
+      <div v-if="planOpen" class="bbi-modal plan-modal" role="dialog" aria-modal="true" :aria-label="editingIsQuickReroll ? '编辑快捷重Roll方案' : '编辑出图方案'">
         <header class="bbi-modal-head">
-          <span class="bbi-modal-title">编辑方案</span>
+          <span class="bbi-modal-title">{{ editingIsQuickReroll ? '编辑快捷重Roll方案' : '编辑方案' }}</span>
           <button class="bbi-icon-mini" type="button" title="关闭" aria-label="关闭" @click="closePlan">
             <Icon name="close" />
           </button>
@@ -2067,6 +2241,15 @@ async function executeBackupImport(parsed: ParsedArtistBackup, strategy: ArtistD
                           套用
                         </button>
                         <button
+                          class="bbi-btn bbi-btn-sm"
+                          type="button"
+                          :disabled="!isQuickGroupPartlyActiveInPlan(g)"
+                          title="取消本组 Vibe 在当前方案中的勾选与对应独立数值"
+                          @click="cancelQuickGroup(g)"
+                        >
+                          取消
+                        </button>
+                        <button
                           v-if="planArtist && !planArtistBuiltin"
                           class="bbi-btn bbi-btn-sm"
                           type="button"
@@ -2116,6 +2299,15 @@ async function executeBackupImport(parsed: ParsedArtistBackup, strategy: ArtistD
                     />
                     <span class="pv-fold-title">快捷 Vibe</span>
                     <span class="pv-fold-count">已勾 {{ planVibeCount }}/{{ settings.nai.vibes.length }}</span>
+                  </button>
+                  <button
+                    class="bbi-btn bbi-btn-sm"
+                    type="button"
+                    :disabled="planVibeCount === 0"
+                    title="取消当前方案已勾选的全部 Vibe"
+                    @click="clearAllPlanVibes"
+                  >
+                    全关
                   </button>
                 </div>
 
