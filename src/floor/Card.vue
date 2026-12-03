@@ -327,12 +327,17 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
   if (busy.value || planning.value || !canGenerate.value) return;
   const slot = key.value;
   const currentHash = hash.value;
+  // 仅当调用方明确传入合法 NaiPlan 对象时才走快捷重Roll覆盖（防止 Vue 模板直接绑定 @click="generate" 时把 MouseEvent 误当作 override）
+  const validOverride =
+    naiPlanOverride && typeof naiPlanOverride === 'object' && Array.isArray(naiPlanOverride.vibeIds)
+      ? naiPlanOverride
+      : undefined;
   // 快照快捷重Roll方案（若通过循环K触发），避免排队或重水合期间引用漂移
-  const planSnapshot: NaiPlan | undefined = naiPlanOverride
+  const planSnapshot: NaiPlan | undefined = validOverride
     ? {
-        ...naiPlanOverride,
-        vibeIds: [...naiPlanOverride.vibeIds],
-        vibeStrengths: naiPlanOverride.vibeStrengths ? { ...naiPlanOverride.vibeStrengths } : {},
+        ...validOverride,
+        vibeIds: [...validOverride.vibeIds],
+        vibeStrengths: validOverride.vibeStrengths ? { ...validOverride.vibeStrengths } : {},
       }
     : undefined;
   // 本次任务的输入全部就地取值:请求在途时本组件很可能已被重水合销毁
@@ -649,7 +654,7 @@ onMounted(() => {
             按当前方案重新生成本楼
           </button>
         </template>
-        <button v-else-if="configured" class="bbi-figure__generate" type="button" @click="generate">
+        <button v-else-if="configured" class="bbi-figure__generate" type="button" @click="generate()">
           <Icon name="palette" :size="15" />
           {{ phase === 'error' ? '重试' : '生成图片' }}
         </button>
@@ -775,7 +780,7 @@ onMounted(() => {
     <!-- 状态行:仅出错 / 提示词已改时出现,平时零占位 -->
     <p v-if="phase === 'error'" class="bbi-figure__status bbi-figure__status--error">
       {{ error
-      }}<button v-if="canGenerate" class="bbi-figure__retry" type="button" @click="generate">
+      }}<button v-if="canGenerate" class="bbi-figure__retry" type="button" @click="generate()">
         重试
       </button>
     </p>
