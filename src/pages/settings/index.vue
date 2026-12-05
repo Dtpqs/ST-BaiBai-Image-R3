@@ -1,5 +1,20 @@
 <script setup lang="ts">
 import {
+  BONUS_API_MODES,
+  BONUS_BOX_THEMES,
+  BONUS_CATEGORY_LABELS,
+  BONUS_TRIGGER_MODES,
+  isBuiltinBonusEdited,
+  listAllBonusPresets,
+  parseBonusBackup,
+  serializeBonusBackup,
+  type BonusApiMode,
+  type BonusBoxTheme,
+  type BonusCategory,
+  type BonusPreset,
+  type BonusTriggerMode,
+} from '@/autoTag/bonusPresets';
+import {
   directorModeLabel,
   isValidDirectorModeId,
   listDirectorModeOptions,
@@ -11,6 +26,7 @@ import {
 } from '@/autoTag/directorModes';
 import BbiSelect from '@/components/BbiSelect.vue';
 import BbiTextarea from '@/components/BbiTextarea.vue';
+import BonusPresetEditorModal from '@/components/BonusPresetEditorModal.vue';
 import Collapsible from '@/components/Collapsible.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import DirectorModeEditorModal from '@/components/DirectorModeEditorModal.vue';
@@ -21,6 +37,7 @@ import { fetchModels, testChannel } from '@/api/client';
 import {
   BACKENDS,
   DEFAULT_JAILBREAK_PROMPT,
+  ensureBonusSettings,
   ensureDirectorPresets,
   ensureSelectDrawSettings,
   IMAGE_DISPLAY_SIZES,
@@ -594,6 +611,123 @@ function closeModelMenuSoon() {
   }, 150);
 }
 
+/* —— 画集特典盲盒设置与词库管理 —— */
+const bonusSettings = computed(() => ensureBonusSettings());
+const bonusModeSel = computed<string>({
+  get: () => bonusSettings.value.mode,
+  set: v => (bonusSettings.value.mode = v as BonusTriggerMode),
+});
+const bonusApiModeSel = computed<string>({
+  get: () => bonusSettings.value.apiMode,
+  set: v => (bonusSettings.value.apiMode = v as BonusApiMode),
+});
+const bonusChannelSel = computed<string>({
+  get: () => bonusSettings.value.channelId,
+  set: v => (bonusSettings.value.channelId = v),
+});
+const bonusBoxThemeSel = computed<string>({
+  get: () => bonusSettings.value.boxTheme,
+  set: v => (bonusSettings.value.boxTheme = v as BonusBoxTheme),
+});
+const BONUS_CHANNEL_OPTIONS = computed(() => [
+  { value: '', label: '复用生图副 API（默认）' },
+  ...settings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
+]);
+
+const bonusCatFilter = ref<BonusCategory | 'all'>('all');
+const allBonusPresets = computed(() => listAllBonusPresets(bonusSettings.value));
+const filteredBonusPresets = computed(() => {
+  if (bonusCatFilter.value === 'all') return allBonusPresets.value;
+  return allBonusPresets.value.filter(p => p.category === bonusCatFilter.value);
+});
+const enabledBonusCount = computed(() => allBonusPresets.value.filter(p => p.enabled).length);
+
+const bonusEditorOpen = ref(false);
+const editingBonusPreset = ref<BonusPreset | null>(null);
+const bonusImportInput = ref<HTMLInputElement | null>(null);
+
+function normalizeBonusProb(): void {
+  const n = Math.round(Number(bonusSettings.value.probability) || 35);
+  bonusSettings.value.probability = Math.min(100, Math.max(5, n));
+}
+
+function toggleBonusPresetEnabled(preset: BonusPreset): void {
+  const next = !preset.enabled;
+  if (preset.builtin) {
+    const cur = bonusSettings.value.builtinOverrides[preset.id] ?? {};
+    bonusSettings.value.builtinOverrides[preset.id] = { ...cur, enabled: next };
+  } else {
+    const target = bonusSettings.value.customPresets.find(c => c.id === preset.id);
+    if (target) target.enabled = next;
+  }
+}
+
+function openBonusEditor(preset: BonusPreset | null): void {
+  editingBonusPreset.value = preset;
+  bonusEditorOpen.value = true;
+}
+
+function saveBonusPreset(data: Omit<BonusPreset, 'id' | 'builtin'>, id?: string): void {
+  const cfg = bonusSettings.value;
+  if (!id) {
+    cfg.customPresets.push({
+      id: `bn_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      ...data,
+      builtin: false,
+    });
+    toastr.success(`已添加自定义特典「${data.name}」`, '画集特典');
+  } else if (editingBonusPreset.value?.builtin) {
+    cfg.builtinOverrides[id] = { ...data };
+    toastr.success(`已更新内置特典「${data.name}」`, '画集特典');
+  } else {
+    const idx = cfg.customPresets.findIndex(c => c.id === id);
+    if (idx >= 0) {
+      cfg.customPresets[idx] = { id, ...data, builtin: false };
+      toastr.success(`已更新自定义特典「${data.name}」`, '画集特典');
+    }
+  }
+  bonusEditorOpen.value = false;
+}
+
+function resetBuiltinBonusPreset(id: string): void {
+  delete bonusSettings.value.builtinOverrides[id];
+  toastr.success('已恢复该特典的出厂默认设置', '画集特典');
+  bonusEditorOpen.value = false;
+}
+
+function deleteCustomBonusPreset(id: string): void {
+  bonusSettings.value.customPresets = bonusSettings.value.customPresets.filter(c => c.id !== id);
+  toastr.success('已删除自定义特典', '画集特典');
+  bonusEditorOpen.value = false;
+}
+
+function exportBonusPresets(): void {
+  const json = serializeBonusBackup(bonusSettings.value);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `baibai-bonus-presets-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toastr.success('画集特典配置与词库已导出', '画集特典');
+}
+
+async function onBonusImportChange(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const restored = parseBonusBackup(text, bonusSettings.value.channelId);
+    settings.autoTag.bonus = restored;
+    toastr.success(`已恢复画集特典词库（共 ${listAllBonusPresets(restored).length} 套）`, '画集特典');
+  } catch (err) {
+    toastr.error(err instanceof Error ? err.message : '导入失败', '画集特典');
+  }
+}
+
 const updateConfirmOpen = ref(false);
 onMounted(() => void checkForUpdate(true));
 
@@ -934,6 +1068,181 @@ async function confirmUpdate() {
           <strong>不勾选（推荐审阅）</strong>：先只请求 AI 生成 tag 并打开弹窗预览，不满意可零生图消耗取消，也可直接输入修改要求让 AI 重新调整提示词，确认后再插回并生图。<br />
           <strong>勾选</strong>：不弹窗，生成 tag 后直接插入所选段落下方并走正常楼层自动生图流程。
         </p>
+      </Collapsible>
+
+      <!-- 画集特典盲盒:紧跟划线生图下方，关闭/随机/常驻、1~3张、同轮或单独副API、自动进收藏池、32套内置+自定义词库 -->
+      <Collapsible title="画集特典盲盒" :open="false">
+        <p class="bbi-field-hint">
+          独立于正文的盲盒特典画片（内置 32 套画报媒介 / 趣味日常 / AU 变身 / 私密限定词库，可自由增删改）。触发时由前端随机抽签并自动避重，只把抽中的 1～3 套发给副 API，省额度兼容快速模型；也可随时在任意楼层点礼盒按钮手动生成盲盒。
+        </p>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">自动触发模式</span>
+          <BbiSelect v-model="bonusModeSel" :options="BONUS_TRIGGER_MODES" aria-label="画集特典自动触发模式" />
+        </div>
+
+        <div v-if="bonusSettings.mode === 'random'" class="bbi-select-row">
+          <span class="bbi-field-label">随机掉落概率（%）</span>
+          <input
+            v-model.number="bonusSettings.probability"
+            class="bbi-input bbi-bonus-prob-input"
+            type="number"
+            min="5"
+            max="100"
+            step="5"
+            @blur="normalizeBonusProb"
+          />
+        </div>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">每次生成特典张数</span>
+          <div class="bbi-bonus-count-seg">
+            <button
+              v-for="n in ([1, 2, 3] as const)"
+              :key="n"
+              type="button"
+              :class="{ 'is-active': bonusSettings.countPerFloor === n }"
+              @click="bonusSettings.countPerFloor = n"
+            >
+              {{ n }} 张
+            </button>
+          </div>
+        </div>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">副 API 调度方式</span>
+          <BbiSelect v-model="bonusApiModeSel" :options="BONUS_API_MODES" aria-label="画集特典副 API 调度方式" />
+        </div>
+        <p class="bbi-field-hint">
+          同轮并出：跟随主剧情图片同轮生成，若同轮图片较多或使用快速模型，可根据效果切换选择“单独再出一轮”。
+        </p>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">单独出 / 手动开盒渠道</span>
+          <BbiSelect v-model="bonusChannelSel" :options="BONUS_CHANNEL_OPTIONS" aria-label="画集特典专用渠道" />
+        </div>
+
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">特典图片生成后自动加入图库「已收藏」</span>
+          <input v-model="bonusSettings.autoFavorite" type="checkbox" class="bbi-checkbox" />
+        </label>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">盲盒 3D 外观皮肤</span>
+          <BbiSelect v-model="bonusBoxThemeSel" :options="BONUS_BOX_THEMES" aria-label="盲盒 3D 外观皮肤" />
+        </div>
+
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">拆盒播放轻柔风铃音效</span>
+          <input v-model="bonusSettings.boxSfx" type="checkbox" class="bbi-checkbox" />
+        </label>
+        <p class="bbi-field-hint">
+          内置白金典藏礼盒、精灵球特典扭蛋、星夜金平糖魔盒三款 3D 动效外观，滚出屏幕自动休眠省电。
+        </p>
+
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">允许「私密限定 (NSFW)」参与全池随机抽签</span>
+          <input v-model="bonusSettings.allowNsfwInRandom" type="checkbox" class="bbi-checkbox" />
+        </label>
+        <p class="bbi-field-hint">
+          默认关闭以防日常楼层误触或被 Curated 模型过滤；关闭时仍可在楼层手动开盒切到「私密限定」单独抽取或指定。
+        </p>
+
+        <hr class="bbi-rule" />
+
+        <div class="bbi-channel-bar">
+          <span class="bbi-field-label">
+            盲盒词库 · 已启用 {{ enabledBonusCount }} / {{ allBonusPresets.length }} 套
+          </span>
+          <div class="bbi-bonus-cat-pills">
+            <button
+              type="button"
+              :class="{ 'is-active': bonusCatFilter === 'all' }"
+              @click="bonusCatFilter = 'all'"
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              :class="{ 'is-active': bonusCatFilter === 'editorial' }"
+              @click="bonusCatFilter = 'editorial'"
+            >
+              {{ BONUS_CATEGORY_LABELS.editorial }}
+            </button>
+            <button
+              type="button"
+              :class="{ 'is-active': bonusCatFilter === 'daily' }"
+              @click="bonusCatFilter = 'daily'"
+            >
+              {{ BONUS_CATEGORY_LABELS.daily }}
+            </button>
+            <button
+              type="button"
+              :class="{ 'is-active': bonusCatFilter === 'au' }"
+              @click="bonusCatFilter = 'au'"
+            >
+              {{ BONUS_CATEGORY_LABELS.au }}
+            </button>
+            <button
+              type="button"
+              :class="{ 'is-active': bonusCatFilter === 'nsfw' }"
+              @click="bonusCatFilter = 'nsfw'"
+            >
+              {{ BONUS_CATEGORY_LABELS.nsfw }}
+            </button>
+          </div>
+        </div>
+
+        <ul class="bbi-prompt-list dm-settings-list bbi-bonus-list">
+          <li v-for="preset in filteredBonusPresets" :key="preset.id" class="bbi-prompt-item bbi-bonus-row">
+            <input
+              type="checkbox"
+              class="bbi-checkbox"
+              :checked="preset.enabled"
+              title="是否参与盲盒随机池"
+              @change="toggleBonusPresetEnabled(preset)"
+            />
+            <button class="bbi-prompt-open" type="button" @click="openBonusEditor(preset)">
+              <span class="bbi-prompt-name">
+                {{ preset.name }}
+                <span class="bbi-bonus-row-cat">{{ BONUS_CATEGORY_LABELS[preset.category] }}</span>
+              </span>
+              <span
+                class="bbi-prompt-state"
+                :class="{ 'is-custom': !preset.builtin || isBuiltinBonusEdited(bonusSettings, preset.id) }"
+              >
+                {{
+                  !preset.builtin
+                    ? '自定义'
+                    : isBuiltinBonusEdited(bonusSettings, preset.id)
+                      ? '已编辑'
+                      : '内置'
+                }}
+              </span>
+              <Icon name="edit" class="bbi-prompt-edit" />
+            </button>
+          </li>
+        </ul>
+
+        <div class="dm-settings-bar">
+          <button class="bbi-btn bbi-btn-primary bbi-btn-sm" type="button" @click="openBonusEditor(null)">
+            <Icon name="plus" :size="12" /> 添加自定义特典
+          </button>
+          <span class="dm-bar-spacer"></span>
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="exportBonusPresets">
+            <Icon name="upload" :size="12" /> 备份导出
+          </button>
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="bonusImportInput?.click()">
+            <Icon name="download" :size="12" /> 导入恢复
+          </button>
+          <input
+            ref="bonusImportInput"
+            type="file"
+            accept=".json,application/json"
+            hidden
+            @change="onBonusImportChange"
+          />
+        </div>
       </Collapsible>
 
       <!-- 排除角色与世界书:合并收纳，名单与柏宝书共享，任一端改动自动同步 -->
@@ -1505,6 +1814,18 @@ async function confirmUpdate() {
       </div>
     </ModalMask>
 
+    <BonusPresetEditorModal
+      :open="bonusEditorOpen"
+      :preset="editingBonusPreset"
+      :is-builtin-edited="
+        editingBonusPreset?.builtin ? isBuiltinBonusEdited(bonusSettings, editingBonusPreset.id) : false
+      "
+      @close="bonusEditorOpen = false"
+      @save="saveBonusPreset"
+      @reset-builtin="resetBuiltinBonusPreset"
+      @delete-custom="deleteCustomBonusPreset"
+    />
+
     <ConfirmDialog
       v-model:open="updateConfirmOpen"
       title="发现新版本"
@@ -1524,6 +1845,66 @@ async function confirmUpdate() {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.bbi-bonus-prob-input {
+  width: 92px;
+  text-align: center;
+}
+.bbi-bonus-count-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+}
+.bbi-bonus-count-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--bbi-ink-soft);
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.bbi-bonus-count-seg button.is-active {
+  background: var(--bbi-accent);
+  color: var(--bbi-accent-ink);
+}
+.bbi-bonus-cat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bbi-bonus-cat-pills button {
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+  color: var(--bbi-ink-soft);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.bbi-bonus-cat-pills button.is-active {
+  border-color: #c49a5c;
+  color: #c49a5c;
+  font-weight: 600;
+}
+.bbi-bonus-list {
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.bbi-bonus-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bbi-bonus-row-cat {
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--bbi-ink-muted);
+  font-weight: 400;
 }
 
 /* —— 版本标签:实心强调底 + 反白字,点击可重新检查 —— */

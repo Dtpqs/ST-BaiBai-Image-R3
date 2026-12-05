@@ -1,3 +1,4 @@
+import type { BonusTagMeta } from '@/autoTag/bonusPresets';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { serializeComicLayout, validateComicLayout, type ComicLayout } from '@/backends/mossLayout';
 import { normalizeOrientation, type Orientation } from '@/backends/size';
@@ -200,6 +201,11 @@ export interface ImageTagContent {
    * 卡片据此显示「格式损坏」而不是拿半截内容去出图。插画 tag 恒无此字段。
    */
   layout?: ComicLayout | null;
+  /**
+   * 画集特典盲盒元数据：<bonus> 子标签里的 JSON。缺省/null = 普通正文图；
+   * 有值时楼层卡片切换为独立的「画集特典画片」美化样式，并在出图后自动加入图库收藏池。
+   */
+  bonus?: BonusTagMeta | null;
 }
 
 /** tag 的类型;没写 <type> 的(全部存量 tag)一律是插画。 */
@@ -256,19 +262,52 @@ export function parseImageTagContent(raw: string): ImageTagContent {
       // Invalid character JSON must not break the otherwise valid Base prompt.
     }
   }
+  const bonusMatch = inner.match(/<bonus>([\s\S]*?)<\/bonus>/i);
+  let bonus: BonusTagMeta | null = null;
+  if (bonusMatch) {
+    try {
+      const parsed = JSON.parse(bonusMatch[1]) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const title = oneLine(typeof parsed.title === 'string' ? parsed.title : '');
+        const presetId = oneLine(typeof parsed.presetId === 'string' ? parsed.presetId : '') || 'bn_custom';
+        const cat = parsed.category;
+        const category =
+          cat === 'editorial' || cat === 'daily' || cat === 'au' || cat === 'nsfw' ? cat : 'editorial';
+        const note = oneLine(typeof parsed.note === 'string' ? parsed.note : '');
+        const cast = Array.isArray(parsed.cast)
+          ? parsed.cast
+              .filter((x): x is string => typeof x === 'string')
+              .map(x => oneLine(x))
+              .filter(Boolean)
+          : [];
+        if (title) {
+          bonus = {
+            presetId,
+            title,
+            category,
+            ...(note ? { note } : {}),
+            ...(cast.length ? { cast } : {}),
+          };
+        }
+      }
+    } catch {
+      bonus = null;
+    }
+  }
   const withoutSubTags = inner
     .replace(/<type>[\s\S]*?<\/type>/gi, '')
     .replace(/<layout>[\s\S]*?<\/layout>/gi, '')
     .replace(/<nl>[\s\S]*?<\/nl>/gi, '')
     .replace(/<negative>[\s\S]*?<\/negative>/gi, '')
     .replace(/<characters>[\s\S]*?<\/characters>/gi, '')
-    .replace(/<size>[\s\S]*?<\/size>/gi, '');
+    .replace(/<size>[\s\S]*?<\/size>/gi, '')
+    .replace(/<bonus>[\s\S]*?<\/bonus>/gi, '');
   const explicit = [...withoutSubTags.matchAll(/<tag>([\s\S]*?)<\/tag>/gi)]
     .map(match => oneLine(match[1]))
     .filter(Boolean);
   const bare = oneLine(withoutSubTags.replace(/<tag>[\s\S]*?<\/tag>/gi, ''));
   const tag = [...(bare ? [bare] : []), ...explicit].join(', ');
-  return { tag, nl, negative, characters, size };
+  return bonus ? { tag, nl, negative, characters, size, bonus } : { tag, nl, negative, characters, size };
 }
 
 /**
@@ -294,7 +333,8 @@ export function serializeImageTag(content: ImageTagContent): string {
   const characters = content.characters.length
     ? `<characters>${JSON.stringify(content.characters)}</characters>`
     : '';
-  return `<bbi_image>${content.tag}${nl}${negative}${characters}<size>${content.size}</size></bbi_image>`;
+  const bonus = content.bonus ? `<bonus>${JSON.stringify(content.bonus)}</bonus>` : '';
+  return `<bbi_image>${content.tag}${nl}${negative}${characters}<size>${content.size}</size>${bonus}</bbi_image>`;
 }
 
 /**
@@ -307,10 +347,14 @@ export function serializeImageTag(content: ImageTagContent): string {
  * size 刻意不出现:它是画幅方向，不是提示词内容，卡片上也从来不显示。
  */
 export function formatPromptText(
-  content: Pick<ImageTagContent, 'tag' | 'nl' | 'negative' | 'characters' | 'kind' | 'layout'>,
+  content: Pick<ImageTagContent, 'tag' | 'nl' | 'negative' | 'characters' | 'kind' | 'layout' | 'bonus'>,
 ): string {
   if (imageTagKind(content) === 'comic') return formatComicText(content.layout ?? null);
+  const bonusHeader = content.bonus
+    ? `[画集特典 · ${content.bonus.title}]${content.bonus.note ? ` ${content.bonus.note}` : ''}`
+    : '';
   return [
+    bonusHeader,
     content.tag,
     content.nl,
     ...content.characters.map(character =>

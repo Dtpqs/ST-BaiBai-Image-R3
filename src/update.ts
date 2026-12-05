@@ -55,10 +55,28 @@ export function resolveRemoteManifestUrl(homePage: string, branch = 'main'): str
   return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/manifest.json`;
 }
 
+/**
+ * 依据当前模块 URL 动态解析同扩展目录下的 manifest.json。
+ * 刻意通过独立函数传参，避免直接把相对路径字面量与 import.meta.url 传给 URL 构造函数，
+ * 防止 Vite 打包时将 manifest.json 静态内联成 data:application/json;base64，
+ * 导致后续拼接防缓存参数 ?t= 时破坏 base64 并使更新检测静默失败。
+ */
+export function resolveLocalManifestUrl(baseUrl: string): string {
+  return new URL('../manifest.json', baseUrl).href;
+}
+
+export function buildNoCacheUrl(rawUrl: string, timestamp = Date.now()): string {
+  const url = new URL(rawUrl);
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    url.searchParams.set('t', String(timestamp));
+  }
+  return url.href;
+}
+
 async function readLocalHomePage(): Promise<{ homePage: string; branch?: string }> {
   try {
-    const localManifestUrl = new URL('../manifest.json', import.meta.url).href;
-    const resp = await fetch(`${localManifestUrl}?t=${Date.now()}`, { cache: 'no-store' });
+    const localManifestUrl = resolveLocalManifestUrl(import.meta.url);
+    const resp = await fetch(buildNoCacheUrl(localManifestUrl), { cache: 'no-store' });
     if (!resp.ok) return { homePage: '' };
     const data = (await resp.json()) as { homePage?: string; branch?: string };
     return {
@@ -79,7 +97,7 @@ async function readRemoteVersion(): Promise<string> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(`${remoteUrl}?t=${Date.now()}`, {
+      const response = await fetch(buildNoCacheUrl(remoteUrl), {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal,

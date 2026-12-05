@@ -1,4 +1,9 @@
 import {
+  bonusSettingsDefaults,
+  normalizeBonusSettings,
+  type BonusSettings,
+} from '@/autoTag/bonusPresets';
+import {
   assembleDirectorSpec,
   directorPresetsDefaults,
   isValidDirectorModeId,
@@ -699,6 +704,8 @@ export interface AutoTagSettings {
   directorPresets?: DirectorPresetsConfig;
   /** 划线精准生图与划线 AI 修改配置。可选键以便兼容直接构造 AutoTagSettings 的调用方。 */
   selectDraw?: SelectDrawSettings;
+  /** 画集特典盲盒设置（关闭/随机/常驻、1~3 张、同轮/单独副 API、自动收藏、内置+自定义词库）。 */
+  bonus?: BonusSettings;
 }
 
 /**
@@ -1566,6 +1573,7 @@ function defaults(): ImageSettings {
       },
       directorPresets: directorPresetsDefaults(),
       selectDraw: selectDrawDefaults(),
+      bonus: bonusSettingsDefaults(),
     },
     excludes: excludesDefaults(),
     storage: { saveAsJpeg: true, keepJpegExif: false },
@@ -2647,6 +2655,7 @@ function normalize(raw: unknown): ImageSettings {
       return dp;
     })(),
     selectDraw: normalizeSelectDraw(rt.selectDraw),
+    bonus: normalizeBonusSettings(rt.bonus),
   };
   // 若已完成旧版 naiV5Spec / naiV5Thinking 到导演模式与独立思维链库的迁移，同步清掉旧键以免遮盖多模式切换
   if (
@@ -3077,6 +3086,24 @@ export function ensureSelectDrawSettings(): SelectDrawSettings {
     settings.autoTag.selectDraw = selectDrawDefaults();
   }
   return settings.autoTag.selectDraw;
+}
+
+/** 获取全局画集特典盲盒配置(保证返回非空对象,供 UI 与双轨副 API 管线直接读写)。 */
+export function ensureBonusSettings(): BonusSettings {
+  if (!settings.autoTag.bonus) {
+    settings.autoTag.bonus = bonusSettingsDefaults();
+  }
+  return settings.autoTag.bonus;
+}
+
+/** 获取「画集特典单独出」使用的副 API 渠道；未单独指派时回落到生图副 API（再回落主 API）。 */
+export function getBonusGenChannel(): ApiChannel | null {
+  const id = ensureBonusSettings().channelId;
+  if (id) {
+    const found = settings.channels.find(c => c.id === id);
+    if (found) return found;
+  }
+  return getTagGenChannel();
 }
 
 /** 切换当前激活的导演模式,非法 ID 回落 'default'。 */

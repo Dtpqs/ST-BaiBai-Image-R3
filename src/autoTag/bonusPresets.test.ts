@@ -1,0 +1,320 @@
+import { readFileSync } from 'node:fs';
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  BONUS_CATEGORY_LABELS,
+  BUILTIN_BONUS_PRESETS,
+  bonusSettingsDefaults,
+  buildSameRoundBonusInstruction,
+  buildSeparateBonusMessages,
+  clearRecentBonusHistory,
+  extractBonusCastFromEntries,
+  listAllBonusPresets,
+  normalizeBonusSettings,
+  parseBonusBackup,
+  parseBonusCards,
+  rollBonusPresets,
+  rollFluffyAnimalSpecies,
+  serializeBonusBackup,
+  shouldTriggerAutoBonus,
+} from '@/autoTag/bonusPresets';
+import { parseImageTagContent, serializeImageTag } from '@/st/imageTagRegex';
+import type { CharTagEntry } from '@/state/charTags';
+
+describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
+  beforeEach(() => {
+    clearRecentBonusHistory();
+  });
+
+  it('内置 32 套精美词库覆盖画报/趣味日常/AU/私密限定四大类、含重庆森林港风画报与冬日恋歌多格连拍，严守 NAI 红线', () => {
+    expect(BUILTIN_BONUS_PRESETS.length).toBe(32);
+    const ids = new Set(BUILTIN_BONUS_PRESETS.map(p => p.id));
+    expect(ids.size).toBe(32);
+    expect(BONUS_CATEGORY_LABELS.daily).toBe('趣味日常');
+
+    const byCat = {
+      editorial: BUILTIN_BONUS_PRESETS.filter(p => p.category === 'editorial'),
+      daily: BUILTIN_BONUS_PRESETS.filter(p => p.category === 'daily'),
+      au: BUILTIN_BONUS_PRESETS.filter(p => p.category === 'au'),
+      nsfw: BUILTIN_BONUS_PRESETS.filter(p => p.category === 'nsfw'),
+    };
+    expect(byCat.editorial.length).toBe(8);
+    expect(byCat.daily.length).toBe(9);
+    expect(byCat.au.length).toBe(8);
+    expect(byCat.nsfw.length).toBe(7);
+
+    // 关键名称与画幅精修断言
+    const purikura = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_purikura_4cut');
+    expect(purikura?.orientation).toBe('landscape');
+    const cinema = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_cinema_still');
+    expect(cinema?.name).toBe('重庆森林·港风画报');
+    expect(cinema?.orientation).toBe('auto');
+    const winter = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_winter_love_song');
+    expect(winter?.name).toBe('冬日恋歌·多格连拍');
+    expect(winter?.orientation).toBe('portrait');
+    const claw = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_claw_machine_battle');
+    expect(claw?.name).toBe('日常烟火·抓娃娃大战');
+    expect(claw?.prompt).not.toMatch(/baseball cap|bucket hat|棒球帽|渔夫帽|针织冷帽/i);
+    const fluffy = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_fluffy_animal');
+    expect(fluffy?.name).toBe('毛绒变身·超级毛茸茸');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_magazine_cover')?.name).toBe('前卫时尚·杂志封面');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_scrapbook')?.name).toBe('极繁主义·杂志剪贴簿');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_runway_backstage')?.name).toBe('复古秀场·后台抓拍');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_cyber_poster')?.name).toBe('赛博霓虹·映画海报');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_chibi_merch_wall')?.name).toBe('Q版谷美·周边展示');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_convenience_store_night')?.name).toBe('日常烟火·深夜便利店');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_rainy_transparent_umbrella')?.name).toBe('日常烟火·雨天透明伞');
+    expect(BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_lazy_morning_pajamas')?.name).toBe('日常烟火·居家懒洋洋');
+
+    const childhood = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_little_kid_oversized');
+    expect(childhood?.name).toBe('童年时光机 · 小小的我们');
+    expect(childhood?.prompt).not.toContain('oversized adult');
+    const retro = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_retro_romance');
+    expect(retro?.name).toBe('复古浪漫 · 旧梦画报');
+    expect(retro?.name).not.toContain('大正');
+    expect(retro?.prompt).not.toContain('大正');
+    const rainyCar = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_nsfw_rainy_car');
+    expect(rainyCar?.category).toBe('nsfw');
+    expect(rainyCar?.name).toBe('雨夜车厢 · 雾气暗涌');
+
+    // 其余 30 套按构图自动（仅四连拍横幅 + 冬日恋歌竖幅固定）
+    const autoCount = BUILTIN_BONUS_PRESETS.filter(p => p.orientation === 'auto').length;
+    expect(autoCount).toBe(30);
+
+    for (const preset of BUILTIN_BONUS_PRESETS) {
+      expect(preset.prompt.length).toBeGreaterThan(80);
+      expect(preset.prompt.toLowerCase()).not.toContain('warm colors');
+      expect(preset.prompt.toLowerCase()).not.toContain('split screen');
+      expect(preset.prompt.toLowerCase()).not.toContain('white border');
+      expect(preset.prompt).not.toMatch(/https?:\/\//i);
+    }
+  });
+
+  it('毛绒变身·超级毛茸茸通过前端随机动物抽签避重，连抽多轮绝不锁死同一对物种', () => {
+    const first = rollFluffyAnimalSpecies(2);
+    const second = rollFluffyAnimalSpecies(2);
+    const third = rollFluffyAnimalSpecies(2);
+    const combined = [...first, ...second, ...third];
+    expect(combined).toHaveLength(6);
+    expect(new Set(combined).size).toBe(6);
+
+    const fluffyPreset = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_fluffy_animal')!;
+    const msgs = buildSeparateBonusMessages({
+      presets: [fluffyPreset],
+      cast: [
+        { name: '角色甲', appearanceTag: '1boy, black hair', outfitTag: '', fandomTag: '', nl: '' },
+        { name: '角色乙', appearanceTag: '1boy, black hair', outfitTag: '', fandomTag: '', nl: '' },
+      ],
+      nlOn: false,
+      naiCharPrompts: true,
+      lockedSize: null,
+    });
+    const userPrompt = msgs[msgs.length - 1]?.content ?? '';
+    expect(userPrompt).toContain('本轮随机动物抽签');
+    expect(userPrompt).toContain('角色甲 → ');
+    expect(userPrompt).toContain('角色乙 → ');
+  });
+
+  it('白金礼盒 3D 盒盖侧边显式锚定 top:0 / left:0，避免受 button 默认 text-align:center 跑偏', () => {
+    const css = readFileSync(new URL('../floor/card.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.bbi-bbx-lface\s*\{[^}]*top:\s*0;[^}]*left:\s*0;/s);
+  });
+
+  it('连续三次单楼抽 2 张时自带冷却与本楼避重，绝不出现 AB/AC/AD 反复撞车', () => {
+    const cfg = bonusSettingsDefaults();
+    const exclude = new Set<string>();
+    const r1 = rollBonusPresets(cfg, 2, { excludeIds: exclude });
+    r1.forEach(p => exclude.add(p.id));
+    const r2 = rollBonusPresets(cfg, 2, { excludeIds: exclude });
+    r2.forEach(p => exclude.add(p.id));
+    const r3 = rollBonusPresets(cfg, 2, { excludeIds: exclude });
+
+    const allSix = [...r1, ...r2, ...r3].map(p => p.id);
+    expect(allSix).toHaveLength(6);
+    expect(new Set(allSix).size).toBe(6);
+
+    // 禁用某条后不再进入抽签池
+    const firstId = BUILTIN_BONUS_PRESETS[0].id;
+    cfg.builtinOverrides[firstId] = { enabled: false };
+    const rolledAll = rollBonusPresets(cfg, 3, { category: 'editorial' });
+    expect(rolledAll.every(p => p.id !== firstId)).toBe(true);
+
+    // 私密限定 (NSFW) 默认不进全池随机，但显式指定 category:'nsfw' 时可直接抽取
+    for (let i = 0; i < 12; i++) {
+      const drawn = rollBonusPresets(cfg, 3, { category: 'all', remember: false });
+      expect(drawn.every(p => p.category !== 'nsfw')).toBe(true);
+    }
+    const nsfwDrawn = rollBonusPresets(cfg, 3, { category: 'nsfw' });
+    expect(nsfwDrawn).toHaveLength(3);
+    expect(nsfwDrawn.every(p => p.category === 'nsfw')).toBe(true);
+  });
+
+  it('触发模式严格区分关闭 / 常驻 / 随机概率', () => {
+    expect(shouldTriggerAutoBonus({ ...bonusSettingsDefaults(), mode: 'off' }, () => 0)).toBe(false);
+    expect(shouldTriggerAutoBonus({ ...bonusSettingsDefaults(), mode: 'always' }, () => 0.99)).toBe(true);
+    expect(shouldTriggerAutoBonus({ ...bonusSettingsDefaults(), mode: 'random', probability: 30 }, () => 0.2)).toBe(
+      true,
+    );
+    expect(shouldTriggerAutoBonus({ ...bonusSettingsDefaults(), mode: 'random', probability: 30 }, () => 0.5)).toBe(
+      false,
+    );
+  });
+
+  it('从角色库提取参演阵容时分离核心外貌与原常服，便于 AU 题材换装', () => {
+    const entries: CharTagEntry[] = [
+      {
+        name: '林雾',
+        fields: {
+          fandom: '',
+          sex: '1boy',
+          hair: 'short black hair',
+          eyes: 'silver eyes',
+          skin: 'fair skin',
+          body: 'tall',
+          extra: 'silver glasses',
+          outfit: 'black trench coat',
+        },
+        raw: '',
+        nl: 'A tall man with short black hair and silver eyes.',
+        source: 'manual',
+        desc: '',
+        history: [],
+      },
+    ];
+    const cast = extractBonusCastFromEntries(entries, ['林雾']);
+    expect(cast).toHaveLength(1);
+    expect(cast[0].appearanceTag).toContain('short black hair');
+    expect(cast[0].appearanceTag).toContain('silver glasses');
+    expect(cast[0].appearanceTag).not.toContain('black trench coat');
+    expect(cast[0].outfitTag).toBe('black trench coat');
+  });
+
+  it('固定横幅/竖幅特典（如四连拍横幅、冬日恋歌竖幅）在解析时受保护，且防 LLM 重复填同一 presetId', () => {
+    const purikura = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_purikura_4cut')!;
+    const winter = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_winter_love_song')!;
+    const rolled = [purikura, winter];
+
+    const sameRoundText = buildSameRoundBonusInstruction(rolled, { nlOn: true, naiCharPrompts: true });
+    expect(sameRoundText).toContain('拍立得四连拍');
+    expect(sameRoundText).toContain('冬日恋歌');
+    expect(sameRoundText).not.toContain('抓娃娃机大战');
+
+    const sepMsgs = buildSeparateBonusMessages({
+      presets: rolled,
+      cast: [
+        {
+          name: '林雾',
+          appearanceTag: '1boy, short black hair, silver eyes',
+          outfitTag: 'suit',
+          fandomTag: '',
+          nl: '',
+        },
+      ],
+      storyExcerpt: '雪落满屋檐。',
+      useStoryMood: true,
+      nlOn: true,
+      naiCharPrompts: true,
+      lockedSize: null,
+    });
+    expect(sepMsgs.length).toBeGreaterThanOrEqual(2);
+
+    // 宽容模式：同轮副 API 漏写 bonus 时返回空数组而不抛错
+    expect(parseBonusCards('{"images":[]}', rolled, { strict: false })).toEqual([]);
+
+    // 即使副 API 误把两张都填成第一个 presetId 且乱填 portrait，仍会自动纠偏为对应不同特典和正确画幅
+    const rawResp = JSON.stringify({
+      bonus: [
+        {
+          presetId: purikura.id,
+          title: purikura.name,
+          note: '四格笑脸刚好拼满整张相纸。',
+          size: 'portrait',
+          tag: '1boy, ((horizontal photo booth four-cut strip))',
+          characters: [{ name: '林雾', tag: 'boy, short black hair, silver eyes', nl: '' }],
+        },
+        {
+          presetId: purikura.id,
+          title: '重复误写',
+          note: '雪地上画下的心很快又落了新雪。',
+          size: 'landscape',
+          tag: '1boy, ((winter love song vertical three-panel story))',
+          characters: [{ name: '林雾', tag: 'boy, short black hair, wool beret, scarf', nl: '' }],
+        },
+      ],
+    });
+    const cards = parseBonusCards(rawResp, rolled, { strict: true, nlOn: true });
+    expect(cards).toHaveLength(2);
+    expect(cards[0].bonus.presetId).toBe('bn_purikura_4cut');
+    expect(cards[0].size).toBe('landscape');
+    expect(cards[1].bonus.presetId).toBe('bn_winter_love_song');
+    expect(cards[1].bonus.title).toBe('冬日恋歌·多格连拍');
+    expect(cards[1].size).toBe('portrait');
+  });
+
+  it('<bonus> 子标签在 serializeImageTag / parseImageTagContent 往返无损且不影响普通 tag', () => {
+    const plain = serializeImageTag({
+      tag: '1girl, solo',
+      nl: '',
+      negative: '',
+      characters: [],
+      size: 'portrait',
+    });
+    expect(plain).not.toContain('<bonus>');
+    expect(parseImageTagContent(plain).bonus).toBeUndefined();
+
+    const withBonus = serializeImageTag({
+      tag: '1girl, ((chibi haunted house comedy adventure))',
+      nl: 'Cute chibi adventure.',
+      negative: '',
+      characters: [{ name: '测试角色', tag: 'girl, chibi', nl: '' }],
+      size: 'landscape',
+      bonus: {
+        presetId: 'bn_chibi_haunted_house',
+        title: 'Q 版鬼屋大冒险',
+        category: 'daily',
+        note: '吓成波浪嘴也要拉紧袖口。',
+        cast: ['测试角色'],
+      },
+    });
+    expect(withBonus).toContain('<bonus>');
+    const parsed = parseImageTagContent(withBonus);
+    expect(parsed.tag).toBe('1girl, ((chibi haunted house comedy adventure))');
+    expect(parsed.bonus?.title).toBe('Q 版鬼屋大冒险');
+    expect(parsed.bonus?.note).toBe('吓成波浪嘴也要拉紧袖口。');
+    expect(parsed.bonus?.cast).toEqual(['测试角色']);
+  });
+
+  it('自定义特典与配置备份导入导出完整还原', () => {
+    const cfg = normalizeBonusSettings({
+      mode: 'random',
+      probability: 45,
+      countPerFloor: 2,
+      apiMode: 'separate_round',
+      autoFavorite: true,
+      boxTheme: 'orrery',
+      boxSfx: false,
+      customPresets: [
+        {
+          id: 'bn_custom_snow',
+          name: '雪夜温泉小剧场',
+          category: 'daily',
+          restyleOutfit: true,
+          orientation: 'auto',
+          enabled: true,
+          prompt: '((snowy outdoor hot spring)), gentle steam rising, relaxed smile, crisp winter night sky.',
+        },
+      ],
+    });
+    expect(listAllBonusPresets(cfg).some(p => p.id === 'bn_custom_snow')).toBe(true);
+    const json = serializeBonusBackup(cfg);
+    const restored = parseBonusBackup(json, 'ch_keep');
+    expect(restored.mode).toBe('random');
+    expect(restored.probability).toBe(45);
+    expect(restored.countPerFloor).toBe(2);
+    expect(restored.apiMode).toBe('separate_round');
+    expect(restored.boxTheme).toBe('orrery');
+    expect(restored.boxSfx).toBe(false);
+    expect(restored.channelId).toBe('ch_keep');
+    expect(restored.customPresets).toHaveLength(1);
+    expect(restored.customPresets[0].name).toBe('雪夜温泉小剧场');
+  });
+});

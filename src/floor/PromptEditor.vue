@@ -111,6 +111,7 @@ const draft = computed<ImageTagContent>(() => ({
     // 与 parseImageTagContent 同口径:name/tag 缺一条即丢弃(空行不落进正文)
     .filter(character => character.name && character.tag),
   size: size.value,
+  ...(props.content.bonus ? { bonus: props.content.bonus } : {}),
 }));
 
 function sameCharacters(a: ImageCharacterPrompt[], b: ImageCharacterPrompt[]): boolean {

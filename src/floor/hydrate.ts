@@ -1,5 +1,6 @@
 import { h, render, watch, type VNode } from 'vue';
 
+import BonusDeckCard, { type BonusDeckItem } from '@/floor/BonusDeckCard.vue';
 import Card from '@/floor/Card.vue';
 import { clearAutoGenerateFlags } from '@/floor/autoGenerate';
 import { cardStyleSheet, cardStyleTextFallback } from '@/floor/cardStyles';
@@ -151,17 +152,45 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
           );
         }
         const count = Math.min(anchors.length, tags.length);
+        const store = readStore(message);
+        const bonusItems: BonusDeckItem[] = [];
+        let firstBonusSeq = -1;
 
         for (let seq = 0; seq < count; seq++) {
-          const key = slotRegistry.key(chatId, messageId, swipeId, seq);
-          // 从 extra 恢复:当前 tag 原文重算 hash 匹配同槽位历史 → ready(可翻页);
-          // 无匹配但有旧提示词结果 → stale(DESIGN-FLOOR-UI.md §7.1)。
-          const store = readStore(message);
           const hash = promptHash(tags[seq]);
           const history = historyEntries(store, swipeId, hash, seq);
           const entry = history.length ? history[history.length - 1] : null;
           const staleEntry = entry ? null : latestStaleEntry(store, swipeId, hash, seq);
           const content = parseImageTagContent(tags[seq]);
+
+          if (content.bonus) {
+            if (firstBonusSeq < 0) firstBonusSeq = seq;
+            bonusItems.push({
+              prompt: content.tag,
+              nl: content.nl,
+              negative: content.negative,
+              characters: content.characters,
+              size: content.size,
+              kind: imageTagKind(content),
+              layout: content.layout ?? null,
+              bonus: content.bonus,
+              tag: tags[seq],
+              messageId,
+              seq,
+              swipeId,
+              history,
+              staleEntry,
+              chatId: chatId ?? '-',
+            });
+            // 后续同楼特典锚点收起不占垂直空间，全部收敛进首个特典盲盒卡片中翻页展示
+            if (seq !== firstBonusSeq) {
+              anchors[seq].style.display = 'none';
+            }
+            continue;
+          }
+
+          anchors[seq].style.display = '';
+          const key = slotRegistry.key(chatId, messageId, swipeId, seq);
           desired.set(key, {
             anchor: anchors[seq],
             vnode: h(Card, {
@@ -172,6 +201,7 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
               size: content.size,
               kind: imageTagKind(content),
               layout: content.layout ?? null,
+              bonus: null,
               tag: tags[seq],
               messageId,
               seq,
@@ -180,6 +210,20 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
               staleEntry,
               // key 的一部分:与 registry.key 的占位口径一致(chatId 缺失时用 '-')
               chatId: chatId ?? '-',
+            }),
+          });
+        }
+
+        if (bonusItems.length > 0 && firstBonusSeq >= 0) {
+          anchors[firstBonusSeq].style.display = '';
+          const deckSlotKey = slotRegistry.key(chatId, messageId, swipeId, firstBonusSeq);
+          desired.set(deckSlotKey, {
+            anchor: anchors[firstBonusSeq],
+            vnode: h(BonusDeckCard, {
+              chatId: chatId ?? '-',
+              messageId,
+              swipeId,
+              items: bonusItems,
             }),
           });
         }

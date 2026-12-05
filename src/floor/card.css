@@ -698,12 +698,1242 @@
   color: var(--bbi-warning);
 }
 
+/* ——— 画集特典盲盒卡（与正文裸图插画做出清晰的高级装帧区分，手机/桌面自适应） ——— */
+.bbi-figure--bonus {
+  --bbi-bonus-gold: #c49a5c;
+  width: fit-content;
+  max-width: 100%;
+  margin: 14px 0 8px;
+  padding: 10px 10px 11px;
+  border-radius: calc(var(--bbi-radius) + 4px);
+  border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 44%, var(--bbi-line));
+  background:
+    linear-gradient(
+      145deg,
+      color-mix(in srgb, var(--bbi-bonus-gold) 7%, var(--bbi-surface)),
+      color-mix(in srgb, var(--bbi-surface-2) 86%, var(--bbi-surface))
+    );
+  box-shadow:
+    0 8px 24px color-mix(in srgb, #000 16%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 16%, transparent);
+}
+
+.bbi-figure--bonus .bbi-figure__bar {
+  border-color: color-mix(in srgb, var(--bbi-bonus-gold) 45%, var(--bbi-line));
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 10%, var(--bbi-surface));
+}
+
+.bbi-figure--bonus .bbi-figure__bar-icon {
+  color: var(--bbi-bonus-gold);
+}
+
+.bbi-bonus-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  margin-bottom: 8px;
+  padding: 0 2px 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 24%, var(--bbi-line));
+}
+
+.bbi-bonus-head__left {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bbi-bonus-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--bbi-radius-pill);
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 48%, transparent);
+  color: var(--bbi-bonus-gold);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+.bbi-bonus-title {
+  font-family: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+  color: var(--bbi-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bbi-bonus-cat {
+  font-size: 10.5px;
+  color: var(--bbi-ink-muted);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bbi-ink) 6%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bbi-bonus-cast {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--bbi-ink-soft);
+  max-width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bbi-figure--bonus .bbi-figure__stage {
+  border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 22%, var(--bbi-line));
+  box-shadow: 0 4px 14px color-mix(in srgb, #000 14%, transparent);
+}
+
+.bbi-bonus-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding: 6px 3px 0;
+  border-top: 1px dashed color-mix(in srgb, var(--bbi-bonus-gold) 28%, var(--bbi-line));
+}
+
+.bbi-bonus-note {
+  font-family: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  font-size: 12px;
+  line-height: 1.55;
+  letter-spacing: 0.03em;
+  color: var(--bbi-ink-soft);
+}
+
+.bbi-bonus-note--muted {
+  font-family: Georgia, serif;
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-bonus-fav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--bbi-bonus-gold);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+/* ——— 特典盲盒 3D 立体动态装置 + 三款定制配色画框（BonusDeckCard.vue） ——— */
+.bbi-bonus-deck {
+  --bbi-bonus-gold: #c9a76a;
+  position: relative;
+  width: 100%;
+  margin: 14px 0 10px;
+  font-family: var(--bbi-font-sans);
+  color: var(--bbi-ink);
+  user-select: none;
+}
+
+.bbi-bbx-fx {
+  position: absolute;
+  inset: -14px;
+  width: calc(100% + 28px);
+  height: calc(100% + 28px);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.bbi-bbx-pedestal {
+  position: relative;
+  width: min(360px, 100%);
+  min-height: 252px;
+  margin: 0 auto;
+  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: left;
+  cursor: pointer;
+  border: 0;
+  padding: 14px 10px 12px;
+  background: transparent;
+  outline: none;
+  overflow: visible;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bbi-bbx-aura {
+  position: absolute;
+  left: 50%;
+  top: 45%;
+  width: 236px;
+  height: 168px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  filter: blur(28px);
+  opacity: 0.76;
+  pointer-events: none;
+  transition: transform 0.45s ease, opacity 0.4s ease;
+}
+
+.bbi-bbx-pedestal:hover .bbi-bbx-aura {
+  transform: translate(-50%, -50%) scale(1.14);
+  opacity: 0.96;
+}
+
+.bbi-bbx-shadow {
+  display: block;
+  width: 108px;
+  height: 20px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.36) 0%, transparent 72%);
+  margin-top: 6px;
+  animation: bbi-bbx-shadow-breathe 3.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes bbi-bbx-shadow-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.72; }
+  50% { transform: scale(0.84); opacity: 0.42; }
+}
+
+.bbi-bbx-pill {
+  position: relative;
+  z-index: 6;
+  margin-top: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: transform 0.24s ease, box-shadow 0.24s ease;
+}
+
+.bbi-bbx-pedestal:hover .bbi-bbx-pill {
+  transform: translateY(-2px);
+}
+
+.bbi-bbx-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.bbi-bonus-deck.is-busy .bbi-bbx-pill-dot {
+  animation: bbi-bbx-dot-blink 1.05s ease-in-out infinite;
+}
+
+@keyframes bbi-bbx-dot-blink {
+  0%, 100% { transform: scale(0.9); opacity: 0.45; }
+  50% { transform: scale(1.48); opacity: 1; }
+}
+
+/* ====== 款式 A：白金 × 银白珠光 3D 悬浮礼盒 ====== */
+.bbi-bbx--cube .bbi-bbx-aura {
+  background: radial-gradient(circle, rgba(255, 250, 236, 0.46) 0%, rgba(208, 220, 242, 0.3) 54%, transparent 76%);
+}
+
+.bbi-bbx--cube .bbi-bbx-pill {
+  color: #faf7ef;
+  background: rgba(24, 27, 38, 0.78);
+  border: 1px solid rgba(238, 222, 186, 0.48);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+
+.bbi-bbx--cube .bbi-bbx-pill-dot {
+  background: linear-gradient(135deg, #ffffff, #e8cfa0);
+  box-shadow: 0 0 10px #f6e4bc;
+}
+
+.bbi-bbx-cube-view {
+  position: relative;
+  width: 162px;
+  height: 162px;
+  perspective: 900px;
+  display: grid;
+  place-items: center;
+  z-index: 5;
+}
+
+.bbi-bbx-cube-float {
+  display: block;
+  transform-style: preserve-3d;
+  animation: bbi-bbx-cube-levitate 3.6s ease-in-out infinite;
+}
+
+@keyframes bbi-bbx-cube-levitate {
+  0%, 100% { transform: translateY(4px); }
+  50% { transform: translateY(-9px); }
+}
+
+.bbi-bbx-tilt {
+  display: block;
+  transform-style: preserve-3d;
+  transition: transform 0.22s ease-out;
+}
+
+.bbi-bbx-box3d {
+  display: block;
+  position: relative;
+  width: 100px;
+  height: 100px;
+  transform-style: preserve-3d;
+  transform: rotateX(-22deg) rotateY(-34deg);
+  animation: bbi-bbx-cube-sway 7.5s ease-in-out infinite;
+  transition: opacity 0.42s ease, transform 0.42s ease;
+}
+
+@keyframes bbi-bbx-cube-sway {
+  0%, 100% { transform: rotateX(-21deg) rotateY(-36deg); }
+  35% { transform: rotateX(-18deg) rotateY(-18deg); }
+  46% { transform: rotateX(-24deg) rotateY(-26deg) rotateZ(2deg); }
+  52% { transform: rotateX(-19deg) rotateY(-22deg) rotateZ(-2deg); }
+  72% { transform: rotateX(-23deg) rotateY(-46deg); }
+}
+
+.bbi-bbx-box3d__body {
+  display: block;
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+}
+
+.bbi-bbx-bface {
+  display: block;
+  position: absolute;
+  width: 100px;
+  height: 80px;
+  top: 20px;
+  left: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  backface-visibility: visible;
+  overflow: hidden;
+}
+
+.bbi-bbx-bface::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 17px;
+  margin-left: -8.5px;
+  background: linear-gradient(90deg, #cfb584 0%, #fffaf0 42%, #e8d2a2 72%, #c2a46e 100%);
+  box-shadow: 0 0 10px rgba(234, 212, 164, 0.42);
+}
+
+.bbi-bbx-bfront {
+  background: linear-gradient(148deg, #ffffff 0%, #f4f5fa 48%, #e4e8f2 100%);
+  transform: translateZ(50px);
+  display: grid;
+  place-items: center;
+  box-shadow: inset 0 1px 12px rgba(255, 255, 255, 0.95);
+}
+
+.bbi-bbx-bright {
+  background: linear-gradient(155deg, #e7ebf4 0%, #d5dce9 58%, #c3ccde 100%);
+  transform: rotateY(90deg) translateZ(50px);
+}
+
+.bbi-bbx-bleft {
+  background: linear-gradient(155deg, #fbfaf6 0%, #ebeef5 62%, #dadfed 100%);
+  transform: rotateY(-90deg) translateZ(50px);
+}
+
+.bbi-bbx-bback {
+  background: linear-gradient(155deg, #cfd6e6, #b8c2d6);
+  transform: rotateY(180deg) translateZ(50px);
+}
+
+.bbi-bbx-bbottom {
+  width: 100px;
+  height: 100px;
+  top: 0;
+  background: #aeb7ca;
+  transform: rotateX(-90deg) translateZ(50px);
+}
+
+.bbi-bbx-bbottom::before {
+  display: none;
+}
+
+.bbi-bbx-box3d__core {
+  display: block;
+  position: absolute;
+  width: 80px;
+  height: 80px;
+  left: 10px;
+  top: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, #fff2cc 42%, rgba(230, 238, 255, 0.72) 72%, transparent 100%);
+  transform: rotateX(90deg) translateZ(32px);
+  box-shadow: 0 0 36px 14px rgba(255, 244, 206, 0.9);
+  animation: bbi-bbx-core-glow 2.2s ease-in-out infinite;
+}
+
+@keyframes bbi-bbx-core-glow {
+  0%, 100% { opacity: 0.76; transform: rotateX(90deg) translateZ(32px) scale(0.92); }
+  50% { opacity: 1; transform: rotateX(90deg) translateZ(32px) scale(1.08); }
+}
+
+.bbi-bbx-bemblem {
+  position: relative;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 32% 28%, #ffffff, #f3e5c8 72%, #d9be8b 100%);
+  border: 1.5px solid #d9be8b;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 4px 12px rgba(120, 128, 152, 0.28);
+  color: #9e7f48;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.bbi-bbx-box3d__lid {
+  display: block;
+  position: absolute;
+  width: 108px;
+  height: 26px;
+  left: -4px;
+  top: -4px;
+  transform-style: preserve-3d;
+  animation: bbi-bbx-lid-tease 4.6s ease-in-out infinite;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.48s ease;
+}
+
+@keyframes bbi-bbx-lid-tease {
+  0%, 72%, 100% { transform: translateY(0) rotateZ(0deg); }
+  79% { transform: translateY(-9px) rotateZ(-4deg) rotateX(6deg); }
+  86% { transform: translateY(0) rotateZ(0deg); }
+  91% { transform: translateY(-4px) rotateZ(2deg); }
+}
+
+.bbi-bonus-deck.is-busy .bbi-bbx-box3d__lid {
+  animation: bbi-bbx-lid-fast 1.5s ease-in-out infinite;
+}
+
+@keyframes bbi-bbx-lid-fast {
+  0%, 100% { transform: translateY(0) rotateZ(0deg); }
+  45% { transform: translateY(-10px) rotateZ(-5deg); }
+  70% { transform: translateY(-3px) rotateZ(3deg); }
+}
+
+.bbi-bbx-lface {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 5px;
+}
+
+.bbi-bbx-ltop {
+  width: 108px;
+  height: 108px;
+  top: -54px;
+  left: 0;
+  background: linear-gradient(135deg, #ffffff 0%, #f5f6fb 48%, #e4e9f4 100%);
+  transform: rotateX(90deg);
+  box-shadow: inset 0 0 22px rgba(255, 255, 255, 0.96);
+}
+
+.bbi-bbx-ltop::before,
+.bbi-bbx-ltop::after {
+  content: '';
+  position: absolute;
+  background: linear-gradient(90deg, #d1b684, #fffbf2, #e5cea0, #c4a670);
+}
+
+.bbi-bbx-ltop::before { left: 50%; top: 0; bottom: 0; width: 17px; margin-left: -8.5px; }
+.bbi-bbx-ltop::after { top: 50%; left: 0; right: 0; height: 17px; margin-top: -8.5px; }
+
+.bbi-bbx-lbow {
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 42px;
+  height: 22px;
+  margin-left: -21px;
+  margin-top: -11px;
+  transform-style: preserve-3d;
+  transform: translateZ(8px);
+}
+
+.bbi-bbx-lbow::before,
+.bbi-bbx-lbow::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  width: 21px;
+  height: 19px;
+  border-radius: 50% 50% 18% 50%;
+  background: linear-gradient(135deg, #fffdf8, #ebdbb8 65%, #cfb17b 100%);
+  border: 1px solid #ffffff;
+  box-shadow: 0 3px 10px rgba(140, 126, 98, 0.34);
+}
+
+.bbi-bbx-lbow::before { left: 0; transform: rotate(-22deg) rotateY(-25deg); }
+.bbi-bbx-lbow::after { right: 0; border-radius: 50% 50% 50% 18%; transform: rotate(22deg) rotateY(25deg); }
+
+.bbi-bbx-lfront { width: 108px; height: 25px; background: linear-gradient(135deg, #ffffff, #eceff6); transform: translateZ(54px); }
+.bbi-bbx-lright { width: 108px; height: 25px; background: linear-gradient(135deg, #e5eaf4, #cfd7e8); transform: rotateY(90deg) translateZ(54px); }
+.bbi-bbx-lleft { width: 108px; height: 25px; background: linear-gradient(135deg, #faf9f5, #e6eaf3); transform: rotateY(-90deg) translateZ(54px); }
+.bbi-bbx-lback { width: 108px; height: 25px; background: #cad2e2; transform: rotateY(180deg) translateZ(54px); }
+
+.bbi-bbx--cube.is-charging .bbi-bbx-box3d {
+  animation: bbi-bbx-cube-shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes bbi-bbx-cube-shake {
+  0% { transform: rotateX(-22deg) rotateY(-34deg) scale(1); }
+  20% { transform: rotateX(-26deg) rotateY(-22deg) scale(1.06, 0.92); }
+  40% { transform: rotateX(-16deg) rotateY(-48deg) scale(0.96, 1.07); }
+  60% { transform: rotateX(-25deg) rotateY(-18deg) scale(1.08, 0.92); }
+  80% { transform: rotateX(-18deg) rotateY(-46deg) scale(1.03, 1.04); }
+  100% { transform: rotateX(-24deg) rotateY(-32deg) scale(1.12, 0.88); }
+}
+
+.bbi-bbx--cube.is-bursting .bbi-bbx-box3d__lid {
+  animation: none;
+  transform: translate3d(40px, -112px, 32px) rotateX(68deg) rotateZ(34deg) scale(0.86);
+  opacity: 0;
+}
+
+.bbi-bbx--cube.is-bursting .bbi-bbx-box3d__core {
+  transform: rotateX(90deg) translateZ(58px) scale(2.1);
+  opacity: 0;
+  transition: transform 0.44s ease, opacity 0.44s ease;
+}
+
+.bbi-bbx--cube.is-bursting .bbi-bbx-box3d {
+  animation: none;
+  transform: rotateX(-12deg) rotateY(-28deg) translateY(22px) scale(0.86);
+  opacity: 0;
+  transition: transform 0.46s ease 0.22s, opacity 0.4s ease 0.22s;
+}
+
+/* ====== 款式 B：经典红白烤漆精灵球扭蛋 ====== */
+.bbi-bbx--gacha .bbi-bbx-aura {
+  background: radial-gradient(circle, rgba(240, 74, 82, 0.42) 0%, rgba(255, 240, 242, 0.22) 52%, transparent 74%);
+}
+
+.bbi-bbx--gacha .bbi-bbx-pill {
+  color: #fff4f5;
+  background: rgba(28, 22, 28, 0.8);
+  border: 1px solid rgba(255, 118, 126, 0.45);
+  box-shadow: 0 8px 20px rgba(212, 52, 62, 0.24);
+}
+
+.bbi-bbx--gacha .bbi-bbx-pill-dot {
+  background: linear-gradient(135deg, #ff636e, #ffffff);
+  box-shadow: 0 0 10px #ff5664;
+}
+
+.bbi-bbx-gacha-stage {
+  position: relative;
+  width: 162px;
+  height: 162px;
+  display: grid;
+  place-items: center;
+  z-index: 5;
+}
+
+.bbi-bbx-gacha-ring {
+  position: absolute;
+  bottom: 6px;
+  width: 124px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 134, 142, 0.56);
+  box-shadow: inset 0 0 14px rgba(255, 92, 102, 0.24), 0 0 18px rgba(255, 92, 102, 0.22);
+  animation: bbi-bbx-ring-spin 9s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes bbi-bbx-ring-spin {
+  from { transform: rotateX(68deg) rotateZ(0deg); }
+  to { transform: rotateX(68deg) rotateZ(360deg); }
+}
+
+.bbi-bbx-gacha-orb {
+  display: block;
+  position: relative;
+  width: 120px;
+  height: 120px;
+  animation: bbi-bbx-pokeball-wobble 4.4s ease-in-out infinite;
+  transition: transform 0.24s ease-out;
+  filter: drop-shadow(0 14px 20px rgba(0, 0, 0, 0.34));
+}
+
+@keyframes bbi-bbx-pokeball-wobble {
+  0%, 58%, 100% { transform: translateY(2px) rotate(0deg); }
+  66% { transform: translateY(-6px) rotate(-13deg); }
+  74% { transform: translateY(-2px) rotate(11deg); }
+  82% { transform: translateY(-4px) rotate(-5deg); }
+  90% { transform: translateY(0px) rotate(0deg); }
+}
+
+/* 清透锐利十字光学星芒耀斑（绝不留红金圆坨糊屏） */
+.bbi-bbx-gacha-flare {
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 18px 6px rgba(255, 255, 255, 0.92), 0 0 34px 12px rgba(255, 118, 128, 0.45);
+  opacity: 0;
+  transform: scale(0.2);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.bbi-bbx-gacha-flare::before,
+.bbi-bbx-gacha-flare::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.bbi-bbx-gacha-flare::before {
+  width: 164px;
+  height: 4px;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 166, 174, 0.72) 22%, #ffffff 50%, rgba(255, 166, 174, 0.72) 78%, transparent 100%);
+  filter: blur(0.4px);
+}
+
+.bbi-bbx-gacha-flare::after {
+  width: 4px;
+  height: 124px;
+  background: linear-gradient(180deg, transparent 0%, rgba(255, 188, 194, 0.65) 22%, #ffffff 50%, rgba(255, 188, 194, 0.65) 78%, transparent 100%);
+  filter: blur(0.4px);
+}
+
+@keyframes bbi-bbx-pokeball-flare {
+  0% { opacity: 0; transform: scale(0.18) rotate(-12deg); }
+  24% { opacity: 1; transform: scale(1.18) rotate(0deg); }
+  60% { opacity: 0.72; transform: scale(1.38) rotate(8deg); }
+  100% { opacity: 0; transform: scale(1.62) rotate(14deg); }
+}
+
+.bbi-bbx-gacha-top {
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 60px;
+  border-radius: 60px 60px 3px 3px;
+  background: radial-gradient(circle at 30% 28%, #ff767e 0%, #e62936 44%, #b31522 82%, #7d0c16 100%);
+  border: 1.5px solid rgba(255, 198, 202, 0.45);
+  border-bottom: 0;
+  box-shadow: inset 0 8px 16px rgba(255, 224, 226, 0.46), inset 0 -6px 12px rgba(96, 8, 16, 0.45);
+  z-index: 3;
+  transition: transform 0.64s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.5s ease;
+}
+
+.bbi-bbx-gacha-top::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 9px;
+  width: 32px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.76);
+  transform: rotate(-28deg);
+  filter: blur(0.8px);
+}
+
+.bbi-bbx-gacha-bot {
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 60px;
+  border-radius: 3px 3px 60px 60px;
+  background: radial-gradient(circle at 32% 24%, #ffffff 0%, #f5f6fa 48%, #dce0ec 84%, #bac2d4 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  border-top: 0;
+  box-shadow: inset 0 -10px 18px rgba(102, 112, 138, 0.34), inset 0 4px 10px rgba(255, 255, 255, 0.9);
+  z-index: 3;
+  transition: transform 0.64s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.5s ease;
+}
+
+.bbi-bbx-gacha-belt {
+  display: block;
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  top: 53px;
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #3a3d4a 0%, #171922 52%, #0e1017 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.25);
+  z-index: 4;
+  transition: transform 0.45s ease, opacity 0.42s ease;
+}
+
+.bbi-bbx-gacha-btn {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  margin-top: -16px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #eceff6 68%, #c5ccdc 100%);
+  border: 4px solid #171922;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28), 0 4px 12px rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+  z-index: 5;
+  transition: transform 0.24s ease;
+}
+
+.bbi-bbx-gacha-core {
+  display: block;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 32%, #ffffff, #e5e9f4);
+  border: 1.5px solid #b6bece;
+  transition: background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.bbi-bbx-pedestal:hover .bbi-bbx-gacha-core,
+.bbi-bbx--gacha.is-busy .bbi-bbx-gacha-core,
+.bbi-bbx--gacha.is-charging .bbi-bbx-gacha-core {
+  background: radial-gradient(circle at 35% 32%, #ffd4d8, #ff3d4d 68%, #c91424 100%);
+  border-color: #ff99a2;
+  box-shadow: 0 0 14px 3px rgba(255, 68, 84, 0.9);
+}
+
+.bbi-bbx--gacha.is-busy .bbi-bbx-gacha-orb {
+  animation: bbi-bbx-pokeball-gen 1.3s ease-in-out infinite;
+}
+
+@keyframes bbi-bbx-pokeball-gen {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-16deg) translateY(-4px); }
+  75% { transform: rotate(16deg) translateY(-4px); }
+}
+
+.bbi-bbx--gacha.is-charging .bbi-bbx-gacha-orb {
+  animation: bbi-bbx-gacha-vibe 0.42s ease-in-out both;
+}
+
+@keyframes bbi-bbx-gacha-vibe {
+  0% { transform: scale(1) rotate(0deg); }
+  20% { transform: scale(1.06, 0.94) rotate(-14deg); }
+  40% { transform: scale(0.95, 1.07) rotate(14deg); }
+  60% { transform: scale(1.08, 0.93) rotate(-16deg); }
+  80% { transform: scale(0.96, 1.08) rotate(12deg); }
+  100% { transform: scale(1.12, 0.9) rotate(0deg); }
+}
+
+.bbi-bbx--gacha.is-charging .bbi-bbx-gacha-btn {
+  transform: scale(0.84);
+}
+
+.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-top {
+  transform: translate(-34px, -76px) rotate(-38deg) scale(0.86);
+  opacity: 0;
+}
+
+.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-bot {
+  transform: translate(32px, 66px) rotate(32deg) scale(0.86);
+  opacity: 0;
+}
+
+.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-belt {
+  transform: scaleX(1.45);
+  opacity: 0;
+}
+
+.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-flare {
+  animation: bbi-bbx-pokeball-flare 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ====== 款式 C：星夜蓝紫黑 · 三重星轨 + 实时 3D 十二尖角星体 ====== */
+.bbi-bbx--orrery .bbi-bbx-aura {
+  background: radial-gradient(circle, rgba(96, 76, 212, 0.56) 0%, rgba(28, 34, 96, 0.5) 48%, rgba(8, 10, 26, 0.32) 72%, transparent 82%);
+}
+
+.bbi-bbx--orrery .bbi-bbx-pill {
+  color: #efe9ff;
+  background: linear-gradient(135deg, rgba(16, 17, 40, 0.9), rgba(38, 28, 76, 0.88));
+  border: 1px solid rgba(176, 152, 255, 0.46);
+  box-shadow: 0 8px 22px rgba(18, 14, 48, 0.48);
+}
+
+.bbi-bbx--orrery .bbi-bbx-pill-dot {
+  background: linear-gradient(135deg, #fff0c2, #a896ff);
+  box-shadow: 0 0 10px #b9a4ff;
+}
+
+.bbi-bbx-orrery-stage {
+  position: relative;
+  width: 172px;
+  height: 172px;
+  perspective: 820px;
+  display: grid;
+  place-items: center;
+  z-index: 5;
+}
+
+.bbi-bbx-orrery-cosmos {
+  position: absolute;
+  width: 152px;
+  height: 152px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 34%, rgba(114, 94, 224, 0.42) 0%, rgba(30, 32, 84, 0.86) 48%, rgba(9, 10, 24, 0.94) 84%, rgba(6, 7, 16, 0.2) 100%);
+  box-shadow: inset 0 0 26px rgba(142, 120, 255, 0.28), 0 12px 30px rgba(12, 10, 36, 0.52);
+  pointer-events: none;
+  transition: transform 0.52s ease, opacity 0.45s ease;
+}
+
+.bbi-bbx-orrery-asm {
+  position: relative;
+  width: 152px;
+  height: 152px;
+  transform-style: preserve-3d;
+  display: grid;
+  place-items: center;
+  animation: bbi-bbx-orrery-float 4.2s ease-in-out infinite;
+  transition: transform 0.24s ease-out, opacity 0.48s ease;
+}
+
+@keyframes bbi-bbx-orrery-float {
+  0%, 100% { transform: translateY(3px); }
+  50% { transform: translateY(-8px); }
+}
+
+.bbi-bbx-oring {
+  position: absolute;
+  border-radius: 50%;
+  transform-style: preserve-3d;
+  pointer-events: none;
+  transition: transform 0.58s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.48s ease;
+}
+
+.bbi-bbx-oring--outer {
+  width: 146px;
+  height: 146px;
+  border: 2px solid rgba(238, 202, 134, 0.88);
+  box-shadow: 0 0 16px rgba(238, 202, 134, 0.36), inset 0 0 12px rgba(238, 202, 134, 0.24);
+  animation: bbi-bbx-spin-outer 11s linear infinite;
+}
+
+.bbi-bbx-oring--outer::before,
+.bbi-bbx-oring--outer::after {
+  content: '✦';
+  position: absolute;
+  color: #ffe8b0;
+  font-size: 11px;
+  text-shadow: 0 0 8px #ffd982;
+}
+
+.bbi-bbx-oring--outer::before { left: 50%; top: -8px; transform: translateX(-50%); }
+.bbi-bbx-oring--outer::after { left: 50%; bottom: -8px; transform: translateX(-50%); }
+
+@keyframes bbi-bbx-spin-outer {
+  from { transform: rotateX(62deg) rotateY(16deg) rotateZ(0deg); }
+  to { transform: rotateX(62deg) rotateY(16deg) rotateZ(360deg); }
+}
+
+.bbi-bbx-oring--mid {
+  width: 116px;
+  height: 116px;
+  border: 1.5px dashed rgba(178, 206, 255, 0.85);
+  box-shadow: 0 0 14px rgba(154, 192, 255, 0.38);
+  animation: bbi-bbx-spin-mid 7.5s linear infinite;
+}
+
+.bbi-bbx-oring--mid::before {
+  content: '';
+  position: absolute;
+  right: -4px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #d8ebff;
+  box-shadow: 0 0 12px #a4d2ff;
+}
+
+@keyframes bbi-bbx-spin-mid {
+  from { transform: rotateX(-52deg) rotateY(42deg) rotateZ(360deg); }
+  to { transform: rotateX(-52deg) rotateY(42deg) rotateZ(0deg); }
+}
+
+.bbi-bbx-oring--inner {
+  width: 86px;
+  height: 86px;
+  border: 1.5px solid rgba(246, 192, 214, 0.82);
+  box-shadow: 0 0 14px rgba(246, 192, 214, 0.34);
+  animation: bbi-bbx-spin-inner 5.2s linear infinite;
+}
+
+@keyframes bbi-bbx-spin-inner {
+  from { transform: rotateX(38deg) rotateY(-56deg) rotateZ(0deg); }
+  to { transform: rotateX(38deg) rotateY(-56deg) rotateZ(360deg); }
+}
+
+.bbi-bbx-poly {
+  position: relative;
+  width: 80px;
+  height: 80px;
+  z-index: 3;
+  pointer-events: none;
+  filter: drop-shadow(0 0 14px rgba(178, 162, 255, 0.78));
+  transition: transform 0.5s ease, opacity 0.45s ease, filter 0.45s ease;
+}
+
+.bbi-bbx--orrery.is-busy .bbi-bbx-oring--outer { animation-duration: 2.6s; }
+.bbi-bbx--orrery.is-busy .bbi-bbx-oring--mid { animation-duration: 1.8s; }
+.bbi-bbx--orrery.is-busy .bbi-bbx-oring--inner { animation-duration: 1.2s; }
+
+.bbi-bbx--orrery.is-charging .bbi-bbx-oring--outer,
+.bbi-bbx--orrery.is-charging .bbi-bbx-oring--mid,
+.bbi-bbx--orrery.is-charging .bbi-bbx-oring--inner {
+  animation: none;
+  transform: rotateX(0deg) rotateY(0deg) rotateZ(180deg) scale(0.84);
+  border-color: #fff2c6;
+}
+
+.bbi-bbx--orrery.is-charging .bbi-bbx-poly {
+  transform: scale(1.28);
+  filter: drop-shadow(0 0 28px #ffffff);
+}
+
+.bbi-bbx--orrery.is-bursting .bbi-bbx-oring--outer { transform: scale(1.85); opacity: 0; }
+.bbi-bbx--orrery.is-bursting .bbi-bbx-oring--mid { transform: scale(1.65); opacity: 0; }
+.bbi-bbx--orrery.is-bursting .bbi-bbx-oring--inner { transform: scale(1.45); opacity: 0; }
+.bbi-bbx--orrery.is-bursting .bbi-bbx-poly { transform: scale(2.2); opacity: 0; }
+.bbi-bbx--orrery.is-bursting .bbi-bbx-orrery-cosmos { transform: scale(1.38); opacity: 0; }
+
+/* ====== 展开后的三款定稿典藏画框 + 顶部画框外翻页栏 ====== */
+.bbi-bonus-deck__shell {
+  width: fit-content;
+  max-width: 100%;
+  padding: 11px 12px 12px;
+  border-radius: 18px;
+  perspective: 1100px;
+}
+
+.bbi-bonus-deck__shell.is-just-revealed {
+  animation: bbi-bbx-flip-in 0.66s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes bbi-bbx-flip-in {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) rotateY(-58deg) scale(0.82);
+    filter: brightness(1.45);
+  }
+  58% {
+    opacity: 1;
+    transform: translateY(-3px) rotateY(5deg) scale(1.01);
+    filter: brightness(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) rotateY(0deg) scale(1);
+    filter: brightness(1);
+  }
+}
+
+/* 展开画框 A：白金银白珠光 */
+.bbi-bbx--cube .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #9a7d4a;
+  background: linear-gradient(148deg, #ffffff 0%, #f4f5fa 54%, #ebe5d8 100%);
+  border: 1.5px solid #dec596;
+  box-shadow: 0 14px 32px rgba(96, 104, 128, 0.24), inset 0 0 0 3px rgba(255, 255, 255, 0.84);
+  color: #38322a;
+}
+
+.bbi-bbx--cube .bbi-bonus-title { color: #312a22; }
+.bbi-bbx--cube .bbi-bonus-cat { background: rgba(154, 125, 74, 0.12); color: #6e5936; }
+.bbi-bbx--cube .bbi-bonus-cast { color: #6c6358; }
+
+/* 展开画框 B：精灵球红白曜石 */
+.bbi-bbx--gacha .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #d62839;
+  background: linear-gradient(160deg, #fffdfd 0%, #f6f7fb 74%, #fcecee 100%);
+  border: 1.5px solid #df2b38;
+  box-shadow: 0 14px 30px rgba(196, 36, 48, 0.2), inset 0 4px 0 #e6303d;
+  color: #242632;
+}
+
+.bbi-bbx--gacha .bbi-bonus-title { color: #1d1f2b; }
+.bbi-bbx--gacha .bbi-bonus-cat { background: rgba(223, 43, 56, 0.11); color: #a61e2b; }
+.bbi-bbx--gacha .bbi-bonus-cast { color: #5b5e70; }
+
+/* 展开画框 C：星夜蓝紫黑烫金 */
+.bbi-bbx--orrery .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #e6c684;
+  background: linear-gradient(155deg, #1b1742 0%, #10122c 54%, #090a18 100%);
+  border: 1px solid rgba(192, 168, 255, 0.56);
+  box-shadow: 0 18px 36px rgba(8, 6, 26, 0.62), inset 0 0 0 3px rgba(236, 200, 134, 0.14);
+  color: #f4ecff;
+}
+
+.bbi-bbx--orrery .bbi-bonus-title { color: #f6efff; }
+.bbi-bbx--orrery .bbi-bonus-cat { background: rgba(186, 166, 255, 0.18); color: #d8cbff; }
+.bbi-bbx--orrery .bbi-bonus-cast { color: #bfb5db; }
+.bbi-bbx--orrery .bbi-bonus-note { color: #dcd2f2; }
+.bbi-bbx--orrery .bbi-bonus-note--muted { color: #9c92b8; }
+
+.bbi-bonus-deck__header {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 10px;
+  padding: 0 2px 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 30%, transparent);
+}
+
+.bbi-bonus-deck__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.bbi-bonus-deck__title-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 22px;
+}
+
+.bbi-bonus-deck__cast-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  min-height: 16px;
+  text-align: left;
+}
+
+.bbi-bonus-deck__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.bbi-bonus-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--bbi-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 44%, transparent);
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 10%, transparent);
+}
+
+.bbi-bonus-pager__btn {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bbi-bonus-pager__btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 22%, transparent);
+  color: var(--bbi-bonus-gold);
+}
+
+.bbi-bonus-pager__btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.bbi-bonus-pager__num {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--bbi-bonus-gold);
+  min-width: 34px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.bbi-bonus-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--bbi-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 48%, transparent);
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 14%, transparent);
+  color: inherit;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.bbi-bonus-fold-btn:hover {
+  border-color: var(--bbi-bonus-gold);
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 24%, transparent);
+}
+
+.bbi-bonus-deck__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.bbi-bonus-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: var(--bbi-radius-pill);
+  border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 28%, transparent);
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 8%, transparent);
+  color: inherit;
+  opacity: 0.8;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.bbi-bonus-tab.is-active {
+  opacity: 1;
+  border-color: var(--bbi-bonus-gold);
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 22%, transparent);
+  font-weight: 700;
+}
+
+.bbi-bonus-tab__idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bbi-bonus-gold) 24%, transparent);
+  color: var(--bbi-bonus-gold);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.bbi-bonus-tab__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bbi-bonus-deck__stage {
+  margin-top: 9px;
+}
+
+.bbi-figure--bonus-embedded {
+  margin: 0;
+}
+
+.bbi-figure--bonus-embedded .bbi-figure__stage {
+  border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 30%, transparent);
+  box-shadow: 0 4px 14px color-mix(in srgb, #000 16%, transparent);
+}
+
+@media (max-width: 600px) {
+  .bbi-figure--bonus,
+  .bbi-bonus-deck__shell {
+    width: 100%;
+    padding: 9px 9px 10px;
+  }
+
+  .bbi-bbx-pedestal {
+    min-height: 232px;
+  }
+
+  .bbi-bonus-title {
+    font-size: 12.5px;
+  }
+
+  .bbi-bonus-note {
+    font-size: 11.5px;
+  }
+}
+
 /* ——— 尊重减少动效 ——— */
 @media (prefers-reduced-motion: reduce) {
   .bbi-figure__skeleton,
   .bbi-figure__spin,
   .bbi-figure__bar,
-  .bbi-figure__bar-spin {
+  .bbi-figure__bar-spin,
+  .bbi-bbx-shadow,
+  .bbi-bbx-pill-dot,
+  .bbi-bbx-cube-float,
+  .bbi-bbx-box3d,
+  .bbi-bbx-box3d__core,
+  .bbi-bbx-box3d__lid,
+  .bbi-bbx-gacha-ring,
+  .bbi-bbx-gacha-orb,
+  .bbi-bbx-orrery-asm,
+  .bbi-bbx-oring,
+  .bbi-bonus-deck__shell.is-just-revealed {
     animation: none;
   }
 

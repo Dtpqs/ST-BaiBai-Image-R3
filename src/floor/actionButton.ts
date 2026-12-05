@@ -1,5 +1,6 @@
 import { requestFloorTags } from '@/autoTag/runner';
 import { confirmDialog } from '@/components/confirm';
+import { openBonusDrawModal } from '@/floor/bonusDraw';
 import { ensureChatObserver, onChatMutation } from '@/floor/chatObserver';
 import { isCurrentChatExcluded, settings } from '@/state/settings';
 import { getContext, isAiStoryMessage } from '@/st/context';
@@ -28,14 +29,34 @@ import { hasImageTagTrace } from '@/st/imageTagRegex';
 const BUTTON_CLASS = 'bbi-tag-action';
 // 与扩展菜单入口同款调色板图标
 const ICON_CLASS = 'fa-palette';
+const BONUS_BUTTON_CLASS = 'bbi-bonus-action';
+const BONUS_ICON_CLASS = 'fa-gift';
 
 let bound = false;
+/** 正在后台生成盲盒的楼层集合（跨 ST 重渲染维持转圈状态并防止同楼重复连点） */
+const runningBonusFloors = new Set<number>();
 
 function setRunning(button: HTMLElement, running: boolean): void {
   button.dataset.running = running ? '1' : '';
   button.classList.toggle(ICON_CLASS, !running);
   button.classList.toggle('fa-spinner', running);
   button.classList.toggle('fa-spin', running);
+}
+
+function setBonusRunning(button: HTMLElement, running: boolean): void {
+  button.dataset.running = running ? '1' : '';
+  button.classList.toggle(BONUS_ICON_CLASS, !running);
+  button.classList.toggle('fa-spinner', running);
+  button.classList.toggle('fa-spin', running);
+  button.title = running
+    ? '画集特典盲盒正在后台生成中…'
+    : '画集特典盲盒（手动挑人/随机或指定样式生成 1~3 张特典）';
+}
+
+function syncBonusFloorSpinner(floor: number): void {
+  const running = runningBonusFloors.has(floor);
+  const btn = document.querySelector<HTMLElement>(`#chat .mes[mesid="${floor}"] .${BONUS_BUTTON_CLASS}`);
+  if (btn) setBonusRunning(btn, running);
 }
 
 async function onActivate(button: HTMLElement): Promise<void> {
@@ -92,6 +113,41 @@ function createButton(): HTMLDivElement {
   return button;
 }
 
+function createBonusButton(): HTMLDivElement {
+  const button = document.createElement('div');
+  button.className = `mes_button fa-solid ${BONUS_ICON_CLASS} ${BONUS_BUTTON_CLASS}`;
+  button.title = '画集特典盲盒（手动挑人/随机或指定样式生成 1~3 张特典）';
+  button.setAttribute('role', 'button');
+  button.setAttribute('tabindex', '0');
+
+  const activate = () => {
+    const floor = Number(button.closest('.mes')?.getAttribute('mesid'));
+    if (!Number.isInteger(floor)) {
+      toastr.warning('找不到这一楼的消息，请刷新页面后重试', '画集特典');
+      return;
+    }
+    if (runningBonusFloors.has(floor)) {
+      toastr.info(`第 ${floor} 楼的画集特典正在后台生成中，请稍候…`, '画集特典');
+      return;
+    }
+    openBonusDrawModal(floor, {
+      onRunningChange: running => {
+        if (running) runningBonusFloors.add(floor);
+        else runningBonusFloors.delete(floor);
+        syncBonusFloorSpinner(floor);
+      },
+    });
+  };
+  button.addEventListener('click', activate);
+  button.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      activate();
+    }
+  });
+  return button;
+}
+
 /**
  * 按钮与「谁该有按钮」对账(幂等、双向):该有的补,该撤的撤。
  *
@@ -115,6 +171,17 @@ function syncButtons(): void {
     const existing = extra.querySelector<HTMLElement>(`.${BUTTON_CLASS}`);
     if (wanted && !existing) extra.appendChild(createButton());
     else if (!wanted && existing && existing.dataset.running !== '1') existing.remove();
+
+    const existingBonus = extra.querySelector<HTMLElement>(`.${BONUS_BUTTON_CLASS}`);
+    if (wanted && !existingBonus) {
+      const btn = createBonusButton();
+      if (runningBonusFloors.has(floor)) setBonusRunning(btn, true);
+      extra.appendChild(btn);
+    } else if (wanted && existingBonus) {
+      setBonusRunning(existingBonus, runningBonusFloors.has(floor));
+    } else if (!wanted && existingBonus && existingBonus.dataset.running !== '1') {
+      existingBonus.remove();
+    }
   }
 }
 

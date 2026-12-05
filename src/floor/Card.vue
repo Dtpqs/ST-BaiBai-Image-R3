@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import { BONUS_CATEGORY_LABELS, type BonusTagMeta } from '@/autoTag/bonusPresets';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { cancelFloorTags, requestFloorTags } from '@/autoTag/runner';
 import type { ComicLayout } from '@/backends/mossLayout';
@@ -41,8 +42,10 @@ import {
   activeNaiPlan,
   activeOrientationLock,
   activeQuickRerollPlan,
+  ensureBonusSettings,
   imageDisplayMaxHeight,
   isFavoriteImage,
+  setFavoriteImage,
   settings,
   toggleFavoriteImage,
   type ComfyKind,
@@ -82,6 +85,10 @@ const props = defineProps<{
   kind: ComfyKind;
   /** 漫画分镜(kind 为 comic 时;解析不了 = null,卡片报「格式损坏」不出图)。插画恒为 null。 */
   layout: ComicLayout | null;
+  /** 画集特典盲盒元数据(非空时切换为独立的特典画片美化样式并支持出图自动收藏)。 */
+  bonus?: BonusTagMeta | null;
+  /** true = 嵌入在 BonusDeckCard 盲盒容器内部，外框与顶部眉标/折叠栏由父容器统一呈现。 */
+  embeddedBonus?: boolean;
   /** tag 原文(含 <bbi_image> 壳):生成提交与 promptHash 的输入。 */
   tag: string;
   messageId: number;
@@ -400,7 +407,10 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
     }
     // 落盘:图片进 ST 文件系统 + extra 写指针。成功后重水合,
     // 卡片从 extra 恢复为 ready(blob/dataURL 生命周期随之结束)。
-    await saveImageResult(job.messageId, job.swipeId, job.seq, job.tag, seed, result, meta);
+    const savedEntry = await saveImageResult(job.messageId, job.swipeId, job.seq, job.tag, seed, result, meta);
+    if (props.bonus && ensureBonusSettings().autoFavorite) {
+      setFavoriteImage(savedEntry.path, true);
+    }
     result.revoke();
     if (historyId !== null) safeHistory(() => finishImage(historyId!));
     // 先清运行态再重水合:重水合会重建本组件,清完才不会带着 generating 复活
@@ -489,6 +499,7 @@ function openEditor(): void {
       negative: props.negative,
       characters: props.characters.map(character => ({ ...character })),
       size: props.size,
+      ...(props.bonus ? { bonus: props.bonus } : {}),
     },
     // 存活口径:文案要许诺「改回提示词即可找回」,被图库删掉的图找不回来,不能算进去
     historyCount: liveHistory.value.length,
@@ -583,6 +594,11 @@ onMounted(() => {
   <div
     ref="rootEl"
     class="bbi-figure"
+    :class="{
+      'bbi-figure--bonus': !!props.bonus && !props.embeddedBonus,
+      'bbi-figure--bonus-embedded': !!props.bonus && !!props.embeddedBonus,
+    }"
+    :data-bonus="props.bonus ? '1' : ''"
     :data-phase="phase"
     :data-capped="displayMaxHeight ? '1' : ''"
     :style="displayMaxHeight ? { '--bbi-figure-max-h': `${displayMaxHeight}px` } : undefined"
@@ -590,16 +606,16 @@ onMounted(() => {
     <!-- 折叠态:收成一条细条,职责只有「占位 + 展开」——整条点击展开,
          生成中/出错在条上给状态但不放操作按钮(要操作先展开)。 -->
     <button
-      v-if="collapsed"
+      v-if="collapsed && !props.embeddedBonus"
       class="bbi-figure__bar"
       type="button"
       title="展开图片"
       @click="collapsed = false"
     >
       <span v-if="busy || planning" class="bbi-figure__bar-spin" aria-hidden="true" />
-      <Icon v-else name="generate" :size="14" class="bbi-figure__bar-icon" />
+      <Icon v-else :name="props.bonus ? 'gift' : 'generate'" :size="14" class="bbi-figure__bar-icon" />
       <span class="bbi-figure__bar-text" :data-error="phase === 'error' && !busy && !planning ? '1' : ''">
-        {{ barText }}
+        {{ props.bonus ? `画集特典 · ${props.bonus.title}` : barText }}
       </span>
       <span v-if="liveHistory.length > 1 && !busy" class="bbi-figure__bar-count">
         {{ liveHistory.length }} 张
@@ -609,8 +625,22 @@ onMounted(() => {
 
     <!-- 折叠容器:常驻 DOM(grid-template-rows 1fr→0fr 过渡做高度动画),折叠时只是
          高度归零 + 淡出,<img> 不卸载——展开瞬间图就在,不会重新发起请求。 -->
-    <div class="bbi-figure__collapse" :data-collapsed="collapsed ? '1' : ''">
+    <div class="bbi-figure__collapse" :data-collapsed="collapsed && !props.embeddedBonus ? '1' : ''">
       <div class="bbi-figure__collapse-inner">
+        <!-- 画集特典专属画片眉标（非嵌入态时显示；嵌入 BonusDeckCard 时由顶栏统一展示） -->
+        <div v-if="props.bonus && !props.embeddedBonus" class="bbi-bonus-head">
+          <div class="bbi-bonus-head__left">
+            <span class="bbi-bonus-pill">
+              <Icon name="sparkles" :size="11" />
+              画集特典
+            </span>
+            <span class="bbi-bonus-title">{{ props.bonus.title }}</span>
+            <span class="bbi-bonus-cat">{{ BONUS_CATEGORY_LABELS[props.bonus.category] }}</span>
+          </div>
+          <div v-if="props.bonus.cast && props.bonus.cast.length" class="bbi-bonus-cast">
+            {{ props.bonus.cast.join(' · ') }}
+          </div>
+        </div>
     <div
       class="bbi-figure__stage"
       :data-size="effectiveSize"
@@ -678,6 +708,7 @@ onMounted(() => {
         </button>
         <span class="bbi-figure__menu">
           <button
+            v-if="!props.embeddedBonus"
             class="bbi-fab"
             type="button"
             title="折叠图片"
@@ -774,6 +805,16 @@ onMounted(() => {
         >
           ▶
         </button>
+      </span>
+    </div>
+
+    <!-- 画集特典专属底部题记与收藏印记 -->
+    <div v-if="props.bonus && (props.bonus.note || currentFavorited)" class="bbi-bonus-foot">
+      <span v-if="props.bonus.note" class="bbi-bonus-note">「{{ props.bonus.note }}」</span>
+      <span v-else class="bbi-bonus-note bbi-bonus-note--muted">BONUS ARCHIVE</span>
+      <span v-if="currentFavorited" class="bbi-bonus-fav">
+        <Icon name="star-fill" :size="11" />
+        已入收藏
       </span>
     </div>
 
