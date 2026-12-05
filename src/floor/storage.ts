@@ -6,6 +6,7 @@ import { normalizeImagePath } from '@/floor/missingImages';
 import { deleteUploadedFile, uploadBase64File } from '@/floor/upload';
 import type { GenerationMeta } from '@/generationMeta';
 import { getContext, type STContext, type STMessage } from '@/st/context';
+import { isBonusImageTag } from '@/st/imageTagRegex';
 import { deleteUserImage, uploadUserImage } from '@/st/images';
 import { removeFavoriteImages, settings } from '@/state/settings';
 
@@ -138,16 +139,25 @@ function entrySeq(entry: BbiImageEntry): number {
   return entry.slotSeq ?? 0;
 }
 
-/** 同槽位的全部历史（时间正序，最新在末尾）。卡片翻页用。 */
+function isBonusEntry(entry: BbiImageEntry): boolean {
+  return !!entry.prompt && isBonusImageTag(entry.prompt);
+}
+
+/** 同槽位的全部历史（时间正序，最新在末尾）。卡片翻页用。
+ *  盲盒卡片在前方插入正文图后可能发生 seq 位移；若当前 seq 尚无记录但同 swipe 同 hash 下
+ *  已有盲盒历史，兜底按 hash 认领，避免已画好的盲盒图因位置顺移而短暂变空。 */
 export function historyEntries(
   store: BbiImageStore | null,
   swipeId: number,
   hash: string,
   seq: number,
+  opts?: { isBonus?: boolean },
 ): BbiImageEntry[] {
   const list = store?.[String(swipeId)]?.[hash];
   if (!list) return [];
-  return list.filter(entry => entrySeq(entry) === seq);
+  const exact = list.filter(entry => entrySeq(entry) === seq);
+  if (exact.length > 0 || !opts?.isBonus) return exact;
+  return list.filter(isBonusEntry);
 }
 
 /** hash 匹配且位于同一槽位的最新一条结果（卡片 ready）。 */
@@ -166,26 +176,71 @@ export function latestEntry(
 }
 
 /** 当前 hash 无该槽位结果时，其它提示词（stale）在同一槽位的最新一条（卡片 stale）。
- *  只取同槽位：相邻 tag 的结果不会被误当成这个 tag 的历史。 */
+ *  只取同槽位且严格隔离正文图与盲盒图：普通正文槽位绝不会把曾经占过同 seq 的盲盒图
+ *  错认成自己的旧图，盲盒槽位也绝不会认领普通正文图。 */
 export function latestStaleEntry(
   store: BbiImageStore | null,
   swipeId: number,
   hash: string,
   seq: number,
+  opts?: { isBonus?: boolean },
 ): BbiImageEntry | null {
   const bucket = store?.[String(swipeId)];
   if (!bucket) return null;
+  const wantBonus = !!opts?.isBonus;
   let latest: BbiImageEntry | null = null;
   for (const [key, list] of Object.entries(bucket)) {
     if (key === hash || list.length === 0) continue;
     for (let i = list.length - 1; i >= 0; i--) {
       if (entrySeq(list[i]) !== seq) continue;
       const candidate = list[i];
+      if (isBonusEntry(candidate) !== wantBonus) continue;
       if (!latest || candidate.createdAt > latest.createdAt) latest = candidate;
       break; // 该桶内最新的一条即可
     }
   }
   return latest;
+}
+
+/**
+ * 不可变地把楼层中保留下来的盲盒图片条目的 slotSeq 重映射到新的楼底序号
+ * （例如先开盲盒占 seq=0，随后正文插入 2 张图导致盲盒挪到 seq=2）。
+ * 若无需改动则原样返回入参 store。
+ */
+export function remapBonusEntriesSlotSeqs(
+  store: BbiImageStore | null,
+  swipeId: number,
+  preservedBonusTags: readonly string[],
+  bonusStartSeq: number,
+): BbiImageStore | null {
+  if (!store || !preservedBonusTags.length) return store;
+  const swipeKey = String(swipeId);
+  const bucket = store[swipeKey];
+  if (!bucket) return store;
+
+  const targetSeqByHash = new Map<string, number>();
+  preservedBonusTags.forEach((tag, idx) => {
+    targetSeqByHash.set(promptHash(tag), bonusStartSeq + idx);
+  });
+
+  let changed = false;
+  const nextBucket: Record<string, BbiImageEntry[]> = { ...bucket };
+  for (const [hash, targetSeq] of targetSeqByHash) {
+    const list = bucket[hash];
+    if (!list || !list.length) continue;
+    let listChanged = false;
+    const nextList = list.map(entry => {
+      if (!isBonusEntry(entry) || entrySeq(entry) === targetSeq) return entry;
+      listChanged = true;
+      return { ...entry, slotSeq: targetSeq };
+    });
+    if (listChanged) {
+      nextBucket[hash] = nextList;
+      changed = true;
+    }
+  }
+  if (!changed) return store;
+  return { ...store, [swipeKey]: nextBucket };
 }
 
 /** 不可变式追加一条历史（返回新 store，原 store 不动）。 */

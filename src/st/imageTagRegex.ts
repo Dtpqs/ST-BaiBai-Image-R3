@@ -123,6 +123,30 @@ export function hasImageTagTrace(mes: string): boolean {
   return /<\/?bbi_image\b/i.test(mes ?? '');
 }
 
+/** 判断单条完整 <bbi_image>…</bbi_image> 原文是否为「画集特典盲盒」tag。 */
+export function isBonusImageTag(rawTag: string): boolean {
+  return /<bonus>[\s\S]*?<\/bonus>/i.test(rawTag) && !!parseImageTagContent(rawTag).bonus;
+}
+
+/** 按出现顺序提取消息里全部合法的「画集特典盲盒」tag 原文。 */
+export function extractBonusImageTags(mes: string): string[] {
+  return parseImageTags(String(mes ?? '')).filter(isBonusImageTag);
+}
+
+/**
+ * 正文里是否存在「正文生图 tag」或损坏的孤立 <bbi_image> 残骸——**忽略合法的画集特典盲盒 tag**。
+ * 用于区分「先开盲盒、尚未生成正文图」与「本楼已有正文图」：前者点调色板或触发自动正文出图时，
+ * 绝不应误判为“已有正文图”而弹窗替换或静默跳过，更不应把已开的盲盒一并抹除。
+ */
+export function hasStoryImageTagTrace(mes: string): boolean {
+  const source = String(mes ?? '');
+  if (!hasImageTagTrace(source)) return false;
+  const remaining = source.replace(/<bbi_image>[\s\S]+?<\/bbi_image>/gi, match =>
+    isBonusImageTag(match) ? '' : match,
+  );
+  return hasImageTagTrace(remaining);
+}
+
 /**
  * 剔除消息里的全部生图 tag（重新生成前用）。
  * 插件注入的 tag 独占一行（注入形态：行文本 + 换行 + tag），连同前行换行一起删，

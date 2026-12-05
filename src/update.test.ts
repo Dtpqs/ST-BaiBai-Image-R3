@@ -14,7 +14,8 @@ describe('isNewer', () => {
     expect(isNewer('1.0.0', '1.0.1')).toBe(false);
     expect(isNewer('0.0.6.1', '0.0.6')).toBe(true);
     expect(isNewer('0.0.7', '0.0.6.1')).toBe(true);
-    expect(isNewer('0.0.8', '0.0.7')).toBe(true);
+    expect(isNewer('0.0.7.1', '0.0.7')).toBe(true);
+    expect(isNewer('0.0.8', '0.0.7.1')).toBe(true);
   });
 });
 

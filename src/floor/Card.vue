@@ -54,7 +54,7 @@ import {
 import { beginImage, failImage, finishImage, safeHistory } from '@/state/history';
 import { copyText } from '@/st/clipboard';
 import { getContext } from '@/st/context';
-import { formatPromptText } from '@/st/imageTagRegex';
+import { formatPromptText, parseImageTags } from '@/st/imageTagRegex';
 
 /**
  * 楼层生图卡片(DESIGN-FLOOR-UI.md §8)。
@@ -354,6 +354,7 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
     swipeId: props.swipeId,
     seq: props.seq,
     tag: props.tag,
+    isBonus: !!props.bonus,
     prompt: props.prompt,
     nl: props.nl,
     negative: props.negative,
@@ -399,7 +400,22 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
     });
     // 图已经拿到手:此时若发现本任务已被取代(取消后重绘 / reconcile),不要落盘,
     // 否则会把旧提示词的结果写进 extra,并触发一次多余的重水合打断新任务。
-    if (!isCurrentGen(slot, token)) {
+    // 特例：画集特典盲盒画图途中，若用户在前方插入正文图导致盲盒 seq 整体顺移，
+    // 盲盒 tag 仍在楼里只是换了位置——此时按最新消息重找其真实 seq 照常落盘并自动收藏，绝不白丢图。
+    const ctxNow = getContext();
+    let targetSeq = job.seq;
+    let relocatedBonus = false;
+    if (job.isBonus && ctxNow) {
+      const liveTags = parseImageTags(ctxNow.chat?.[job.messageId]?.mes ?? '');
+      const liveIdx = liveTags.indexOf(job.tag);
+      if (liveIdx >= 0) {
+        if (liveIdx !== job.seq) {
+          targetSeq = liveIdx;
+          relocatedBonus = true;
+        }
+      }
+    }
+    if (!isCurrentGen(slot, token) && !relocatedBonus) {
       result.revoke();
       // 图出来了却被丢弃,历史里记成「已取消」——否则这条会永远停在「进行中」。
       if (historyId !== null) safeHistory(() => failImage(historyId!, '', true));
@@ -407,8 +423,8 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
     }
     // 落盘:图片进 ST 文件系统 + extra 写指针。成功后重水合,
     // 卡片从 extra 恢复为 ready(blob/dataURL 生命周期随之结束)。
-    const savedEntry = await saveImageResult(job.messageId, job.swipeId, job.seq, job.tag, seed, result, meta);
-    if (props.bonus && ensureBonusSettings().autoFavorite) {
+    const savedEntry = await saveImageResult(job.messageId, job.swipeId, targetSeq, job.tag, seed, result, meta);
+    if (job.isBonus && ensureBonusSettings().autoFavorite) {
       setFavoriteImage(savedEntry.path, true);
     }
     result.revoke();

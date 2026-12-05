@@ -158,10 +158,11 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
 
         for (let seq = 0; seq < count; seq++) {
           const hash = promptHash(tags[seq]);
-          const history = historyEntries(store, swipeId, hash, seq);
-          const entry = history.length ? history[history.length - 1] : null;
-          const staleEntry = entry ? null : latestStaleEntry(store, swipeId, hash, seq);
           const content = parseImageTagContent(tags[seq]);
+          const isBonus = !!content.bonus;
+          const history = historyEntries(store, swipeId, hash, seq, { isBonus });
+          const entry = history.length ? history[history.length - 1] : null;
+          const staleEntry = entry ? null : latestStaleEntry(store, swipeId, hash, seq, { isBonus });
 
           if (content.bonus) {
             if (firstBonusSeq < 0) firstBonusSeq = seq;

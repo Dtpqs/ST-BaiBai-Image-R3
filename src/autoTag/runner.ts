@@ -56,7 +56,8 @@ import {
 import { applyMessageText, type ApplyMessageResult } from '@/st/messageEdit';
 import { getContext, isAiStoryMessage, type STMessage } from '@/st/context';
 import {
-  hasImageTagTrace,
+  extractBonusImageTags,
+  hasStoryImageTagTrace,
   imageTagKind,
   parseImageTagContent,
   parseImageTags,
@@ -66,7 +67,7 @@ import {
   type ImageTagContent,
 } from '@/st/imageTagRegex';
 import { hydrateMessage } from '@/floor/hydrate';
-import type { BbiImageStore } from '@/floor/storage';
+import { remapBonusEntriesSlotSeqs, type BbiImageStore } from '@/floor/storage';
 import {
   DEFAULT_JAILBREAK_PROMPT,
   ensureBonusSettings,
@@ -294,10 +295,11 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     abort(floor, 'slot-comic', true, '漫画只支持整楼重新生成，不能单独重写某一页');
     return;
   }
-  // 探测口径与按钮层同源(imageTagRegex.hasImageTagTrace):两侧漂移过一次——
-  // 按钮只认开标签、这里认开也认闭,只剩 `</bbi_image>` 的楼就卡成「点了没反应」。
+  // 探测口径与按钮层同源(imageTagRegex.hasStoryImageTagTrace):
+  // 只看「正文生图 tag」或损坏残骸，忽略楼底已有的画集特典盲盒 tag；
+  // 这样先开盲盒再生正文图时不会误判为已有正文图而拦截跳过。
   // 单槽重写以「本楼已有 tag」为前提,不受此闸门拦截。
-  if (hasImageTagTrace(rawSource) && !opts.replace && !slot) {
+  if (hasStoryImageTagTrace(rawSource) && !opts.replace && !slot) {
     abort(
       floor,
       'already-has-image-tag',
@@ -307,9 +309,9 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     if (!opts.manual) console.debug(`[柏宝绘] 第 ${floor} 楼已经含有 bbi_image tag，跳过自动分析`);
     return;
   }
-  // replace / slot:分析都基于剔除旧 tag 后的正文。写回时 replace 让旧 tag 随之消失,
-  // slot 按 seq 原位替换——别的 tag 在写回基底里原样保留。
-  const source = opts.replace || slot ? stripImageTags(rawSource) : rawSource;
+  // 始终基于剔除全部旧 tag（含已有盲盒 tag）后的纯净正文分析，避免盲盒 tag 干扰段落定位；
+  // 写回时会把楼层原本已有的盲盒原样保留并拼回楼底。
+  const source = stripImageTags(rawSource);
   if (!source.trim()) {
     abort(floor, 'empty-source', opts.manual, '本楼正文是空的（或只剩生图 tag），没有可分析的内容');
     return;
@@ -614,18 +616,39 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     // 不受 autoTag.autoGenerate 开关约束,一律 force 出图。
     const markSwipeId = message.swipe_id ?? 0;
     const marked = totalNewCards > 0 && (settings.autoTag.autoGenerate || !!slot);
-    if (marked) {
+    const markedSeqs: number[] = [];
+    const applyAutoMarkSeqs = (preservedBonusCount: number) => {
+      if (!marked) return;
+      for (const prev of markedSeqs) {
+        consumeAutoGenerate(chatId, floor, markSwipeId, prev);
+      }
+      markedSeqs.length = 0;
       if (slot) {
         markForAutoGenerate(chatId, floor, markSwipeId, slot.seq, 'force');
-      } else {
-        for (let seq = 0; seq < totalNewCards; seq++) {
-          markForAutoGenerate(chatId, floor, markSwipeId, seq);
-        }
+        markedSeqs.push(slot.seq);
+        return;
       }
-    }
+      // 新正文图排在 0..plan.images.length-1，保留的旧盲盒排在中间不打标，
+      // 本轮同轮新出的特典排在最后（plan.images.length + preservedBonusCount 起）
+      for (let seq = 0; seq < plan.images.length; seq++) {
+        markForAutoGenerate(chatId, floor, markSwipeId, seq);
+        markedSeqs.push(seq);
+      }
+      const newBonusStart = plan.images.length + preservedBonusCount;
+      for (let i = 0; i < sameRoundBonusCards.length; i++) {
+        const seq = newBonusStart + i;
+        markForAutoGenerate(chatId, floor, markSwipeId, seq);
+        markedSeqs.push(seq);
+      }
+    };
+    const initialPreservedCount = slot ? 0 : extractBonusImageTags(message.mes ?? '').length;
+    applyAutoMarkSeqs(initialPreservedCount);
+
     // 正文在 buildNext 里基于「落盘那一刻的真实正文」现算:分析期间别的插件对正文的修改
-    // (翻译/润色/追加状态栏/改写句子)全部保留,tag 按叙事行重新定位后照常注入。
+    // (翻译/润色/追加状态栏/改写句子)与用户已开启的画集特典盲盒全部保留,
+    // 正文 tag 按叙事行重新定位后照常注入,原有盲盒稳稳拼回楼底并同步顺移其图片 slotSeq。
     let rebaseNote = '';
+    let preservedBonusTagsSnapshot: string[] = [];
     const result = await applyMessageText(
       floor,
       currentText => {
@@ -636,11 +659,18 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
           if (parseImageTags(currentText)[slot.seq] !== slotRawTag) return null;
           return replaceImageTagAt(currentText, slot.seq, serializeImageTag(plan.images[0]));
         }
-        // replace 路径同样以当前正文为基底剔除旧 tag,不能用旧快照
-        const base = opts.replace ? stripImageTags(currentText) : currentText;
-        if (!totalNewCards) return base;
-        // 请求期间用户/别的插件已经贴过 tag:再注入就是重复,交回 build-failed 走放弃分支
-        if (!opts.replace && hasImageTagTrace(currentText)) return null;
+        // 请求期间用户/别的插件已经贴过正文 tag:再注入就是重复,交回 build-failed 走放弃分支
+        // （仅检测正文 tag，楼底已有的画集特典盲盒不拦截正文生成）
+        if (!opts.replace && hasStoryImageTagTrace(currentText)) return null;
+
+        // 完整捞出本楼所有已有的画集特典盲盒，确保无论是先开盒再生正文还是重生成正文，绝不误删盲盒
+        const preservedBonusTags = extractBonusImageTags(currentText);
+        preservedBonusTagsSnapshot = preservedBonusTags;
+        if (preservedBonusTags.length !== initialPreservedCount) {
+          applyAutoMarkSeqs(preservedBonusTags.length);
+        }
+
+        const base = stripImageTags(currentText);
         let nextText = base;
         if (plan.images.length) {
           const rebased = rebaseImagePositions(
@@ -653,21 +683,41 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
           rebaseNote = describeRebase(rebased.report);
           nextText = injectImageTags(base, rebased.images);
         }
-        if (sameRoundBonusCards.length) {
-          const bonusBlock = sameRoundBonusCards.map(card => serializeImageTag(card)).join('\n');
-          nextText = `${nextText.trimEnd()}\n\n${bonusBlock}`;
+        const allBonusTags = [
+          ...preservedBonusTags,
+          ...sameRoundBonusCards.map(card => serializeImageTag(card)),
+        ];
+        if (allBonusTags.length) {
+          nextText = `${nextText.trimEnd()}\n\n${allBonusTags.join('\n')}`;
         }
         return nextText;
       },
       chatId,
       swipeId,
       message,
-      // 单槽不写法:本楼角色增量与其它槽位图片都不归它管,不传 extraUpdate 即保持原样。
+      // 单槽不写 extra；全量路径原子写回角色增量 + 原有盲盒顺移后的图片 slotSeq
       slot
         ? undefined
-        : {
-            key: BBI_CHAR_EXTRA_KEY,
-            value: makeCharTagFloorDelta(floorOps, swipeId ?? 0),
+        : currentMsg => {
+            const updates: Array<{ key: string; value: unknown }> = [
+              {
+                key: BBI_CHAR_EXTRA_KEY,
+                value: makeCharTagFloorDelta(floorOps, swipeId ?? 0),
+              },
+            ];
+            if (preservedBonusTagsSnapshot.length > 0) {
+              const curStore = (currentMsg.extra?.[BBI_IMAGE_EXTRA_KEY] ?? null) as BbiImageStore | null;
+              const remapped = remapBonusEntriesSlotSeqs(
+                curStore,
+                markSwipeId,
+                preservedBonusTagsSnapshot,
+                plan.images.length,
+              );
+              if (remapped && remapped !== curStore) {
+                updates.push({ key: BBI_IMAGE_EXTRA_KEY, value: remapped });
+              }
+            }
+            return updates;
           },
     );
     if (result === 'saved') {
@@ -695,10 +745,12 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       }
       return;
     }
-    // 撤销标记只撤自己那一枚:clearAutoGenerateForFloor 会连累同楼其它槽位的待消费标记。
+    // 精确只撤销本次挂上的标记，不连累同楼已存在的盲盒待消费标记
     if (marked) {
-      if (slot) consumeAutoGenerate(chatId, floor, markSwipeId, slot.seq);
-      else clearAutoGenerateForFloor(chatId, floor);
+      for (const seq of markedSeqs) {
+        consumeAutoGenerate(chatId, floor, markSwipeId, seq);
+      }
+      markedSeqs.length = 0;
     }
     console.info(`[柏宝绘] 第 ${floor} 楼放弃写入生图 tag：${result}`);
     // 单槽重写的放弃原因与全量不同:正文其它部分改没改不重要,关键是这一条 tag 被改过

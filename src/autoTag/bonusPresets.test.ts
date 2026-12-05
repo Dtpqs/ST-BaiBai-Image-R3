@@ -17,7 +17,20 @@ import {
   serializeBonusBackup,
   shouldTriggerAutoBonus,
 } from '@/autoTag/bonusPresets';
-import { parseImageTagContent, serializeImageTag } from '@/st/imageTagRegex';
+import {
+  extractBonusImageTags,
+  hasStoryImageTagTrace,
+  isBonusImageTag,
+  parseImageTagContent,
+  serializeImageTag,
+} from '@/st/imageTagRegex';
+import {
+  historyEntries,
+  latestStaleEntry,
+  promptHash,
+  remapBonusEntriesSlotSeqs,
+  type BbiImageStore,
+} from '@/floor/storage';
 import type { CharTagEntry } from '@/state/charTags';
 
 describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
@@ -316,5 +329,70 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(restored.channelId).toBe('ch_keep');
     expect(restored.customPresets).toHaveLength(1);
     expect(restored.customPresets[0].name).toBe('雪夜温泉小剧场');
+  });
+
+  it('先开盲盒再生正文图时：区分盲盒与正文 tag、顺移盲盒 slotSeq 且严格隔离正文与盲盒 stale 旧图', () => {
+    const bonusTag = serializeImageTag({
+      tag: '1girl, ((1990s Hong Kong cinema poster aesthetic))',
+      nl: '',
+      negative: '',
+      characters: [],
+      size: 'portrait',
+      bonus: {
+        presetId: 'bn_cinema_still',
+        title: '重庆森林·港风画报',
+        category: 'editorial',
+        note: '霓虹雨夜里擦肩的胶片瞬间。',
+        cast: ['林雾'],
+      },
+    });
+    const storyTag = serializeImageTag({
+      tag: '1girl, walking in the rain',
+      nl: '',
+      negative: '',
+      characters: [],
+      size: 'portrait',
+    });
+
+    const onlyBonusMes = `第一段正文。\n\n第二段正文。\n\n${bonusTag}`;
+    expect(isBonusImageTag(bonusTag)).toBe(true);
+    expect(isBonusImageTag(storyTag)).toBe(false);
+    // 仅有盲盒时，不误判为“已有正文生图 tag”
+    expect(hasStoryImageTagTrace(onlyBonusMes)).toBe(false);
+    expect(extractBonusImageTags(onlyBonusMes)).toEqual([bonusTag]);
+
+    // 既有正文图又有盲盒，或含孤立残骸时，准确识别存在正文 tag / 残骸
+    expect(hasStoryImageTagTrace(`第一段\n${storyTag}\n\n${bonusTag}`)).toBe(true);
+    expect(hasStoryImageTagTrace(`第一段\n</bbi_image>\n\n${bonusTag}`)).toBe(true);
+
+    // 先开盲盒时盲盒图落在 seq=0
+    const bonusHash = promptHash(bonusTag);
+    const storyHash = promptHash(storyTag);
+    const initialStore: BbiImageStore = {
+      '0': {
+        [bonusHash]: [
+          {
+            generationId: 'g_bonus_1',
+            path: '/user/images/柏宝绘_测试/bbi_bonus.jpg',
+            prompt: bonusTag,
+            seed: 123,
+            status: 'ready',
+            createdAt: 1000,
+            slotSeq: 0,
+          },
+        ],
+      },
+    };
+
+    // 即使在顺移前，普通正文图占了 seq=0，也绝不会把盲盒图错认成正文 stale 旧图
+    expect(latestStaleEntry(initialStore, 0, storyHash, 0, { isBonus: false })).toBeNull();
+    // 盲盒即使还没完成顺移、挪到了 seq=2，也能靠 isBonus 兜底读回自己的历史图
+    expect(historyEntries(initialStore, 0, bonusHash, 2, { isBonus: true })).toHaveLength(1);
+
+    // 正文插入 2 张图后，盲盒顺移到 seq=2，remapBonusEntriesSlotSeqs 精确迁移 slotSeq
+    const remapped = remapBonusEntriesSlotSeqs(initialStore, 0, [bonusTag], 2);
+    expect(remapped).not.toBe(initialStore);
+    expect(historyEntries(remapped, 0, bonusHash, 2, { isBonus: true })[0]?.slotSeq).toBe(2);
+    expect(historyEntries(remapped, 0, bonusHash, 0, { isBonus: false })).toHaveLength(0);
   });
 });

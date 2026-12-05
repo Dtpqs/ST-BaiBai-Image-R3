@@ -4,7 +4,7 @@ import { openBonusDrawModal } from '@/floor/bonusDraw';
 import { ensureChatObserver, onChatMutation } from '@/floor/chatObserver';
 import { isCurrentChatExcluded, settings } from '@/state/settings';
 import { getContext, isAiStoryMessage } from '@/st/context';
-import { hasImageTagTrace } from '@/st/imageTagRegex';
+import { hasStoryImageTagTrace } from '@/st/imageTagRegex';
 
 /**
  * 楼层「生成生图 tag」按钮注入。
@@ -75,11 +75,11 @@ async function onActivate(button: HTMLElement): Promise<void> {
     return;
   }
 
-  const hasTags = hasImageTagTrace(message.mes ?? '');
+  const hasTags = hasStoryImageTagTrace(message.mes ?? '');
   if (hasTags) {
     const ok = await confirmDialog({
       title: '重新生成 tag',
-      text: '本楼已有生图 tag。重新生成会先删除原 tag 再写入新的；已生成的图片保留在卡片历史里，不会丢失。',
+      text: '本楼已有正文生图 tag。重新生成会先删除原正文 tag 再写入新的；已生成的图片保留在卡片历史里，已开启的画集特典盲盒也会完整保留，不会丢失。',
       confirmText: '重新生成',
     });
     if (!ok) return;

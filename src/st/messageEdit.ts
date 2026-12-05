@@ -83,13 +83,18 @@ function isSameMessage(message: STMessage, expected: STMessage): boolean {
  * 而不是被请求开始时的旧快照覆盖。buildNext 返回 null 表示它认为这次不该写。
  * 保存失败时同时回滚正文与 extra，避免留下半写状态。
  */
+export type MessageExtraUpdateInput =
+  | MessageExtraUpdate
+  | MessageExtraUpdate[]
+  | ((message: STMessage, nextText: string) => MessageExtraUpdate | MessageExtraUpdate[] | undefined);
+
 export async function applyMessageText(
   floor: number,
   buildNext: (currentText: string) => string | null,
   expectedChatId: string,
   expectedSwipeId: number | null,
   expectedMessage?: STMessage,
-  extraUpdate?: MessageExtraUpdate,
+  extraUpdate?: MessageExtraUpdateInput,
 ): Promise<ApplyMessageResult> {
   const context = getContext();
   if (!context?.saveChat) return 'unavailable';
@@ -109,10 +114,14 @@ export async function applyMessageText(
   const swipeId = currentSwipeId(message);
   const previousSwipeText = swipeId !== null ? message.swipes?.[swipeId] : undefined;
   setMessageText(message, nextText);
-  if (extraUpdate) {
+  const resolvedExtra = typeof extraUpdate === 'function' ? extraUpdate(message, nextText) : extraUpdate;
+  const extraList = Array.isArray(resolvedExtra) ? resolvedExtra : resolvedExtra ? [resolvedExtra] : [];
+  if (extraList.length > 0) {
     const nextExtra = { ...(message.extra ?? {}) };
-    if (extraUpdate.value === undefined) delete nextExtra[extraUpdate.key];
-    else nextExtra[extraUpdate.key] = extraUpdate.value;
+    for (const item of extraList) {
+      if (item.value === undefined) delete nextExtra[item.key];
+      else nextExtra[item.key] = item.value;
+    }
     message.extra = nextExtra;
   }
 
