@@ -3,17 +3,31 @@ import {
   applyBonusBackupImport,
   BONUS_API_MODES,
   BONUS_BOX_THEMES,
+  BONUS_BUILTIN_CATEGORIES,
   BONUS_CATEGORY_LABELS,
   BONUS_TRIGGER_MODES,
+  canAddCustomBonusCategory,
+  getBonusCategoryLabel,
+  hasIncomingCustomCategories,
   isBuiltinBonusEdited,
+  listAllBonusCategories,
   listAllBonusPresets,
   listBonusBackupEntries,
+  MAX_BONUS_CATEGORIES,
   parseBonusBackupLibrary,
+  resetBonusLibraryToDefaults,
   serializeBonusBackup,
+  setBonusPresetEnabled,
+  suggestImportCategoryName,
+  toggleBonusCategoryEnabled,
+  writeBuiltinBonusOverride,
   type BonusApiMode,
   type BonusBackupLibrary,
   type BonusBoxTheme,
+  type BonusBuiltinCategory,
   type BonusCategory,
+  type BonusCategoryMeta,
+  type BonusImportCategoryStrategy,
   type BonusPreset,
   type BonusTriggerMode,
 } from '@/autoTag/bonusPresets';
@@ -38,9 +52,11 @@ import BackupSelectModal, {
 } from '@/components/BackupSelectModal.vue';
 import BbiSelect from '@/components/BbiSelect.vue';
 import BbiTextarea from '@/components/BbiTextarea.vue';
+import BonusLibraryModal from '@/components/BonusLibraryModal.vue';
 import BonusPresetEditorModal from '@/components/BonusPresetEditorModal.vue';
 import Collapsible from '@/components/Collapsible.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
+import { confirmDialog } from '@/components/confirm';
 import DirectorModeEditorModal from '@/components/DirectorModeEditorModal.vue';
 import DirectorThinkingEditorModal from '@/components/DirectorThinkingEditorModal.vue';
 import Icon from '@/components/Icon.vue';
@@ -737,16 +753,82 @@ const BONUS_CHANNEL_OPTIONS = computed(() => [
   ...settings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
 ]);
 
-const bonusCatFilter = ref<BonusCategory | 'all'>('all');
+const bonusSearchQuery = ref('');
+const bonusExpandedCats = ref<Set<string>>(new Set());
+const bonusLibraryOpen = ref(false);
+const bonusCategories = computed<BonusCategoryMeta[]>(() => listAllBonusCategories(bonusSettings.value));
 const allBonusPresets = computed(() => listAllBonusPresets(bonusSettings.value));
-const filteredBonusPresets = computed(() => {
-  if (bonusCatFilter.value === 'all') return allBonusPresets.value;
-  return allBonusPresets.value.filter(p => p.category === bonusCatFilter.value);
+
+interface SettingsBonusCategoryGroup {
+  cat: BonusCategoryMeta;
+  allItems: BonusPreset[];
+  visibleItems: BonusPreset[];
+  enabledCount: number;
+  activeInPoolCount: number;
+}
+
+const bonusCategoryGroups = computed<SettingsBonusCategoryGroup[]>(() => {
+  const q = bonusSearchQuery.value.trim().toLowerCase();
+  const allByCat = new Map<string, BonusPreset[]>();
+  const visByCat = new Map<string, BonusPreset[]>();
+  for (const p of allBonusPresets.value) {
+    const arr = allByCat.get(p.category) ?? [];
+    arr.push(p);
+    allByCat.set(p.category, arr);
+    if (!q || `${p.name} ${p.prompt}`.toLowerCase().includes(q)) {
+      const vArr = visByCat.get(p.category) ?? [];
+      vArr.push(p);
+      visByCat.set(p.category, vArr);
+    }
+  }
+  return bonusCategories.value
+    .map(cat => {
+      const allItems = allByCat.get(cat.id) ?? [];
+      const visibleItems = visByCat.get(cat.id) ?? [];
+      const enabledCount = allItems.filter(p => p.enabled).length;
+      return {
+        cat,
+        allItems,
+        visibleItems,
+        enabledCount,
+        activeInPoolCount: cat.enabled ? enabledCount : 0,
+      };
+    })
+    .filter(g => !q || g.visibleItems.length > 0);
 });
-const enabledBonusCount = computed(() => allBonusPresets.value.filter(p => p.enabled).length);
+
+const enabledBonusCount = computed(() =>
+  bonusCategoryGroups.value.reduce((acc, g) => acc + g.activeInPoolCount, 0),
+);
+
+function isSettingsBonusCatExpanded(catId: string): boolean {
+  if (bonusSearchQuery.value.trim()) return true;
+  return bonusExpandedCats.value.has(catId);
+}
+
+function toggleSettingsBonusCatExpand(catId: string): void {
+  if (bonusSearchQuery.value.trim()) return;
+  const next = new Set(bonusExpandedCats.value);
+  if (next.has(catId)) next.delete(catId);
+  else next.add(catId);
+  bonusExpandedCats.value = next;
+}
+
+function isSettingsBonusCatChecked(g: SettingsBonusCategoryGroup): boolean {
+  return g.cat.enabled && (g.allItems.length === 0 || g.enabledCount > 0);
+}
+
+function isSettingsBonusCatIndeterminate(g: SettingsBonusCategoryGroup): boolean {
+  return g.cat.enabled && g.enabledCount > 0 && g.enabledCount < g.allItems.length;
+}
+
+function toggleSettingsBonusCategory(catId: BonusCategory): void {
+  toggleBonusCategoryEnabled(bonusSettings.value, catId);
+}
 
 const bonusEditorOpen = ref(false);
 const editingBonusPreset = ref<BonusPreset | null>(null);
+const bonusEditorDefaultCategory = ref<BonusCategory>('daily');
 const bonusImportInput = ref<HTMLInputElement | null>(null);
 
 function normalizeBonusProb(): void {
@@ -755,18 +837,26 @@ function normalizeBonusProb(): void {
 }
 
 function toggleBonusPresetEnabled(preset: BonusPreset): void {
-  const next = !preset.enabled;
-  if (preset.builtin) {
-    const cur = bonusSettings.value.builtinOverrides[preset.id] ?? {};
-    bonusSettings.value.builtinOverrides[preset.id] = { ...cur, enabled: next };
-  } else {
-    const target = bonusSettings.value.customPresets.find(c => c.id === preset.id);
-    if (target) target.enabled = next;
-  }
+  setBonusPresetEnabled(bonusSettings.value, preset, !preset.enabled);
 }
 
-function openBonusEditor(preset: BonusPreset | null): void {
+async function handleResetBonusLibrary(): Promise<void> {
+  const ok = await confirmDialog({
+    title: '还原初始盲盒词库',
+    text: '此操作将清空除初始 32 套内置词库外的所有内容（包括全部自定义特典、自定义分类及对内置词条的修改），还原为初始词库（不影响触发模式、概率、外观皮肤、音效等个人设置）。确定要还原吗？',
+    confirmText: '确认还原',
+    tone: 'danger',
+  });
+  if (!ok) return;
+  resetBonusLibraryToDefaults(bonusSettings.value);
+  bonusExpandedCats.value = new Set();
+  bonusSearchQuery.value = '';
+  toastr.success('已清空自定义内容并还原初始 32 套内置词库', '画集特典');
+}
+
+function openBonusEditor(preset: BonusPreset | null, defaultCategory?: BonusCategory): void {
   editingBonusPreset.value = preset;
+  bonusEditorDefaultCategory.value = defaultCategory || 'daily';
   bonusEditorOpen.value = true;
 }
 
@@ -780,7 +870,7 @@ function saveBonusPreset(data: Omit<BonusPreset, 'id' | 'builtin'>, id?: string)
     });
     toastr.success(`已添加自定义特典「${data.name}」`, '画集特典');
   } else if (editingBonusPreset.value?.builtin) {
-    cfg.builtinOverrides[id] = { ...data };
+    writeBuiltinBonusOverride(cfg, id, data, true);
     toastr.success(`已更新内置特典「${data.name}」`, '画集特典');
   } else {
     const idx = cfg.customPresets.findIndex(c => c.id === id);
@@ -798,9 +888,18 @@ function resetBuiltinBonusPreset(id: string): void {
   bonusEditorOpen.value = false;
 }
 
-function deleteCustomBonusPreset(id: string): void {
+async function deleteCustomBonusPreset(id: string): Promise<void> {
+  const target = bonusSettings.value.customPresets.find(c => c.id === id);
+  const name = target?.name ? `「${target.name}」` : '该自定义特典';
+  const ok = await confirmDialog({
+    title: '删除自定义特典',
+    text: `确定要删除自定义特典${name}吗？删除后无法恢复。`,
+    confirmText: '确认删除',
+    tone: 'danger',
+  });
+  if (!ok) return;
   bonusSettings.value.customPresets = bonusSettings.value.customPresets.filter(c => c.id !== id);
-  toastr.success('已删除自定义特典', '画集特典');
+  toastr.success(`已删除自定义特典${name}`, '画集特典');
   bonusEditorOpen.value = false;
 }
 
@@ -809,8 +908,27 @@ const bonusBackupKind = ref<'export' | 'import'>('export');
 const bonusBackupItems = ref<BackupSelectableItem[]>([]);
 const bonusBackupFilters = ref<BackupFilterTab[]>([]);
 const bonusIncomingLibrary = ref<BonusBackupLibrary | null>(null);
+const bonusImportHasCustomCats = ref(false);
+const bonusImportCatStrategy = ref<BonusImportCategoryStrategy>('single');
+const bonusImportSingleMode = ref<'new' | 'existing'>('new');
+const bonusImportTargetCat = ref<BonusCategory>('daily');
+const bonusImportNewCatName = ref('');
+const bonusImportNewCatBase = ref<BonusBuiltinCategory>('daily');
+const bonusImportNewCatNsfw = ref(false);
 
-function exportBonusPresets(): void {
+const bonusCanCreateImportCat = computed(() => canAddCustomBonusCategory(bonusSettings.value));
+const bonusImportTargetOptions = computed(() =>
+  bonusCategories.value.map(c => ({
+    value: c.id,
+    label: !c.builtin && c.isNsfw ? `${c.name}（私密）` : c.name,
+  })),
+);
+const BONUS_BASE_CAT_OPTIONS = BONUS_BUILTIN_CATEGORIES.map(id => ({
+  value: id,
+  label: BONUS_CATEGORY_LABELS[id],
+}));
+
+function exportBonusPresets(preselectedIds?: Set<string>): void {
   const all = listAllBonusPresets(bonusSettings.value);
   const customOrEditedIds = new Set(
     all
@@ -820,13 +938,11 @@ function exportBonusPresets(): void {
   const hasCustomOrEdited = customOrEditedIds.size > 0;
   bonusBackupKind.value = 'export';
   bonusIncomingLibrary.value = null;
+  bonusImportHasCustomCats.value = false;
   bonusBackupFilters.value = [
     { value: 'all', label: '全部' },
     { value: 'custom', label: '自定义与已改' },
-    { value: 'editorial', label: BONUS_CATEGORY_LABELS.editorial },
-    { value: 'daily', label: BONUS_CATEGORY_LABELS.daily },
-    { value: 'au', label: BONUS_CATEGORY_LABELS.au },
-    { value: 'nsfw', label: BONUS_CATEGORY_LABELS.nsfw },
+    ...bonusCategories.value.map(c => ({ value: c.id, label: c.name })),
   ];
   bonusBackupItems.value = [
     ...all.filter(p => !p.builtin),
@@ -837,10 +953,14 @@ function exportBonusPresets(): void {
     return {
       key: p.id,
       name: p.name,
-      badge: BONUS_CATEGORY_LABELS[p.category],
-      subBadge: !p.builtin ? '自定义' : isEdited ? '已编辑' : '内置',
-      group: isEdited ? 'custom' : p.category,
-      defaultChecked: hasCustomOrEdited ? customOrEditedIds.has(p.id) : true,
+      badge: getBonusCategoryLabel(bonusSettings.value, p.category),
+      subBadge: !p.builtin ? '自定义' : isEdited ? '已改' : '内置',
+      groups: isEdited ? ['custom', p.category] : [p.category],
+      defaultChecked: preselectedIds
+        ? preselectedIds.has(p.id)
+        : hasCustomOrEdited
+          ? customOrEditedIds.has(p.id)
+          : true,
     };
   });
   bonusBackupOpen.value = true;
@@ -858,13 +978,22 @@ async function onBonusImportChange(e: Event): Promise<void> {
       toastr.info('该备份文件里没有可导入的盲盒词条', '画集特典');
       return;
     }
+    const hasCustom = hasIncomingCustomCategories(lib);
     bonusBackupKind.value = 'import';
     bonusIncomingLibrary.value = lib;
+    bonusImportHasCustomCats.value = hasCustom;
+    // 含自定义分类时默认「归入单一分类」防爆收口；纯基础类包默认按原大类直通（仍可一键切到归入单一分类）
+    bonusImportCatStrategy.value = hasCustom ? 'single' : 'base';
+    bonusImportSingleMode.value = bonusCanCreateImportCat.value ? 'new' : 'existing';
+    bonusImportTargetCat.value = 'daily';
+    bonusImportNewCatName.value = suggestImportCategoryName(file.name);
+    bonusImportNewCatBase.value = 'daily';
+    bonusImportNewCatNsfw.value = Boolean(lib.customCategories?.length && lib.customCategories.every(c => c.isNsfw));
     bonusBackupFilters.value = [];
     bonusBackupItems.value = entries.map(item => ({
       key: item.id,
       name: item.name,
-      badge: BONUS_CATEGORY_LABELS[item.category],
+      badge: item.categoryLabel,
       subBadge: item.builtin ? '内置修改' : '自定义',
       conflict: item.conflict,
       defaultChecked: true,
@@ -896,10 +1025,25 @@ function handleBonusBackupConfirm(payload: {
 
   const incoming = bonusIncomingLibrary.value;
   if (!incoming) return;
+  const useSingleNew =
+    bonusImportCatStrategy.value === 'single' &&
+    bonusImportSingleMode.value === 'new' &&
+    bonusCanCreateImportCat.value;
+  if (useSingleNew && !bonusImportNewCatName.value.trim()) {
+    toastr.warning('请填写新建合集分类的名称，或改选归入已有分类', '画集特典');
+    return;
+  }
+
   const { next, summary } = applyBonusBackupImport(bonusSettings.value, incoming, {
     mode: payload.mode,
     duplicateStrategy: payload.duplicateStrategy,
     selectedIds: payload.selectedKeys,
+    categoryStrategy: bonusImportCatStrategy.value,
+    targetCategoryId:
+      bonusImportCatStrategy.value === 'single' && !useSingleNew ? bonusImportTargetCat.value : undefined,
+    newCategoryName: useSingleNew ? bonusImportNewCatName.value.trim() : undefined,
+    newCategoryBase: useSingleNew ? bonusImportNewCatBase.value : undefined,
+    newCategoryIsNsfw: useSingleNew ? bonusImportNewCatNsfw.value : undefined,
   });
   settings.autoTag.bonus = next;
   bonusBackupOpen.value = false;
@@ -908,6 +1052,10 @@ function handleBonusBackupConfirm(payload: {
   if (summary.added) parts.push(`新增 ${summary.added} 套`);
   if (summary.overwritten) parts.push(`覆盖 ${summary.overwritten} 套`);
   if (summary.skipped) parts.push(`跳过 ${summary.skipped} 套`);
+  if (summary.createdCategories.length) parts.push(`新建分类「${summary.createdCategories.join('、')}」`);
+  if (summary.overflowToBaseCount) {
+    parts.push(`${summary.overflowToBaseCount} 个超出 ${MAX_BONUS_CATEGORIES} 上限的分类已归回基础大类`);
+  }
   toastr.success(parts.join('，') || '导入完成', '画集特典');
 }
 
@@ -1333,90 +1481,127 @@ async function confirmUpdate() {
 
         <hr class="bbi-rule" />
 
-        <div class="bbi-channel-bar">
+        <div class="bbi-channel-bar bbi-bonus-headbar">
           <span class="bbi-field-label">
-            盲盒词库 · 已启用 {{ enabledBonusCount }} / {{ allBonusPresets.length }} 套
+            盲盒词库 · 生效 {{ enabledBonusCount }}/{{ allBonusPresets.length }}（分类 {{ bonusCategories.length }}/{{ MAX_BONUS_CATEGORIES }}）
           </span>
-          <div class="bbi-bonus-cat-pills">
-            <button
-              type="button"
-              :class="{ 'is-active': bonusCatFilter === 'all' }"
-              @click="bonusCatFilter = 'all'"
-            >
-              全部
-            </button>
-            <button
-              type="button"
-              :class="{ 'is-active': bonusCatFilter === 'editorial' }"
-              @click="bonusCatFilter = 'editorial'"
-            >
-              {{ BONUS_CATEGORY_LABELS.editorial }}
-            </button>
-            <button
-              type="button"
-              :class="{ 'is-active': bonusCatFilter === 'daily' }"
-              @click="bonusCatFilter = 'daily'"
-            >
-              {{ BONUS_CATEGORY_LABELS.daily }}
-            </button>
-            <button
-              type="button"
-              :class="{ 'is-active': bonusCatFilter === 'au' }"
-              @click="bonusCatFilter = 'au'"
-            >
-              {{ BONUS_CATEGORY_LABELS.au }}
-            </button>
-            <button
-              type="button"
-              :class="{ 'is-active': bonusCatFilter === 'nsfw' }"
-              @click="bonusCatFilter = 'nsfw'"
-            >
-              {{ BONUS_CATEGORY_LABELS.nsfw }}
-            </button>
-          </div>
+          <button
+            class="bbi-btn bbi-btn-primary bbi-btn-sm"
+            type="button"
+            title="打开完整盲盒词库管理窗口（新建/合并/删除分类、批量操作）"
+            @click="bonusLibraryOpen = true"
+          >
+            <Icon name="grid" :size="12" /> 词库管理
+          </button>
         </div>
 
-        <ul class="bbi-prompt-list dm-settings-list bbi-bonus-list">
-          <li v-for="preset in filteredBonusPresets" :key="preset.id" class="bbi-prompt-item bbi-bonus-row">
-            <input
-              type="checkbox"
-              class="bbi-checkbox"
-              :checked="preset.enabled"
-              title="是否参与盲盒随机池"
-              @change="toggleBonusPresetEnabled(preset)"
-            />
-            <button class="bbi-prompt-open" type="button" @click="openBonusEditor(preset)">
-              <span class="bbi-prompt-name">
-                {{ preset.name }}
-                <span class="bbi-bonus-row-cat">{{ BONUS_CATEGORY_LABELS[preset.category] }}</span>
-              </span>
-              <span
-                class="bbi-prompt-state"
-                :class="{ 'is-custom': !preset.builtin || isBuiltinBonusEdited(bonusSettings, preset.id) }"
+        <div class="bbi-bonus-search-wrap">
+          <Icon name="search" :size="13" class="bbi-bonus-search-icon" />
+          <input
+            v-model="bonusSearchQuery"
+            class="bbi-input bbi-bonus-search-input"
+            type="search"
+            placeholder="搜索特典名称或提示词…"
+          />
+        </div>
+
+        <div class="bbi-bonus-tree">
+          <p v-if="!bonusCategoryGroups.length" class="bbi-bonus-empty">没有匹配的特典词条</p>
+          <section
+            v-for="group in bonusCategoryGroups"
+            :key="group.cat.id"
+            class="bbi-bonus-cat"
+            :class="{ 'is-paused': !group.cat.enabled }"
+          >
+            <div class="bbi-bonus-cat-row">
+              <input
+                type="checkbox"
+                class="bbi-checkbox"
+                :checked="isSettingsBonusCatChecked(group)"
+                :indeterminate="isSettingsBonusCatIndeterminate(group)"
+                title="一键开关整个分类参与盲盒随机池（保留单条勾选记忆）"
+                @click.stop
+                @change="toggleSettingsBonusCategory(group.cat.id)"
+              />
+              <button
+                type="button"
+                class="bbi-bonus-cat-toggle"
+                :aria-expanded="isSettingsBonusCatExpanded(group.cat.id)"
+                @click="toggleSettingsBonusCatExpand(group.cat.id)"
               >
-                {{
-                  !preset.builtin
-                    ? '自定义'
-                    : isBuiltinBonusEdited(bonusSettings, preset.id)
-                      ? '已编辑'
-                      : '内置'
-                }}
-              </span>
-              <Icon name="edit" class="bbi-prompt-edit" />
-            </button>
-          </li>
-        </ul>
+                <Icon
+                  name="chevron"
+                  :size="12"
+                  class="bbi-bonus-cat-arrow"
+                  :class="{ 'is-open': isSettingsBonusCatExpanded(group.cat.id) }"
+                />
+                <span class="bbi-bonus-cat-title">{{ group.cat.name }}</span>
+                <span v-if="group.cat.isNsfw" class="bbi-bonus-mini-tag is-nsfw">NSFW</span>
+                <span v-if="!group.cat.enabled" class="bbi-bonus-mini-tag">已暂停</span>
+                <span class="bbi-bonus-cat-stat">
+                  {{ bonusSearchQuery.trim() ? `命中 ${group.visibleItems.length} · ` : '' }}{{ group.enabledCount }}/{{ group.allItems.length }}
+                </span>
+              </button>
+            </div>
+
+            <ul
+              v-if="isSettingsBonusCatExpanded(group.cat.id)"
+              class="bbi-bonus-sublist"
+              :class="{ 'has-many': group.visibleItems.length >= 3 }"
+            >
+              <li v-if="!group.visibleItems.length" class="bbi-bonus-subempty">暂无词条</li>
+              <li
+                v-for="preset in group.visibleItems"
+                :key="preset.id"
+                class="bbi-prompt-item bbi-bonus-row"
+                :class="{ 'is-dim': !preset.enabled || !group.cat.enabled }"
+              >
+                <input
+                  type="checkbox"
+                  class="bbi-checkbox"
+                  :checked="preset.enabled"
+                  title="是否参与盲盒随机池"
+                  @change="toggleBonusPresetEnabled(preset)"
+                />
+                <button class="bbi-prompt-open" type="button" @click="openBonusEditor(preset)">
+                  <span class="bbi-prompt-name">{{ preset.name }}</span>
+                  <span
+                    class="bbi-prompt-state"
+                    :class="{ 'is-custom': !preset.builtin || isBuiltinBonusEdited(bonusSettings, preset.id) }"
+                  >
+                    {{
+                      !preset.builtin
+                        ? '自定义'
+                        : isBuiltinBonusEdited(bonusSettings, preset.id)
+                          ? '已改'
+                          : '内置'
+                    }}
+                  </span>
+                  <Icon name="edit" class="bbi-prompt-edit" />
+                </button>
+              </li>
+            </ul>
+          </section>
+        </div>
 
         <div class="dm-settings-bar">
-          <button class="bbi-btn bbi-btn-primary bbi-btn-sm" type="button" @click="openBonusEditor(null)">
-            <Icon name="plus" :size="12" /> 添加自定义特典
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="openBonusEditor(null)">
+            <Icon name="plus" :size="12" /> 新增特典
+          </button>
+          <button
+            class="bbi-btn bbi-btn-sm bbi-bonus-reset-btn"
+            type="button"
+            title="清空除内置词库外所有自定义内容，还原出厂初始词库"
+            @click="handleResetBonusLibrary"
+          >
+            <Icon name="refresh" :size="12" /> 还原初始
           </button>
           <span class="dm-bar-spacer"></span>
-          <button class="bbi-btn bbi-btn-sm" type="button" @click="exportBonusPresets">
-            <Icon name="upload" :size="12" /> 备份导出
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="exportBonusPresets()">
+            <Icon name="upload" :size="12" /> 导出
           </button>
           <button class="bbi-btn bbi-btn-sm" type="button" @click="bonusImportInput?.click()">
-            <Icon name="download" :size="12" /> 导入恢复
+            <Icon name="download" :size="12" /> 导入
           </button>
           <input
             ref="bonusImportInput"
@@ -1997,9 +2182,21 @@ async function confirmUpdate() {
       </div>
     </ModalMask>
 
+    <BonusLibraryModal
+      :open="bonusLibraryOpen"
+      :bonus-settings="bonusSettings"
+      @close="bonusLibraryOpen = false"
+      @edit-preset="openBonusEditor($event)"
+      @add-preset="openBonusEditor(null, $event)"
+      @trigger-import="bonusImportInput?.click()"
+      @trigger-export="exportBonusPresets($event)"
+    />
+
     <BonusPresetEditorModal
       :open="bonusEditorOpen"
       :preset="editingBonusPreset"
+      :categories="bonusCategories"
+      :default-category="bonusEditorDefaultCategory"
       :is-builtin-edited="
         editingBonusPreset?.builtin ? isBuiltinBonusEdited(bonusSettings, editingBonusPreset.id) : false
       "
@@ -2025,13 +2222,101 @@ async function confirmUpdate() {
       :open="bonusBackupOpen"
       :kind="bonusBackupKind"
       :title="bonusBackupKind === 'export' ? '导出画集特典词库' : '导入画集特典词库'"
-      :hint="bonusBackupKind === 'export' ? '仅导出盲盒词库条目，不含触发、外观、音效与 NSFW 开关。' : '仅导入盲盒词库条目，不影响你的触发、外观与开关设置。'"
+      :hint="bonusBackupKind === 'export' ? '仅导出盲盒词库条目，不含触发、外观、音效与开关设置。' : '仅导入盲盒词库条目，不影响你的触发、外观与开关设置。'"
       replace-warning="将清空原有自定义特典并重置内置修改，触发/外观/开关设置不受影响。"
       :items="bonusBackupItems"
       :filter-tabs="bonusBackupFilters"
       @close="bonusBackupOpen = false"
       @confirm="handleBonusBackupConfirm"
-    />
+    >
+      <template v-if="bonusBackupKind === 'import'" #extra-options>
+        <div class="bbi-import-cat-box">
+          <div class="bbi-import-cat-row">
+            <span class="bbi-import-cat-label">
+              {{ bonusImportHasCustomCats ? '自定义分类收口' : '分类归属' }}
+            </span>
+            <div class="bbi-import-cat-seg">
+              <button
+                type="button"
+                :class="{ 'is-on': bonusImportCatStrategy === 'single' }"
+                @click="bonusImportCatStrategy = 'single'"
+              >
+                归入单一分类
+              </button>
+              <button
+                type="button"
+                :class="{ 'is-on': bonusImportCatStrategy === 'base' }"
+                @click="bonusImportCatStrategy = 'base'"
+              >
+                {{ bonusImportHasCustomCats ? '归回四大基础类' : '按原基础大类' }}
+              </button>
+              <button
+                v-if="bonusImportHasCustomCats"
+                type="button"
+                :class="{ 'is-on': bonusImportCatStrategy === 'keep' }"
+                @click="bonusImportCatStrategy = 'keep'"
+              >
+                保留原分类
+              </button>
+            </div>
+          </div>
+
+          <div v-if="bonusImportCatStrategy === 'single'" class="bbi-import-single-cfg">
+            <div class="bbi-import-single-mode">
+              <button
+                v-if="bonusCanCreateImportCat"
+                type="button"
+                :class="{ 'is-on': bonusImportSingleMode === 'new' }"
+                @click="bonusImportSingleMode = 'new'"
+              >
+                新建合集 ({{ bonusCategories.length }}/{{ MAX_BONUS_CATEGORIES }})
+              </button>
+              <button
+                type="button"
+                :class="{ 'is-on': !bonusCanCreateImportCat || bonusImportSingleMode === 'existing' }"
+                @click="bonusImportSingleMode = 'existing'"
+              >
+                归入已有分类
+              </button>
+              <span v-if="!bonusCanCreateImportCat" class="bbi-import-cap-hint">
+                已达 {{ MAX_BONUS_CATEGORIES }} 分类上限
+              </span>
+            </div>
+
+            <div v-if="bonusCanCreateImportCat && bonusImportSingleMode === 'new'" class="bbi-import-new-row">
+              <input
+                v-model="bonusImportNewCatName"
+                class="bbi-input bbi-import-name-input"
+                type="text"
+                maxlength="24"
+                placeholder="新建分类名（同名将自动合并）"
+              />
+              <BbiSelect
+                v-model="bonusImportNewCatBase"
+                :options="BONUS_BASE_CAT_OPTIONS"
+                aria-label="兜底基础大类"
+              />
+              <label class="bbi-import-nsfw-check">
+                <input v-model="bonusImportNewCatNsfw" type="checkbox" class="bbi-checkbox" />
+                <span>私密</span>
+              </label>
+            </div>
+
+            <div v-else class="bbi-import-target-row">
+              <BbiSelect
+                v-model="bonusImportTargetCat"
+                :options="bonusImportTargetOptions"
+                aria-label="选择已有目标分类"
+              />
+            </div>
+          </div>
+
+          <p v-else-if="bonusImportCatStrategy === 'keep'" class="bbi-import-cat-hint">
+            同名分类将自动合并；超出 {{ MAX_BONUS_CATEGORIES }} 个上限的分类会自动归回四大基础类。
+          </p>
+        </div>
+      </template>
+    </BackupSelectModal>
 
     <ConfirmDialog
       v-model:open="updateConfirmOpen"
@@ -2078,40 +2363,251 @@ async function confirmUpdate() {
   background: var(--bbi-accent);
   color: var(--bbi-accent-ink);
 }
-.bbi-bonus-cat-pills {
+.bbi-bonus-headbar {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   flex-wrap: wrap;
-  gap: 4px;
 }
-.bbi-bonus-cat-pills button {
+.bbi-bonus-search-wrap {
+  position: relative;
+  margin-bottom: 6px;
+}
+.bbi-bonus-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--bbi-ink-muted);
+  pointer-events: none;
+}
+.bbi-bonus-search-input {
+  width: 100%;
+  padding: 5px 9px 5px 27px;
+  font-size: 12px;
+}
+.bbi-bonus-tree {
+  max-height: 400px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+.bbi-bonus-empty {
+  margin: 0;
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--bbi-ink-muted);
+}
+.bbi-bonus-cat {
+  flex: 0 0 auto;
+  border: 1px solid var(--bbi-line);
+  border-radius: 8px;
+  background: var(--bbi-surface-2);
+  overflow: hidden;
+}
+.bbi-bonus-cat.is-paused > .bbi-bonus-cat-row {
+  opacity: 0.68;
+}
+.bbi-bonus-cat-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+}
+.bbi-bonus-cat-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bbi-ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+.bbi-bonus-cat-arrow {
+  flex-shrink: 0;
+  color: var(--bbi-ink-muted);
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+.bbi-bonus-cat-arrow.is-open {
+  transform: rotate(0deg);
+}
+.bbi-bonus-cat-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bbi-bonus-mini-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 0 5px;
+  line-height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-line);
+  color: var(--bbi-ink-muted);
+}
+.bbi-bonus-mini-tag.is-nsfw {
+  border-color: color-mix(in srgb, #e05252 55%, var(--bbi-line));
+  color: #e06d6d;
+}
+.bbi-bonus-cat-stat {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--bbi-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.bbi-bonus-sublist {
+  list-style: none;
+  margin: 0;
+  padding: 4px 6px 5px 22px;
+  border-top: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 176px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.bbi-bonus-sublist.has-many {
+  min-height: 120px;
+}
+.bbi-bonus-subempty {
+  padding: 6px 4px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
+}
+.bbi-bonus-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.bbi-bonus-row.is-dim {
+  opacity: 0.56;
+}
+.bbi-bonus-reset-btn {
+  border-color: color-mix(in srgb, #d97706 62%, var(--bbi-line));
+  background: color-mix(in srgb, #d97706 14%, var(--bbi-surface));
+  color: #e59326;
+  font-weight: 600;
+}
+.bbi-bonus-reset-btn:hover {
+  border-color: #d97706;
+  background: color-mix(in srgb, #d97706 24%, var(--bbi-surface));
+}
+.bbi-import-cat-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
   border: 1px solid var(--bbi-line);
   background: var(--bbi-surface-2);
-  color: var(--bbi-ink-soft);
+}
+.bbi-import-cat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bbi-import-cat-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bbi-ink);
+}
+.bbi-import-cat-seg {
+  display: inline-flex;
+  border: 1px solid var(--bbi-line);
+  border-radius: 7px;
+  overflow: hidden;
+  flex-wrap: wrap;
+}
+.bbi-import-cat-seg > button {
+  border: 0;
+  background: transparent;
+  color: var(--bbi-ink-muted);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.bbi-import-cat-seg > button.is-on {
+  background: var(--bbi-accent);
+  color: var(--bbi-accent-ink);
+  font-weight: 600;
+}
+.bbi-import-single-cfg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bbi-import-single-mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bbi-import-single-mode > button {
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
+  color: var(--bbi-ink-muted);
   font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
   cursor: pointer;
 }
-.bbi-bonus-cat-pills button.is-active {
-  border-color: #c49a5c;
-  color: #c49a5c;
+.bbi-import-single-mode > button.is-on {
+  border-color: var(--bbi-accent);
+  color: var(--bbi-accent);
   font-weight: 600;
 }
-.bbi-bonus-list {
-  max-height: 290px;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-.bbi-bonus-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.bbi-bonus-row-cat {
-  margin-left: 6px;
-  font-size: 10.5px;
+.bbi-import-cap-hint {
+  font-size: 11px;
   color: var(--bbi-ink-muted);
-  font-weight: 400;
+}
+.bbi-import-new-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.9fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.bbi-import-name-input {
+  width: 100%;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.bbi-import-new-row :deep(.bbi-select-box),
+.bbi-import-new-row :deep(.bbi-select-trigger),
+.bbi-import-target-row :deep(.bbi-select-box),
+.bbi-import-target-row :deep(.bbi-select-trigger) {
+  width: 100%;
+  min-width: 0;
+}
+.bbi-import-nsfw-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bbi-import-cat-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--bbi-ink-muted);
 }
 
 /* —— 版本标签:实心强调底 + 反白字,点击可重新检查 —— */

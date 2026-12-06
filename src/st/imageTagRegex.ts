@@ -294,9 +294,9 @@ export function parseImageTagContent(raw: string): ImageTagContent {
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const title = oneLine(typeof parsed.title === 'string' ? parsed.title : '');
         const presetId = oneLine(typeof parsed.presetId === 'string' ? parsed.presetId : '') || 'bn_custom';
-        const cat = parsed.category;
-        const category =
-          cat === 'editorial' || cat === 'daily' || cat === 'au' || cat === 'nsfw' ? cat : 'editorial';
+        const cat = typeof parsed.category === 'string' ? oneLine(parsed.category) : '';
+        const category = cat || 'editorial';
+        const categoryLabel = oneLine(typeof parsed.categoryLabel === 'string' ? parsed.categoryLabel : '');
         const note = oneLine(typeof parsed.note === 'string' ? parsed.note : '');
         const cast = Array.isArray(parsed.cast)
           ? parsed.cast
@@ -309,6 +309,7 @@ export function parseImageTagContent(raw: string): ImageTagContent {
             presetId,
             title,
             category,
+            ...(categoryLabel ? { categoryLabel } : {}),
             ...(note ? { note } : {}),
             ...(cast.length ? { cast } : {}),
           };

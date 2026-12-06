@@ -17,10 +17,17 @@ import { CHAR_TAG_FIELDS, type CharTagEntry } from '@/state/charTags';
  *    以及楼层随时手动开盒（自动读取角色库当前形象、可手动增删人物、可随机或指定样式、可设 1~3 张）。
  */
 
-export type BonusCategory = 'editorial' | 'daily' | 'au' | 'nsfw';
+export type BonusBuiltinCategory = 'editorial' | 'daily' | 'au' | 'nsfw';
+/** 分类 ID：内置 4 大基础类，或用户自定义细化分类 ID（`bn_cat_...`） */
+export type BonusCategory = BonusBuiltinCategory | (string & {});
 export type BonusTriggerMode = 'off' | 'random' | 'always';
 export type BonusApiMode = 'same_round' | 'separate_round';
 export type BonusBoxTheme = 'random' | 'cube' | 'gacha' | 'orrery';
+
+export const BONUS_BUILTIN_CATEGORIES: readonly BonusBuiltinCategory[] = ['editorial', 'daily', 'au', 'nsfw'];
+/** 分类总数硬上限（含 4 个内置基础大类，最多再新建 8 个自定义细化分类，防分类爆炸） */
+export const MAX_BONUS_CATEGORIES = 12;
+export const MAX_CUSTOM_BONUS_CATEGORIES = MAX_BONUS_CATEGORIES - BONUS_BUILTIN_CATEGORIES.length;
 
 export const BONUS_BOX_THEMES: { value: BonusBoxTheme; label: string }[] = [
   { value: 'random', label: '每楼随机（三款轮换）' },
@@ -29,12 +36,30 @@ export const BONUS_BOX_THEMES: { value: BonusBoxTheme; label: string }[] = [
   { value: 'orrery', label: '星夜金平糖魔盒' },
 ];
 
-export const BONUS_CATEGORY_LABELS: Record<BonusCategory, string> = {
+export const BONUS_CATEGORY_LABELS: Record<BonusBuiltinCategory, string> = {
   editorial: '画报媒介',
   daily: '趣味日常',
   au: 'AU变身',
   nsfw: '私密限定',
 };
+
+export interface BonusCustomCategory {
+  id: string;
+  name: string;
+  /** 归属/兜底基础大类：删除分类或导入选择「归回四大基础类」时自动落回该类 */
+  baseCategory: BonusBuiltinCategory;
+  /** 是否受「私密限定 (NSFW)」随机总开关保护（默认 false） */
+  isNsfw?: boolean;
+}
+
+export interface BonusCategoryMeta {
+  id: BonusCategory;
+  name: string;
+  builtin: boolean;
+  baseCategory: BonusBuiltinCategory;
+  isNsfw: boolean;
+  enabled: boolean;
+}
 
 export const BONUS_TRIGGER_MODES: { value: BonusTriggerMode; label: string }[] = [
   { value: 'off', label: '关闭' },
@@ -67,6 +92,8 @@ export interface BonusTagMeta {
   presetId: string;
   title: string;
   category: BonusCategory;
+  /** 抽中时所属分类显示名（自定义分类改名或删除后，老楼层卡片仍能显示准确分类名） */
+  categoryLabel?: string;
   /** 10~25 字特典题记/画册短注，可空 */
   note?: string;
   /** 参演角色名列表，用于卡片眉标展示 */
@@ -95,6 +122,10 @@ export interface BonusSettings {
   builtinOverrides: Record<string, Partial<Omit<BonusPreset, 'id' | 'builtin'>>>;
   /** 用户自定义新增的特典词条 */
   customPresets: BonusPreset[];
+  /** 用户自定义细化分类（最多 8 个；加上内置 4 大类总计上限 12 个） */
+  customCategories: BonusCustomCategory[];
+  /** 分类级总开关：记录暂停参与全池随机抽签的分类 ID（保留组内单条 enabled 勾选记忆） */
+  disabledCategories: string[];
 }
 
 export interface BonusCastMember {
@@ -494,6 +525,8 @@ export function bonusSettingsDefaults(): BonusSettings {
     boxSfx: true,
     builtinOverrides: {},
     customPresets: [],
+    customCategories: [],
+    disabledCategories: [],
   };
 }
 
@@ -501,8 +534,59 @@ function normalizeBoxTheme(raw: unknown): BonusBoxTheme {
   return raw === 'cube' || raw === 'gacha' || raw === 'orrery' || raw === 'random' ? raw : 'random';
 }
 
-function normalizeCategory(raw: unknown): BonusCategory {
-  return raw === 'editorial' || raw === 'daily' || raw === 'au' || raw === 'nsfw' ? raw : 'editorial';
+export function isBuiltinBonusCategory(raw: unknown): raw is BonusBuiltinCategory {
+  return raw === 'editorial' || raw === 'daily' || raw === 'au' || raw === 'nsfw';
+}
+
+function normalizeBaseCategory(raw: unknown): BonusBuiltinCategory {
+  return isBuiltinBonusCategory(raw) ? raw : 'daily';
+}
+
+function normalizeCategory(
+  raw: unknown,
+  validCustomIds?: ReadonlySet<string>,
+  fallback: BonusBuiltinCategory = 'editorial',
+): BonusCategory {
+  if (isBuiltinBonusCategory(raw)) return raw;
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    if (clean && validCustomIds?.has(clean)) return clean;
+  }
+  return fallback;
+}
+
+function normalizeCustomCategories(
+  raw: unknown,
+  enforceCap = true,
+): BonusCustomCategory[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BonusCustomCategory[] = [];
+  const seenIds = new Set<string>(BONUS_BUILTIN_CATEGORIES);
+  const seenNames = new Set<string>(
+    BONUS_BUILTIN_CATEGORIES.map(k => BONUS_CATEGORY_LABELS[k].trim().toLowerCase()),
+  );
+  const cap = enforceCap ? MAX_CUSTOM_BONUS_CATEGORIES : 128;
+
+  for (const item of raw) {
+    if (out.length >= cap) break;
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 24) : '';
+    if (!name) continue;
+    const nameKey = name.toLowerCase();
+    if (seenNames.has(nameKey)) continue;
+    let id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id || seenIds.has(id)) {
+      id = `bn_cat_${Date.now().toString(36)}_${out.length + 1}`;
+      while (seenIds.has(id)) id += '_x';
+    }
+    seenIds.add(id);
+    seenNames.add(nameKey);
+    const baseCategory = normalizeBaseCategory(obj.baseCategory);
+    const isNsfw = typeof obj.isNsfw === 'boolean' ? obj.isNsfw : baseCategory === 'nsfw';
+    out.push({ id, name, baseCategory, ...(isNsfw ? { isNsfw: true } : {}) });
+  }
+  return out;
 }
 
 function normalizeBonusOrientation(raw: unknown): 'portrait' | 'landscape' | 'auto' {
@@ -532,19 +616,39 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
   const boxTheme = normalizeBoxTheme(raw.boxTheme);
   const boxSfx = typeof raw.boxSfx === 'boolean' ? raw.boxSfx : d.boxSfx;
 
-  const builtinIds = new Set(BUILTIN_BONUS_PRESETS.map(p => p.id));
+  const customCategories = normalizeCustomCategories(raw.customCategories, true);
+  const validCustomIds = new Set(customCategories.map(c => c.id));
+  const validAllCatIds = new Set<string>([...BONUS_BUILTIN_CATEGORIES, ...validCustomIds]);
+
+  const disabledCategories: string[] = [];
+  if (Array.isArray(raw.disabledCategories)) {
+    const seenDisabled = new Set<string>();
+    for (const id of raw.disabledCategories) {
+      if (typeof id !== 'string') continue;
+      const clean = id.trim();
+      if (!clean || seenDisabled.has(clean) || !validAllCatIds.has(clean)) continue;
+      seenDisabled.add(clean);
+      disabledCategories.push(clean);
+    }
+  }
+
+  const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
   const builtinOverrides: BonusSettings['builtinOverrides'] = {};
   if (raw.builtinOverrides && typeof raw.builtinOverrides === 'object') {
     for (const [id, ov] of Object.entries(raw.builtinOverrides)) {
-      if (!builtinIds.has(id) || !ov || typeof ov !== 'object') continue;
+      const basePreset = builtinById.get(id);
+      if (!basePreset || !ov || typeof ov !== 'object') continue;
       const clean: Partial<Omit<BonusPreset, 'id' | 'builtin'>> = {};
       if (typeof ov.name === 'string' && ov.name.trim()) clean.name = ov.name.trim();
-      if (ov.category) clean.category = normalizeCategory(ov.category);
+      if (ov.category) {
+        clean.category = normalizeCategory(ov.category, validCustomIds, normalizeBaseCategory(basePreset.category));
+      }
       if (typeof ov.restyleOutfit === 'boolean') clean.restyleOutfit = ov.restyleOutfit;
       if (ov.orientation) clean.orientation = normalizeBonusOrientation(ov.orientation);
       if (typeof ov.enabled === 'boolean') clean.enabled = ov.enabled;
       if (typeof ov.prompt === 'string' && ov.prompt.trim()) clean.prompt = ov.prompt.trim();
-      if (Object.keys(clean).length) builtinOverrides[id] = clean;
+      const pruned = pruneBuiltinBonusOverride(id, clean);
+      if (pruned) builtinOverrides[id] = pruned;
     }
   }
 
@@ -554,7 +658,7 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
     for (const item of raw.customPresets) {
       if (!item || typeof item !== 'object') continue;
       const id =
-        typeof item.id === 'string' && item.id.trim() && !builtinIds.has(item.id.trim())
+        typeof item.id === 'string' && item.id.trim() && !builtinById.has(item.id.trim())
           ? item.id.trim()
           : `bn_custom_${Date.now()}_${customPresets.length + 1}`;
       if (seenCustom.has(id)) continue;
@@ -565,7 +669,7 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
       customPresets.push({
         id,
         name,
-        category: normalizeCategory(item.category),
+        category: normalizeCategory(item.category, validCustomIds, 'daily'),
         restyleOutfit: typeof item.restyleOutfit === 'boolean' ? item.restyleOutfit : true,
         orientation: normalizeBonusOrientation(item.orientation),
         enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
@@ -587,7 +691,393 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
     boxSfx,
     builtinOverrides,
     customPresets,
+    customCategories,
+    disabledCategories,
   };
+}
+
+/* ============ 分类列表、开关与增删改合并工具（内置 4 置顶 + 自定义最多 8 = 总上限 12） ============ */
+
+/** 列出全部有效分类：前 4 位固定为内置基础大类（不可删），后接用户自定义分类（总计 <= 12）。 */
+export function listAllBonusCategories(cfg?: BonusSettings | null): BonusCategoryMeta[] {
+  const norm = normalizeBonusSettings(cfg);
+  const disabledSet = new Set(norm.disabledCategories);
+  const builtins: BonusCategoryMeta[] = BONUS_BUILTIN_CATEGORIES.map(id => ({
+    id,
+    name: BONUS_CATEGORY_LABELS[id],
+    builtin: true,
+    baseCategory: id,
+    isNsfw: id === 'nsfw',
+    enabled: !disabledSet.has(id),
+  }));
+  const customs: BonusCategoryMeta[] = norm.customCategories.map(c => ({
+    id: c.id,
+    name: c.name,
+    builtin: false,
+    baseCategory: c.baseCategory,
+    isNsfw: Boolean(c.isNsfw),
+    enabled: !disabledSet.has(c.id),
+  }));
+  return [...builtins, ...customs];
+}
+
+export function getBonusCategoryMeta(
+  cfg: BonusSettings | null | undefined,
+  categoryId: BonusCategory,
+): BonusCategoryMeta | undefined {
+  return listAllBonusCategories(cfg).find(c => c.id === categoryId);
+}
+
+export function getBonusCategoryLabel(
+  cfg: BonusSettings | null | undefined,
+  categoryId: BonusCategory,
+  fallbackLabel?: string,
+): string {
+  if (isBuiltinBonusCategory(categoryId)) return BONUS_CATEGORY_LABELS[categoryId];
+  const found = cfg?.customCategories?.find(c => c.id === categoryId);
+  if (found?.name) return found.name;
+  if (fallbackLabel?.trim()) return fallbackLabel.trim();
+  return '自定义分类';
+}
+
+export function isBonusCategoryNsfw(
+  cfg: BonusSettings | null | undefined,
+  categoryId: BonusCategory,
+): boolean {
+  if (categoryId === 'nsfw') return true;
+  const found = cfg?.customCategories?.find(c => c.id === categoryId);
+  return Boolean(found?.isNsfw);
+}
+
+export function isBonusCategoryEnabled(
+  cfg: BonusSettings | null | undefined,
+  categoryId: BonusCategory,
+): boolean {
+  if (!cfg?.disabledCategories?.length) return true;
+  return !cfg.disabledCategories.includes(categoryId);
+}
+
+export function canAddCustomBonusCategory(cfg?: BonusSettings | null): boolean {
+  const norm = normalizeBonusSettings(cfg);
+  return norm.customCategories.length < MAX_CUSTOM_BONUS_CATEGORIES;
+}
+
+export function createCustomBonusCategory(
+  cfg: BonusSettings,
+  input: { name: string; baseCategory?: BonusBuiltinCategory; isNsfw?: boolean },
+): BonusCustomCategory {
+  const cleanName = input.name.trim().slice(0, 24);
+  if (!cleanName) throw new Error('请填写分类名称');
+  const norm = normalizeBonusSettings(cfg);
+  if (norm.customCategories.length >= MAX_CUSTOM_BONUS_CATEGORIES) {
+    throw new Error(`最多支持 ${MAX_BONUS_CATEGORIES} 个分类（含 4 个内置大类）`);
+  }
+  const lower = cleanName.toLowerCase();
+  const exists = listAllBonusCategories(norm).some(c => c.name.trim().toLowerCase() === lower);
+  if (exists) throw new Error(`分类「${cleanName}」已存在`);
+
+  const usedIds = new Set<string>([...BONUS_BUILTIN_CATEGORIES, ...norm.customCategories.map(c => c.id)]);
+  let id = `bn_cat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  while (usedIds.has(id)) {
+    id = `bn_cat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+  const baseCategory = normalizeBaseCategory(input.baseCategory);
+  const isNsfw = typeof input.isNsfw === 'boolean' ? input.isNsfw : baseCategory === 'nsfw';
+  const created: BonusCustomCategory = { id, name: cleanName, baseCategory, ...(isNsfw ? { isNsfw: true } : {}) };
+  if (!Array.isArray(cfg.customCategories)) cfg.customCategories = [];
+  cfg.customCategories.push(created);
+  return created;
+}
+
+export function updateCustomBonusCategory(
+  cfg: BonusSettings,
+  id: string,
+  patch: { name?: string; baseCategory?: BonusBuiltinCategory; isNsfw?: boolean },
+): void {
+  if (isBuiltinBonusCategory(id)) throw new Error('内置基础大类不可修改');
+  const target = cfg.customCategories?.find(c => c.id === id);
+  if (!target) throw new Error('找不到该自定义分类');
+  if (typeof patch.name === 'string') {
+    const cleanName = patch.name.trim().slice(0, 24);
+    if (!cleanName) throw new Error('请填写分类名称');
+    const lower = cleanName.toLowerCase();
+    const dup = listAllBonusCategories(cfg).some(
+      c => c.id !== id && c.name.trim().toLowerCase() === lower,
+    );
+    if (dup) throw new Error(`分类「${cleanName}」已存在`);
+    target.name = cleanName;
+  }
+  if (patch.baseCategory) target.baseCategory = normalizeBaseCategory(patch.baseCategory);
+  if (typeof patch.isNsfw === 'boolean') {
+    if (patch.isNsfw) target.isNsfw = true;
+    else delete target.isNsfw;
+  }
+}
+
+/** 将源自定义分类合并进目标分类（支持合并到内置大类或另一个自定义分类），并移除源分类。 */
+export function mergeCustomBonusCategory(
+  cfg: BonusSettings,
+  sourceId: string,
+  targetId: BonusCategory,
+): number {
+  if (isBuiltinBonusCategory(sourceId)) throw new Error('内置基础大类不可合并删除');
+  if (sourceId === targetId) return 0;
+  const cats = listAllBonusCategories(cfg);
+  if (!cats.some(c => c.id === sourceId)) throw new Error('找不到源分类');
+  if (!cats.some(c => c.id === targetId)) throw new Error('找不到目标分类');
+
+  let moved = 0;
+  for (const preset of cfg.customPresets) {
+    if (preset.category === sourceId) {
+      preset.category = targetId;
+      moved++;
+    }
+  }
+  const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
+  for (const [id, ov] of Object.entries(cfg.builtinOverrides)) {
+    if (ov?.category === sourceId) {
+      const base = builtinById.get(id);
+      if (base && base.category === targetId) {
+        delete ov.category;
+        if (!Object.keys(ov).length) delete cfg.builtinOverrides[id];
+      } else {
+        ov.category = targetId;
+      }
+      moved++;
+    }
+  }
+  cfg.customCategories = (cfg.customCategories ?? []).filter(c => c.id !== sourceId);
+  cfg.disabledCategories = (cfg.disabledCategories ?? []).filter(d => d !== sourceId);
+  return moved;
+}
+
+/** 删除自定义分类：默认将其下词条安全迁回兜底基础大类，也支持连同删除自定义词条（内置词恒回归出厂类）。 */
+export function deleteCustomBonusCategory(
+  cfg: BonusSettings,
+  id: string,
+  mode: 'move_to_base' | 'delete_custom_presets' = 'move_to_base',
+): { moved: number; deleted: number } {
+  if (isBuiltinBonusCategory(id)) throw new Error('内置基础大类不可删除');
+  const target = cfg.customCategories?.find(c => c.id === id);
+  if (!target) throw new Error('找不到该自定义分类');
+
+  let moved = 0;
+  let deleted = 0;
+  if (mode === 'delete_custom_presets') {
+    const before = cfg.customPresets.length;
+    cfg.customPresets = cfg.customPresets.filter(p => p.category !== id);
+    deleted = before - cfg.customPresets.length;
+  } else {
+    for (const preset of cfg.customPresets) {
+      if (preset.category === id) {
+        preset.category = target.baseCategory;
+        moved++;
+      }
+    }
+  }
+
+  const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
+  for (const [bid, ov] of Object.entries(cfg.builtinOverrides)) {
+    if (ov?.category === id) {
+      const base = builtinById.get(bid);
+      if (!base || base.category === target.baseCategory || mode === 'delete_custom_presets') {
+        delete ov.category;
+        if (!Object.keys(ov).length) delete cfg.builtinOverrides[bid];
+      } else {
+        ov.category = target.baseCategory;
+      }
+      moved++;
+    }
+  }
+
+  cfg.customCategories = (cfg.customCategories ?? []).filter(c => c.id !== id);
+  cfg.disabledCategories = (cfg.disabledCategories ?? []).filter(d => d !== id);
+  return { moved, deleted };
+}
+
+/**
+ * 切换分类级总开关（保留组内单条勾选记忆）：
+ * - 关闭整类：只记录到 disabledCategories，不改动组内每条的 enabled，之后再开回原样恢复；
+ * - 开启整类：若组内此前全被单条关掉了，则自动帮用户把组内全启用，避免开了总开关却还是 0 条生效。
+ */
+export function toggleBonusCategoryEnabled(
+  cfg: BonusSettings,
+  categoryId: BonusCategory,
+  forceEnabled?: boolean,
+): boolean {
+  if (!Array.isArray(cfg.disabledCategories)) cfg.disabledCategories = [];
+  const currentlyEnabled = !cfg.disabledCategories.includes(categoryId);
+  const nextEnabled = typeof forceEnabled === 'boolean' ? forceEnabled : !currentlyEnabled;
+  if (nextEnabled) {
+    cfg.disabledCategories = cfg.disabledCategories.filter(id => id !== categoryId);
+    const presetsInCat = listAllBonusPresets(cfg).filter(p => p.category === categoryId);
+    if (presetsInCat.length > 0 && presetsInCat.every(p => !p.enabled)) {
+      setAllPresetsEnabledInCategory(cfg, categoryId, true);
+    }
+  } else if (!cfg.disabledCategories.includes(categoryId)) {
+    cfg.disabledCategories.push(categoryId);
+  }
+  return nextEnabled;
+}
+
+/**
+ * 剔除内置词条覆盖中与出厂默认值完全一致的冗余字段；若无任何实质差异则返回 null。
+ * 这样单纯“关闭再打开”或“点保存未改内容”都不会在 builtinOverrides 里留下脏键。
+ */
+export function pruneBuiltinBonusOverride(
+  id: string,
+  ov: Partial<Omit<BonusPreset, 'id' | 'builtin'>> | null | undefined,
+): Partial<Omit<BonusPreset, 'id' | 'builtin'>> | null {
+  if (!ov) return null;
+  const base = BUILTIN_BONUS_PRESETS.find(p => p.id === id);
+  if (!base) return null;
+  const clean: Partial<Omit<BonusPreset, 'id' | 'builtin'>> = {};
+  if (typeof ov.name === 'string' && ov.name.trim() && ov.name.trim() !== base.name) {
+    clean.name = ov.name.trim();
+  }
+  if (ov.category && ov.category !== base.category) {
+    clean.category = ov.category;
+  }
+  if (typeof ov.restyleOutfit === 'boolean' && ov.restyleOutfit !== base.restyleOutfit) {
+    clean.restyleOutfit = ov.restyleOutfit;
+  }
+  if (ov.orientation && ov.orientation !== base.orientation) {
+    clean.orientation = ov.orientation;
+  }
+  if (typeof ov.enabled === 'boolean' && ov.enabled !== base.enabled) {
+    clean.enabled = ov.enabled;
+  }
+  if (typeof ov.prompt === 'string' && ov.prompt.trim() && ov.prompt.trim() !== base.prompt) {
+    clean.prompt = ov.prompt.trim();
+  }
+  return Object.keys(clean).length ? clean : null;
+}
+
+/** 写入内置词条覆盖（自动剔除与出厂默认值一致的字段，空则移除覆盖键）。 */
+export function writeBuiltinBonusOverride(
+  cfg: BonusSettings,
+  id: string,
+  patch: Partial<Omit<BonusPreset, 'id' | 'builtin'>>,
+  replace = false,
+): void {
+  const merged = replace ? { ...patch } : { ...(cfg.builtinOverrides[id] ?? {}), ...patch };
+  const pruned = pruneBuiltinBonusOverride(id, merged);
+  if (pruned) cfg.builtinOverrides[id] = pruned;
+  else delete cfg.builtinOverrides[id];
+}
+
+/** 统一设置单条特典的启停状态（内置词恢复默认开启时自动清理覆盖键，不留“已改”误判）。 */
+export function setBonusPresetEnabled(
+  cfg: BonusSettings,
+  preset: Pick<BonusPreset, 'id' | 'builtin' | 'category'>,
+  enabled: boolean,
+): void {
+  if (preset.builtin) {
+    writeBuiltinBonusOverride(cfg, preset.id, { enabled });
+  } else {
+    const target = cfg.customPresets.find(c => c.id === preset.id);
+    if (target) target.enabled = enabled;
+  }
+  if (enabled && Array.isArray(cfg.disabledCategories)) {
+    cfg.disabledCategories = cfg.disabledCategories.filter(id => id !== preset.category);
+  }
+}
+
+/** 清空除出厂初始内置词库外的所有内容（自定义词条、自定义分类、内置修改与分类暂停状态），保留个人偏好设置。 */
+export function resetBonusLibraryToDefaults(cfg: BonusSettings): void {
+  cfg.builtinOverrides = {};
+  cfg.customPresets = [];
+  cfg.customCategories = [];
+  cfg.disabledCategories = [];
+}
+
+/** 一键设置某分类下全部词条的单条勾选状态（全选 / 全不选）。 */
+export function setAllPresetsEnabledInCategory(
+  cfg: BonusSettings,
+  categoryId: BonusCategory,
+  enabled: boolean,
+): void {
+  const presetsInCat = listAllBonusPresets(cfg).filter(p => p.category === categoryId);
+  for (const p of presetsInCat) {
+    if (p.builtin) {
+      writeBuiltinBonusOverride(cfg, p.id, { enabled });
+    } else {
+      const target = cfg.customPresets.find(c => c.id === p.id);
+      if (target) target.enabled = enabled;
+    }
+  }
+  if (enabled && Array.isArray(cfg.disabledCategories)) {
+    cfg.disabledCategories = cfg.disabledCategories.filter(id => id !== categoryId);
+  }
+}
+
+/** 批量移动选中词条到指定分类（支持自定义词条与内置词条）。 */
+export function moveBonusPresetsToCategory(
+  cfg: BonusSettings,
+  presetIds: ReadonlySet<string>,
+  targetCategoryId: BonusCategory,
+): number {
+  const validCat = listAllBonusCategories(cfg).some(c => c.id === targetCategoryId);
+  if (!validCat) throw new Error('目标分类不存在');
+  const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
+  let moved = 0;
+
+  for (const id of presetIds) {
+    const base = builtinById.get(id);
+    if (base) {
+      const cur = cfg.builtinOverrides[id] ?? {};
+      if (base.category === targetCategoryId) {
+        if ('category' in cur) {
+          delete cur.category;
+          if (!Object.keys(cur).length) delete cfg.builtinOverrides[id];
+          else cfg.builtinOverrides[id] = cur;
+        }
+      } else {
+        cfg.builtinOverrides[id] = { ...cur, category: targetCategoryId };
+      }
+      moved++;
+      continue;
+    }
+    const custom = cfg.customPresets.find(c => c.id === id);
+    if (custom) {
+      custom.category = targetCategoryId;
+      moved++;
+    }
+  }
+  return moved;
+}
+
+/** 批量启用或停用选中的词条。 */
+export function batchSetBonusPresetsEnabled(
+  cfg: BonusSettings,
+  presetIds: ReadonlySet<string>,
+  enabled: boolean,
+): number {
+  const builtinIds = new Set(BUILTIN_BONUS_PRESETS.map(p => p.id));
+  let updated = 0;
+  for (const id of presetIds) {
+    if (builtinIds.has(id)) {
+      writeBuiltinBonusOverride(cfg, id, { enabled });
+      updated++;
+      continue;
+    }
+    const custom = cfg.customPresets.find(c => c.id === id);
+    if (custom) {
+      custom.enabled = enabled;
+      updated++;
+    }
+  }
+  return updated;
+}
+
+/** 批量删除选中的自定义词条（自动跳过内置词条）。 */
+export function batchDeleteCustomBonusPresets(
+  cfg: BonusSettings,
+  presetIds: ReadonlySet<string>,
+): number {
+  const before = cfg.customPresets.length;
+  cfg.customPresets = cfg.customPresets.filter(c => !presetIds.has(c.id));
+  return before - cfg.customPresets.length;
 }
 
 /** 列出全部有效特典词（内置应用覆盖后 + 用户自定义）。 */
@@ -604,9 +1094,21 @@ export function getBonusPresetById(cfg: BonusSettings | null | undefined, id: st
   return listAllBonusPresets(cfg).find(p => p.id === id) ?? null;
 }
 
+/**
+ * 判断内置词条的实质内容（名称 / 分类 / 换装 / 画幅 / 提示词）是否偏离出厂默认。
+ * 仅仅切换勾选开关（enabled 打开或关闭）不视为「已改」，避免产生误解。
+ */
 export function isBuiltinBonusEdited(cfg: BonusSettings | null | undefined, id: string): boolean {
   const ov = cfg?.builtinOverrides?.[id];
-  return !!ov && Object.keys(ov).length > 0;
+  if (!ov) return false;
+  const base = BUILTIN_BONUS_PRESETS.find(p => p.id === id);
+  if (!base) return false;
+  if (typeof ov.name === 'string' && ov.name.trim() && ov.name.trim() !== base.name) return true;
+  if (ov.category && ov.category !== base.category) return true;
+  if (typeof ov.restyleOutfit === 'boolean' && ov.restyleOutfit !== base.restyleOutfit) return true;
+  if (ov.orientation && ov.orientation !== base.orientation) return true;
+  if (typeof ov.prompt === 'string' && ov.prompt.trim() && ov.prompt.trim() !== base.prompt) return true;
+  return false;
 }
 
 /** 会话级近期已抽盲盒冷却队列：避免连续多次抽签（或单楼连测）撞到同一套样式。 */
@@ -749,14 +1251,30 @@ export function rollBonusPresets(
   const wanted = normalizeCount(count);
   const all = listAllBonusPresets(norm);
   const filterCat = opts.category ?? 'all';
-  const allowNsfw = filterCat === 'nsfw' || norm.allowNsfwInRandom;
-  let pool = all.filter(
-    p =>
-      p.enabled &&
-      (filterCat === 'all' ? allowNsfw || p.category !== 'nsfw' : p.category === filterCat),
+  const allowNsfw =
+    filterCat !== 'all' ? true : norm.allowNsfwInRandom;
+
+  const isAllowedInAllPool = (p: BonusPreset): boolean =>
+    isBonusCategoryEnabled(norm, p.category) && (allowNsfw || !isBonusCategoryNsfw(norm, p.category));
+
+  let pool = all.filter(p =>
+    p.enabled &&
+    (filterCat === 'all' ? isAllowedInAllPool(p) : p.category === filterCat),
   );
   if (!pool.length) {
-    pool = all.filter(p => (filterCat === 'all' ? allowNsfw || p.category !== 'nsfw' : p.category === filterCat));
+    if (filterCat === 'all') {
+      // 若分类全被暂停或单条全关，兜底时仍绝不把未允许的 NSFW 混进来
+      pool = all.filter(p => p.enabled && (allowNsfw || !isBonusCategoryNsfw(norm, p.category)));
+      if (!pool.length) {
+        pool = all.filter(p => allowNsfw || !isBonusCategoryNsfw(norm, p.category));
+      }
+    } else {
+      pool = all.filter(p => p.category === filterCat);
+      if (!pool.length) return [];
+    }
+  }
+  if (!pool.length) {
+    pool = all.filter(p => allowNsfw || !isBonusCategoryNsfw(norm, p.category));
   }
   if (!pool.length) pool = all;
 
@@ -856,7 +1374,7 @@ function formatCastBlock(cast: readonly BonusCastMember[], hasAuRestyle: boolean
 
 function formatRolledPresetList(
   presets: readonly BonusPreset[],
-  opts: { castNames?: readonly string[]; rng?: () => number } = {},
+  opts: { castNames?: readonly string[]; rng?: () => number; cfg?: BonusSettings | null } = {},
 ): string {
   return presets
     .map((p, idx) => {
@@ -877,7 +1395,8 @@ function formatRolledPresetList(
           : assigned.map((s, i) => `角色${i + 1} → ${s}`).join('；');
         extraDirective = `\n本轮随机动物抽签（请按此物种变身并结合角色发色瞳色与神态保留辨识度）：${mapping}`;
       }
-      return `特典 ${idx + 1}｜id="${p.id}"｜名称「${p.name}」｜类型:${BONUS_CATEGORY_LABELS[p.category]}｜${restyleTag}｜${orientHint}\n指令：${p.prompt}${extraDirective}`;
+      const catLabel = getBonusCategoryLabel(opts.cfg, p.category);
+      return `特典 ${idx + 1}｜id="${p.id}"｜名称「${p.name}」｜类型:${catLabel}｜${restyleTag}｜${orientHint}\n指令：${p.prompt}${extraDirective}`;
     })
     .join('\n\n');
 }
@@ -888,7 +1407,7 @@ function formatRolledPresetList(
  */
 export function buildSameRoundBonusInstruction(
   rolledPresets: readonly BonusPreset[],
-  opts: { nlOn: boolean; naiCharPrompts: boolean },
+  opts: { nlOn: boolean; naiCharPrompts: boolean; cfg?: BonusSettings | null },
 ): string {
   if (!rolledPresets.length) return '';
   const charFieldHint = opts.naiCharPrompts
@@ -919,7 +1438,7 @@ export function buildSameRoundBonusInstruction(
     `3. 提示词采用精细英文长短句结合 NAI 权重语法（如 ((...))、1.3::...::），细节刻画构图、材质、光影与氛围；**严禁宽泛 warm colors（防偏黄）、严禁 split screen / white border、严禁商业商标文字**。`,
     `4. "note" 为 10~22 字优雅克制的中文画册短题记，像实体特典明信片底部的一句题词。`,
     '',
-    formatRolledPresetList(rolledPresets),
+    formatRolledPresetList(rolledPresets, { cfg: opts.cfg }),
   ].join('\n');
 }
 
@@ -935,8 +1454,9 @@ export function buildSeparateBonusMessages(params: {
   naiCharPrompts: boolean;
   lockedSize: Orientation | null;
   jailbreak?: string;
+  cfg?: BonusSettings | null;
 }): ChatMsg[] {
-  const { presets, cast, storyExcerpt, useStoryMood, nlOn, naiCharPrompts, lockedSize, jailbreak } = params;
+  const { presets, cast, storyExcerpt, useStoryMood, nlOn, naiCharPrompts, lockedSize, jailbreak, cfg } = params;
   const hasAu = presets.some(p => p.restyleOutfit);
   const sampleBonus = {
     bonus: presets.map(p => ({
@@ -989,7 +1509,7 @@ export function buildSeparateBonusMessages(params: {
     formatCastBlock(cast, hasAu),
     '',
     '【本次抽中的特典盲盒样式】',
-    formatRolledPresetList(presets, { castNames: cast.map(c => c.name) }),
+    formatRolledPresetList(presets, { castNames: cast.map(c => c.name), cfg }),
   ];
   if (useStoryMood && storyExcerpt?.trim()) {
     userParts.push(
@@ -1074,7 +1594,13 @@ function parseBonusCharacters(raw: unknown): ImageCharacterPrompt[] {
 export function parseBonusCards(
   raw: string,
   rolledPresets: readonly BonusPreset[],
-  opts: { strict?: boolean; lockedSize?: Orientation | null; nlOn?: boolean; castNames?: readonly string[] } = {},
+  opts: {
+    strict?: boolean;
+    lockedSize?: Orientation | null;
+    nlOn?: boolean;
+    castNames?: readonly string[];
+    cfg?: BonusSettings | null;
+  } = {},
 ): ParsedBonusCard[] {
   const obj = extractFirstJsonObject(raw);
   if (!obj) {
@@ -1152,6 +1678,11 @@ export function parseBonusCards(
         ? [...opts.castNames]
         : undefined;
 
+    const resolvedCat = matchedPreset?.category || 'editorial';
+    const resolvedCatLabel = isBuiltinBonusCategory(resolvedCat)
+      ? undefined
+      : getBonusCategoryLabel(opts.cfg, resolvedCat);
+
     cards.push({
       tag,
       nl,
@@ -1161,7 +1692,8 @@ export function parseBonusCards(
       bonus: {
         presetId: matchedPreset?.id || 'bn_custom',
         title,
-        category: matchedPreset?.category || 'editorial',
+        category: resolvedCat,
+        ...(resolvedCatLabel ? { categoryLabel: resolvedCatLabel } : {}),
         ...(note ? { note } : {}),
         ...(cast && cast.length ? { cast } : {}),
       },
@@ -1174,11 +1706,13 @@ export function parseBonusCards(
   return cards;
 }
 
-/* ============ 备份导出与导入恢复（纯词库内容，不含触发/皮肤/音效等个人偏好设置） ============ */
+/* ============ 备份导出与导入恢复（纯词库内容，不含触发/皮肤/音效/分类开关等个人偏好设置） ============ */
 
 export interface BonusBackupLibrary {
   builtinOverrides: BonusSettings['builtinOverrides'];
   customPresets: BonusPreset[];
+  /** v2.1+ 可选：随导出词条打包的自定义分类元数据（旧包无此字段，100% 向下兼容） */
+  customCategories?: BonusCustomCategory[];
 }
 
 export interface BonusBackupPayload {
@@ -1194,6 +1728,8 @@ export interface BonusBackupEntry {
   id: string;
   name: string;
   category: BonusCategory;
+  /** 用于导入预览显示的分类名（含原包自定义分类名） */
+  categoryLabel: string;
   builtin: boolean;
   /** 是否与本地存在同名自定义词条或同内置修改冲突 */
   conflict: boolean;
@@ -1201,14 +1737,42 @@ export interface BonusBackupEntry {
 
 export type BonusImportMode = 'merge' | 'replace';
 export type BonusDuplicateStrategy = 'overwrite' | 'skip' | 'copy';
+/** 导入防爆分类策略：single=收口归入单一分类，base=归回四大基础类，keep=保留原分类(同名合并且不超12上限) */
+export type BonusImportCategoryStrategy = 'single' | 'base' | 'keep';
 
 export interface BonusImportSummary {
   added: number;
   overwritten: number;
   skipped: number;
+  createdCategories: string[];
+  overflowToBaseCount: number;
 }
 
-/** 列出词库备份里的可选条目（用于导入弹窗；或用于导出弹窗按全部/仅自定义展示）。 */
+/** 判断导入包是否包含任何自定义分类（用于导入弹窗自动切到默认收口防爆模式）。 */
+export function hasIncomingCustomCategories(library: BonusBackupLibrary | null | undefined): boolean {
+  if (!library) return false;
+  if (library.customCategories?.length) return true;
+  if (library.customPresets.some(p => !isBuiltinBonusCategory(p.category))) return true;
+  for (const ov of Object.values(library.builtinOverrides)) {
+    if (ov?.category && !isBuiltinBonusCategory(ov.category)) return true;
+  }
+  return false;
+}
+
+/** 从导入包文件名推断一个干净的默认合集分类名（去掉日期、扩展名与常见前缀）。 */
+export function suggestImportCategoryName(fileName?: string): string {
+  if (!fileName?.trim()) return '导入特典合集';
+  const base = fileName
+    .replace(/\.json$/i, '')
+    .replace(/^柏宝绘[_-\s]*/i, '')
+    .replace(/^画集特典(?:词库)?[_-\s]*/i, '')
+    .replace(/[_-\s]*20\d{2}[-_.]?\d{2}[-_.]?\d{2}$/i, '')
+    .trim()
+    .slice(0, 20);
+  return base || '导入特典合集';
+}
+
+/** 列出词库备份里的可选条目（用于导入弹窗展示条目与原分类名）。 */
 export function listBonusBackupEntries(
   library: BonusBackupLibrary,
   localForConflict?: BonusSettings,
@@ -1216,6 +1780,11 @@ export function listBonusBackupEntries(
   const local = localForConflict ? normalizeBonusSettings(localForConflict) : null;
   const localCustomNames = new Set(local ? local.customPresets.map(p => p.name.trim()) : []);
   const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
+  const incomingCatMap = new Map((library.customCategories ?? []).map(c => [c.id, c]));
+  const resolveIncomingLabel = (cat: BonusCategory): string => {
+    if (isBuiltinBonusCategory(cat)) return BONUS_CATEGORY_LABELS[cat];
+    return incomingCatMap.get(cat)?.name || getBonusCategoryLabel(local, cat, '自定义分类');
+  };
   const out: BonusBackupEntry[] = [];
 
   for (const c of library.customPresets) {
@@ -1223,6 +1792,7 @@ export function listBonusBackupEntries(
       id: c.id,
       name: c.name,
       category: c.category,
+      categoryLabel: resolveIncomingLabel(c.category),
       builtin: false,
       conflict: localCustomNames.has(c.name.trim()),
     });
@@ -1230,10 +1800,12 @@ export function listBonusBackupEntries(
   for (const [id, ov] of Object.entries(library.builtinOverrides)) {
     const base = builtinById.get(id);
     if (!base || !ov || !Object.keys(ov).length) continue;
+    const cat = ov.category ?? base.category;
     out.push({
       id,
       name: ov.name?.trim() || base.name,
-      category: ov.category ?? base.category,
+      category: cat,
+      categoryLabel: resolveIncomingLabel(cat),
       builtin: true,
       conflict: isBuiltinBonusEdited(local, id),
     });
@@ -1242,9 +1814,10 @@ export function listBonusBackupEntries(
 }
 
 /**
- * 导出画集特典纯词库 JSON（不含模式/概率/张数/渠道/皮肤/音效/NSFW开关等个人设置）。
+ * 导出画集特典纯词库 JSON（不含模式/概率/张数/渠道/皮肤/音效/NSFW开关/分类开关等个人设置）。
  * - 未传 `selectedIds`：导出全部自定义词条 + 已编辑的内置覆盖；
- * - 传入 `selectedIds`：精确导出所勾选的自定义词条与内置词条（若勾选了未改动内置词条也会完整快照，便于单条分享）。
+ * - 传入 `selectedIds`：精确导出所勾选的自定义词条与内置词条；
+ * - 仅打包本次导出词条实际引用到的自定义分类元数据，干净无冗余。
  */
 export function serializeBonusBackup(cfg: BonusSettings, selectedIds?: ReadonlySet<string>): string {
   const norm = normalizeBonusSettings(cfg);
@@ -1279,6 +1852,16 @@ export function serializeBonusBackup(cfg: BonusSettings, selectedIds?: ReadonlyS
     ? norm.customPresets.filter(c => selectedIds.has(c.id))
     : norm.customPresets;
 
+  // 仅附带本次导出词条引用到的自定义分类定义
+  const referencedCatIds = new Set<string>();
+  for (const p of customPresets) {
+    if (!isBuiltinBonusCategory(p.category)) referencedCatIds.add(p.category);
+  }
+  for (const ov of Object.values(builtinOverrides)) {
+    if (ov?.category && !isBuiltinBonusCategory(ov.category)) referencedCatIds.add(ov.category);
+  }
+  const customCategories = norm.customCategories.filter(c => referencedCatIds.has(c.id));
+
   const payload: BonusBackupPayload = {
     type: 'baibai-bonus-presets',
     version: 2,
@@ -1286,12 +1869,13 @@ export function serializeBonusBackup(cfg: BonusSettings, selectedIds?: ReadonlyS
     library: {
       builtinOverrides,
       customPresets,
+      ...(customCategories.length ? { customCategories } : {}),
     },
   };
   return JSON.stringify(payload, null, 2);
 }
 
-/** 解析纯词库 JSON（完全向后兼容 v1 带 settings 包装壳的老备份，仅提取词库条目，忽略其中的个人设置）。 */
+/** 解析纯词库 JSON（完全向后兼容 v1/v2 老备份，仅提取词库条目与自定义分类，忽略其中的个人设置）。 */
 export function parseBonusBackupLibrary(jsonText: string): BonusBackupLibrary {
   let raw: unknown;
   try {
@@ -1313,28 +1897,82 @@ export function parseBonusBackupLibrary(jsonText: string): BonusBackupLibrary {
   if (!('builtinOverrides' in source) && !('customPresets' in source)) {
     throw new Error('未识别到有效的画集特典词库字段');
   }
-  const normalized = normalizeBonusSettings(source);
+
+  // 解析阶段不截断原包自定义分类数量，留待 applyBonusBackupImport 按防爆策略统一收口
+  const customCategories = normalizeCustomCategories(source.customCategories, false);
+  const validIncomingCats = new Set(customCategories.map(c => c.id));
+  const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
+
+  const builtinOverrides: BonusSettings['builtinOverrides'] = {};
+  if (source.builtinOverrides && typeof source.builtinOverrides === 'object') {
+    for (const [id, ov] of Object.entries(source.builtinOverrides)) {
+      const basePreset = builtinById.get(id);
+      if (!basePreset || !ov || typeof ov !== 'object') continue;
+      const clean: Partial<Omit<BonusPreset, 'id' | 'builtin'>> = {};
+      if (typeof ov.name === 'string' && ov.name.trim()) clean.name = ov.name.trim();
+      if (ov.category) {
+        clean.category = normalizeCategory(ov.category, validIncomingCats, normalizeBaseCategory(basePreset.category));
+      }
+      if (typeof ov.restyleOutfit === 'boolean') clean.restyleOutfit = ov.restyleOutfit;
+      if (ov.orientation) clean.orientation = normalizeBonusOrientation(ov.orientation);
+      if (typeof ov.enabled === 'boolean') clean.enabled = ov.enabled;
+      if (typeof ov.prompt === 'string' && ov.prompt.trim()) clean.prompt = ov.prompt.trim();
+      const pruned = pruneBuiltinBonusOverride(id, clean);
+      if (pruned) builtinOverrides[id] = pruned;
+    }
+  }
+
+  const customPresets: BonusPreset[] = [];
+  const seenCustom = new Set<string>();
+  if (Array.isArray(source.customPresets)) {
+    for (const item of source.customPresets) {
+      if (!item || typeof item !== 'object') continue;
+      const id =
+        typeof item.id === 'string' && item.id.trim() && !builtinById.has(item.id.trim())
+          ? item.id.trim()
+          : `bn_custom_${Date.now()}_${customPresets.length + 1}`;
+      if (seenCustom.has(id)) continue;
+      const name = typeof item.name === 'string' ? item.name.trim() : '';
+      const prompt = typeof item.prompt === 'string' ? item.prompt.trim() : '';
+      if (!name || !prompt) continue;
+      seenCustom.add(id);
+      customPresets.push({
+        id,
+        name,
+        category: normalizeCategory(item.category, validIncomingCats, 'daily'),
+        restyleOutfit: typeof item.restyleOutfit === 'boolean' ? item.restyleOutfit : true,
+        orientation: normalizeBonusOrientation(item.orientation),
+        enabled: typeof item.enabled === 'boolean' ? item.enabled : true,
+        prompt,
+        builtin: false,
+      });
+    }
+  }
+
   return {
-    builtinOverrides: normalized.builtinOverrides,
-    customPresets: normalized.customPresets,
+    builtinOverrides,
+    customPresets,
+    ...(customCategories.length ? { customCategories } : {}),
   };
 }
 
 /** 兼容旧调用签名：基于默认设置壳返回解析后的词库对象（不覆盖外部调用方个人设置时请改用 applyBonusBackupImport）。 */
 export function parseBonusBackup(jsonText: string, currentChannelId = ''): BonusSettings {
   const lib = parseBonusBackupLibrary(jsonText);
-  return {
+  return normalizeBonusSettings({
     ...bonusSettingsDefaults(),
     channelId: currentChannelId,
     builtinOverrides: lib.builtinOverrides,
     customPresets: lib.customPresets,
-  };
+    customCategories: lib.customCategories ?? [],
+  });
 }
 
 /**
  * 将解析好的盲盒词库合入当前本地配置：
- * - **永远不动本地个人设置**（mode / probability / countPerFloor / apiMode / channelId / autoFavorite / allowNsfwInRandom / boxTheme / boxSfx 全部原样保留）；
- * - 支持增量合并（merge）与全量覆盖（replace），支持同名覆盖 / 跳过 / 另存副本与逐条勾选。
+ * - **永远不动本地个人设置**（mode / probability / countPerFloor / apiMode / channelId / autoFavorite / allowNsfwInRandom / boxTheme / boxSfx / disabledCategories 全部原样保留）；
+ * - 支持增量合并（merge）与全量覆盖（replace），支持同名覆盖 / 跳过 / 另存副本与逐条勾选；
+ * - 内置**分类防爆收口阀**：支持归入单一分类（single）、归回四大基础类（base）、保留原分类（keep，同名自动合并且严格不超 12 个分类上限）。
  */
 export function applyBonusBackupImport(
   current: BonusSettings,
@@ -1343,17 +1981,147 @@ export function applyBonusBackupImport(
     mode?: BonusImportMode;
     duplicateStrategy?: BonusDuplicateStrategy;
     selectedIds?: ReadonlySet<string>;
+    categoryStrategy?: BonusImportCategoryStrategy;
+    /** categoryStrategy === 'single' 时指定归入的已有分类 ID（可选） */
+    targetCategoryId?: BonusCategory;
+    /** categoryStrategy === 'single' 时新建的单一合集分类名（可选；重名自动复用） */
+    newCategoryName?: string;
+    newCategoryBase?: BonusBuiltinCategory;
+    newCategoryIsNsfw?: boolean;
   } = {},
 ): { next: BonusSettings; summary: BonusImportSummary } {
   const cur = normalizeBonusSettings(current);
   const importMode: BonusImportMode = opts.mode === 'replace' ? 'replace' : 'merge';
   const dupStrategy: BonusDuplicateStrategy = opts.duplicateStrategy ?? 'overwrite';
   const selected = opts.selectedIds;
+  const categoryStrategy: BonusImportCategoryStrategy =
+    opts.categoryStrategy ?? (hasIncomingCustomCategories(incoming) ? 'single' : 'keep');
 
   const nextBuiltinOverrides: BonusSettings['builtinOverrides'] =
     importMode === 'replace' ? {} : { ...cur.builtinOverrides };
   const nextCustomPresets: BonusPreset[] =
     importMode === 'replace' ? [] : cur.customPresets.map(c => ({ ...c, builtin: false }));
+  const nextCustomCategories: BonusCustomCategory[] = cur.customCategories.map(c => ({ ...c }));
+
+  const incomingCatMap = new Map((incoming.customCategories ?? []).map(c => [c.id, c]));
+  const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
+  const createdCategories: string[] = [];
+  let overflowToBaseCount = 0;
+
+  const findLocalCategoryByName = (name: string): BonusCategory | undefined => {
+    const key = name.trim().toLowerCase();
+    if (!key) return undefined;
+    for (const bid of BONUS_BUILTIN_CATEGORIES) {
+      if (BONUS_CATEGORY_LABELS[bid].toLowerCase() === key) return bid;
+    }
+    const found = nextCustomCategories.find(c => c.name.trim().toLowerCase() === key);
+    return found?.id;
+  };
+
+  const ensureLocalCustomCategory = (spec: {
+    name: string;
+    baseCategory: BonusBuiltinCategory;
+    isNsfw?: boolean;
+    preferredId?: string;
+  }): BonusCategory | null => {
+    const cleanName = spec.name.trim().slice(0, 24);
+    if (!cleanName) return null;
+    const existing = findLocalCategoryByName(cleanName);
+    if (existing) return existing;
+    if (nextCustomCategories.length >= MAX_CUSTOM_BONUS_CATEGORIES) return null;
+    const usedIds = new Set<string>([
+      ...BONUS_BUILTIN_CATEGORIES,
+      ...nextCustomCategories.map(c => c.id),
+    ]);
+    let id = spec.preferredId && !usedIds.has(spec.preferredId)
+      ? spec.preferredId
+      : `bn_cat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    while (usedIds.has(id)) {
+      id = `bn_cat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+    nextCustomCategories.push({
+      id,
+      name: cleanName,
+      baseCategory: normalizeBaseCategory(spec.baseCategory),
+      ...(spec.isNsfw ? { isNsfw: true } : {}),
+    });
+    createdCategories.push(cleanName);
+    return id;
+  };
+
+  // 计算 single 模式下的统一落点分类
+  let singleResolvedTarget: BonusCategory | null = null;
+  if (categoryStrategy === 'single') {
+    const validLocalIds = new Set<string>([
+      ...BONUS_BUILTIN_CATEGORIES,
+      ...nextCustomCategories.map(c => c.id),
+    ]);
+    if (opts.newCategoryName?.trim()) {
+      const createdOrFound = ensureLocalCustomCategory({
+        name: opts.newCategoryName,
+        baseCategory: opts.newCategoryBase ?? 'daily',
+        isNsfw: opts.newCategoryIsNsfw,
+      });
+      if (createdOrFound) {
+        singleResolvedTarget = createdOrFound;
+      } else if (opts.targetCategoryId && validLocalIds.has(opts.targetCategoryId)) {
+        singleResolvedTarget = opts.targetCategoryId;
+      } else {
+        singleResolvedTarget = opts.newCategoryBase ?? 'daily';
+        overflowToBaseCount++;
+      }
+    } else if (opts.targetCategoryId && validLocalIds.has(opts.targetCategoryId)) {
+      singleResolvedTarget = opts.targetCategoryId;
+    } else {
+      singleResolvedTarget = 'daily';
+    }
+  }
+
+  // keep 模式下的映射缓存（同一个原包分类只建一次）
+  const keepCatMap = new Map<string, BonusCategory>();
+  const overflowedKeepCats = new Set<string>();
+
+  const resolveImportedCategory = (
+    rawCat: BonusCategory,
+    fallbackBase: BonusBuiltinCategory = 'daily',
+  ): BonusCategory => {
+    const incomingMeta = incomingCatMap.get(rawCat);
+    const baseFallback = isBuiltinBonusCategory(rawCat)
+      ? rawCat
+      : incomingMeta?.baseCategory ?? fallbackBase;
+
+    if (categoryStrategy === 'single') {
+      return singleResolvedTarget ?? baseFallback;
+    }
+    if (categoryStrategy === 'base') {
+      return baseFallback;
+    }
+    // categoryStrategy === 'keep'
+    if (isBuiltinBonusCategory(rawCat)) return rawCat;
+    const cached = keepCatMap.get(rawCat);
+    if (cached) return cached;
+    if (incomingMeta) {
+      const mapped = ensureLocalCustomCategory({
+        name: incomingMeta.name,
+        baseCategory: incomingMeta.baseCategory,
+        isNsfw: incomingMeta.isNsfw,
+        preferredId: incomingMeta.id,
+      });
+      if (mapped) {
+        keepCatMap.set(rawCat, mapped);
+        return mapped;
+      }
+      if (!overflowedKeepCats.has(rawCat)) {
+        overflowedKeepCats.add(rawCat);
+        overflowToBaseCount++;
+      }
+      keepCatMap.set(rawCat, incomingMeta.baseCategory);
+      return incomingMeta.baseCategory;
+    }
+    // 未提供自定义分类元数据时，检查本地是否恰好已有同 ID
+    if (nextCustomCategories.some(c => c.id === rawCat)) return rawCat;
+    return baseFallback;
+  };
 
   let added = 0;
   let overwritten = 0;
@@ -1385,6 +2153,7 @@ export function applyBonusBackupImport(
   for (const item of incoming.customPresets) {
     if (selected && !selected.has(item.id)) continue;
     const cleanName = item.name.trim();
+    const mappedCategory = resolveImportedCategory(item.category, 'daily');
     const existing = importMode === 'merge'
       ? nextCustomPresets.find(c => c.name.trim() === cleanName)
       : undefined;
@@ -1394,7 +2163,7 @@ export function applyBonusBackupImport(
         continue;
       }
       if (dupStrategy === 'overwrite') {
-        existing.category = item.category;
+        existing.category = mappedCategory;
         existing.restyleOutfit = item.restyleOutfit;
         existing.orientation = item.orientation;
         existing.enabled = item.enabled;
@@ -1406,30 +2175,50 @@ export function applyBonusBackupImport(
       const nextName = uniqueCopyName(cleanName);
       usedIds.add(nextId);
       usedNames.add(nextName);
-      nextCustomPresets.push({ ...item, id: nextId, name: nextName, builtin: false });
+      nextCustomPresets.push({
+        ...item,
+        id: nextId,
+        name: nextName,
+        category: mappedCategory,
+        builtin: false,
+      });
       added++;
       continue;
     }
     const nextId = uniqueCustomId(item.id);
     usedIds.add(nextId);
     usedNames.add(cleanName);
-    nextCustomPresets.push({ ...item, id: nextId, name: cleanName, builtin: false });
+    nextCustomPresets.push({
+      ...item,
+      id: nextId,
+      name: cleanName,
+      category: mappedCategory,
+      builtin: false,
+    });
     added++;
   }
 
   for (const [id, ov] of Object.entries(incoming.builtinOverrides)) {
     if (!ov || !Object.keys(ov).length) continue;
     if (selected && !selected.has(id)) continue;
+    const base = builtinById.get(id);
+    const mappedOv: Partial<Omit<BonusPreset, 'id' | 'builtin'>> = { ...ov };
+    if (mappedOv.category) {
+      mappedOv.category = resolveImportedCategory(
+        mappedOv.category,
+        base ? normalizeBaseCategory(base.category) : 'daily',
+      );
+    }
     const hasLocal = Boolean(nextBuiltinOverrides[id] && Object.keys(nextBuiltinOverrides[id]).length);
     if (importMode === 'merge' && hasLocal) {
       if (dupStrategy === 'skip' || dupStrategy === 'copy') {
         skipped++;
         continue;
       }
-      nextBuiltinOverrides[id] = { ...ov };
+      nextBuiltinOverrides[id] = mappedOv;
       overwritten++;
     } else {
-      nextBuiltinOverrides[id] = { ...ov };
+      nextBuiltinOverrides[id] = mappedOv;
       added++;
     }
   }
@@ -1438,6 +2227,10 @@ export function applyBonusBackupImport(
     ...cur,
     builtinOverrides: nextBuiltinOverrides,
     customPresets: nextCustomPresets,
+    customCategories: nextCustomCategories,
   });
-  return { next, summary: { added, overwritten, skipped } };
+  return {
+    next,
+    summary: { added, overwritten, skipped, createdCategories, overflowToBaseCount },
+  };
 }

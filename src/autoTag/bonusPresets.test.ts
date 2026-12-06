@@ -4,21 +4,35 @@ import {
   applyBonusBackupImport,
   BONUS_CATEGORY_LABELS,
   BUILTIN_BONUS_PRESETS,
+  MAX_BONUS_CATEGORIES,
+  MAX_CUSTOM_BONUS_CATEGORIES,
   bonusSettingsDefaults,
   buildSameRoundBonusInstruction,
   buildSeparateBonusMessages,
   clearRecentBonusHistory,
+  createCustomBonusCategory,
+  deleteCustomBonusCategory,
   extractBonusCastFromEntries,
+  getBonusCategoryLabel,
+  hasIncomingCustomCategories,
+  isBuiltinBonusEdited,
+  listAllBonusCategories,
   listAllBonusPresets,
   listBonusBackupEntries,
+  mergeCustomBonusCategory,
+  moveBonusPresetsToCategory,
   normalizeBonusSettings,
   parseBonusBackup,
   parseBonusBackupLibrary,
   parseBonusCards,
+  resetBonusLibraryToDefaults,
   rollBonusPresets,
   rollFluffyAnimalSpecies,
   serializeBonusBackup,
+  setBonusPresetEnabled,
   shouldTriggerAutoBonus,
+  toggleBonusCategoryEnabled,
+  writeBuiltinBonusOverride,
 } from '@/autoTag/bonusPresets';
 import {
   extractBonusImageTags,
@@ -407,7 +421,7 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
       '雪夜温泉小剧场 副本',
       '午后书店茶歇',
     ]);
-    expect(mergedCopy.summary).toEqual({ added: 2, overwritten: 0, skipped: 0 });
+    expect(mergedCopy.summary).toMatchObject({ added: 2, overwritten: 0, skipped: 0 });
 
     // 2. 增量合并 + 跳过同名 + 仅勾选 1 项
     const mergedSkip = applyBonusBackupImport(localCfg, parsedLib, {
@@ -415,7 +429,7 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
       duplicateStrategy: 'skip',
       selectedIds: new Set(['bn_custom_snow']),
     });
-    expect(mergedSkip.summary).toEqual({ added: 0, overwritten: 0, skipped: 1 });
+    expect(mergedSkip.summary).toMatchObject({ added: 0, overwritten: 0, skipped: 1 });
     expect(mergedSkip.next.customPresets.find(p => p.name === '雪夜温泉小剧场')?.prompt).toBe('LOCAL_OLD_PROMPT');
 
     // 3. 全量覆盖 + 仅勾选 1 项：清空旧自定义、保留全部个人设置不动
@@ -492,5 +506,244 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(remapped).not.toBe(initialStore);
     expect(historyEntries(remapped, 0, bonusHash, 2, { isBonus: true })[0]?.slotSeq).toBe(2);
     expect(historyEntries(remapped, 0, bonusHash, 0, { isBonus: false })).toHaveLength(0);
+  });
+
+  it('自定义细化分类：内置4类置顶不可删、含内置严格上限12个、支持合并与安全删除迁移', () => {
+    const cfg = bonusSettingsDefaults();
+    const initialCats = listAllBonusCategories(cfg);
+    expect(initialCats.map(c => c.id)).toEqual(['editorial', 'daily', 'au', 'nsfw']);
+    expect(initialCats.every(c => c.builtin)).toBe(true);
+
+    // 内置不可删、不可合并
+    expect(() => deleteCustomBonusCategory(cfg, 'editorial')).toThrow();
+    expect(() => mergeCustomBonusCategory(cfg, 'daily', 'au')).toThrow();
+
+    // 最多建 8 个自定义分类（总计 12）
+    const createdIds: string[] = [];
+    for (let i = 1; i <= MAX_CUSTOM_BONUS_CATEGORIES; i++) {
+      const c = createCustomBonusCategory(cfg, {
+        name: `自定义${i}`,
+        baseCategory: 'au',
+        isNsfw: i === 8,
+      });
+      createdIds.push(c.id);
+    }
+    expect(listAllBonusCategories(cfg)).toHaveLength(MAX_BONUS_CATEGORIES);
+    // 第 9 个自定义分类（第 13 个总分类）必须被拦下
+    expect(() => createCustomBonusCategory(cfg, { name: '超限分类' })).toThrow();
+    // 同名（含内置名）必须被拦下
+    expect(() => createCustomBonusCategory(cfg, { name: '画报媒介' })).toThrow();
+
+    // 放词条进自定义分类，测试合并与删分类迁回基础大类
+    cfg.customPresets.push(
+      {
+        id: 'bn_c_1',
+        name: '古风1',
+        category: createdIds[0],
+        restyleOutfit: true,
+        orientation: 'auto',
+        enabled: true,
+        prompt: 'hanfu 1',
+      },
+      {
+        id: 'bn_c_2',
+        name: '古风2',
+        category: createdIds[1],
+        restyleOutfit: true,
+        orientation: 'auto',
+        enabled: true,
+        prompt: 'hanfu 2',
+      },
+    );
+    const moved = mergeCustomBonusCategory(cfg, createdIds[0], createdIds[1]);
+    expect(moved).toBe(1);
+    expect(cfg.customPresets.every(p => p.category === createdIds[1])).toBe(true);
+
+    const delRes = deleteCustomBonusCategory(cfg, createdIds[1], 'move_to_base');
+    expect(delRes.moved).toBe(2);
+    expect(cfg.customPresets.every(p => p.category === 'au')).toBe(true);
+    expect(listAllBonusCategories(cfg)).toHaveLength(MAX_BONUS_CATEGORIES - 2);
+  });
+
+  it('分类总开关：暂停整类不丢单条勾选记忆、NSFW自定义分类受总开关保护且正确序列化卡片分类名', () => {
+    const cfg = bonusSettingsDefaults();
+    const gufeng = createCustomBonusCategory(cfg, { name: '古风合集', baseCategory: 'au', isNsfw: false });
+    const spice = createCustomBonusCategory(cfg, { name: '私密车包', baseCategory: 'nsfw', isNsfw: true });
+
+    cfg.customPresets.push(
+      {
+        id: 'bn_gf_1',
+        name: '竹林抚琴',
+        category: gufeng.id,
+        restyleOutfit: true,
+        orientation: 'auto',
+        enabled: true,
+        prompt: 'bamboo forest guqin',
+      },
+      {
+        id: 'bn_gf_2',
+        name: '雪中红梅',
+        category: gufeng.id,
+        restyleOutfit: true,
+        orientation: 'auto',
+        enabled: false,
+        prompt: 'plum blossom snow',
+      },
+      {
+        id: 'bn_sp_1',
+        name: '暗夜红酒',
+        category: spice.id,
+        restyleOutfit: true,
+        orientation: 'auto',
+        enabled: true,
+        prompt: 'nsfw red wine velvet',
+      },
+    );
+
+    // 暂停内置 3 个日常大类，仅留古风合集开启，且 allowNsfwInRandom=false
+    toggleBonusCategoryEnabled(cfg, 'editorial', false);
+    toggleBonusCategoryEnabled(cfg, 'daily', false);
+    toggleBonusCategoryEnabled(cfg, 'au', false);
+
+    // 全池抽签应只抽到古风合集中 enabled=true 的竹林抚琴，绝不混入私密车包或暂停类
+    const rolled = rollBonusPresets(cfg, 1, { category: 'all', remember: false });
+    expect(rolled[0]?.id).toBe('bn_gf_1');
+
+    // 暂停古风合集再重新打开，单条的 enabled 状态（true / false）完整保留
+    toggleBonusCategoryEnabled(cfg, gufeng.id, false);
+    expect(cfg.customPresets.find(p => p.id === 'bn_gf_1')?.enabled).toBe(true);
+    expect(cfg.customPresets.find(p => p.id === 'bn_gf_2')?.enabled).toBe(false);
+    toggleBonusCategoryEnabled(cfg, gufeng.id, true);
+    expect(cfg.customPresets.find(p => p.id === 'bn_gf_1')?.enabled).toBe(true);
+    expect(cfg.customPresets.find(p => p.id === 'bn_gf_2')?.enabled).toBe(false);
+
+    // 卡片解析与 <bonus> 序列化保留自定义分类 ID 与 categoryLabel
+    const cards = parseBonusCards(
+      JSON.stringify({ bonus: [{ presetId: 'bn_gf_1', title: '竹林抚琴', tag: '1girl, hanfu', size: 'portrait' }] }),
+      [cfg.customPresets[0]],
+      { strict: true, cfg },
+    );
+    expect(cards[0]?.bonus.category).toBe(gufeng.id);
+    expect(cards[0]?.bonus.categoryLabel).toBe('古风合集');
+    const serialized = serializeImageTag({
+      tag: cards[0].tag,
+      nl: '',
+      negative: '',
+      characters: [],
+      size: 'portrait',
+      bonus: cards[0].bonus,
+    });
+    const reparsed = parseImageTagContent(serialized);
+    expect(reparsed.bonus?.category).toBe(gufeng.id);
+    expect(reparsed.bonus?.categoryLabel).toBe('古风合集');
+    expect(getBonusCategoryLabel(bonusSettingsDefaults(), gufeng.id, reparsed.bonus?.categoryLabel)).toBe('古风合集');
+  });
+
+  it('导入防爆收口阀：默认归入单一分类、快捷归回四大基础类、保留原分类同名合并且不超12上限', () => {
+    // 构造一个包含 3 个自定义分类的他人分享包
+    const authorCfg = bonusSettingsDefaults();
+    const c1 = createCustomBonusCategory(authorCfg, { name: '太太自用A', baseCategory: 'editorial' });
+    const c2 = createCustomBonusCategory(authorCfg, { name: '太太自用B', baseCategory: 'au' });
+    const c3 = createCustomBonusCategory(authorCfg, { name: '太太自用C', baseCategory: 'nsfw', isNsfw: true });
+    authorCfg.customPresets.push(
+      { id: 'bn_a1', name: '词条A', category: c1.id, restyleOutfit: false, orientation: 'auto', enabled: true, prompt: 'prompt A' },
+      { id: 'bn_a2', name: '词条B', category: c2.id, restyleOutfit: true, orientation: 'auto', enabled: true, prompt: 'prompt B' },
+      { id: 'bn_a3', name: '词条C', category: c3.id, restyleOutfit: true, orientation: 'auto', enabled: true, prompt: 'prompt C' },
+    );
+    const json = serializeBonusBackup(authorCfg);
+    const incoming = parseBonusBackupLibrary(json);
+    expect(hasIncomingCustomCategories(incoming)).toBe(true);
+    expect(incoming.customCategories).toHaveLength(3);
+
+    // 策略 1（默认推荐）：收口归入单一新分类 -> 对方 3 个细类全部只占本地 1 个分类位
+    const local1 = bonusSettingsDefaults();
+    const resSingle = applyBonusBackupImport(local1, incoming, {
+      categoryStrategy: 'single',
+      newCategoryName: '某某太太合集',
+      newCategoryBase: 'daily',
+    });
+    expect(resSingle.next.customCategories).toHaveLength(1);
+    expect(resSingle.next.customCategories[0].name).toBe('某某太太合集');
+    const singleCatId = resSingle.next.customCategories[0].id;
+    expect(resSingle.next.customPresets.every(p => p.category === singleCatId)).toBe(true);
+
+    // 策略 2：归回四大基础类 -> 不新建任何自定义分类，全部按 baseCategory 精准归位
+    const local2 = bonusSettingsDefaults();
+    const resBase = applyBonusBackupImport(local2, incoming, { categoryStrategy: 'base' });
+    expect(resBase.next.customCategories).toHaveLength(0);
+    expect(resBase.next.customPresets.map(p => p.category)).toEqual(['editorial', 'au', 'nsfw']);
+
+    // 策略 3：保留原分类，但本地已有 7 个自定义分类（只剩 1 个空位）-> 最多再建 1 个，超出的 2 个自动回落四大基础类
+    const local3 = bonusSettingsDefaults();
+    for (let i = 1; i <= 7; i++) {
+      createCustomBonusCategory(local3, { name: `本地${i}`, baseCategory: 'daily' });
+    }
+    const resKeep = applyBonusBackupImport(local3, incoming, { categoryStrategy: 'keep' });
+    expect(listAllBonusCategories(resKeep.next)).toHaveLength(MAX_BONUS_CATEGORIES);
+    expect(resKeep.summary.createdCategories).toEqual(['太太自用A']);
+    expect(resKeep.summary.overflowToBaseCount).toBe(2);
+    // 批量移动测试
+    moveBonusPresetsToCategory(resKeep.next, new Set(resKeep.next.customPresets.map(p => p.id)), 'editorial');
+    expect(resKeep.next.customPresets.every(p => p.category === 'editorial')).toBe(true);
+  });
+
+  it('内置词条仅关闭再打开不误判「已改」；还原初始清空自定义词库与分类但保留个人设置', () => {
+    const cfg = normalizeBonusSettings({
+      mode: 'random',
+      probability: 60,
+      countPerFloor: 2,
+      allowNsfwInRandom: true,
+      boxTheme: 'orrery',
+      boxSfx: false,
+    });
+    const first = BUILTIN_BONUS_PRESETS[0];
+
+    // 仅关闭内置词条：不视为「已改」
+    setBonusPresetEnabled(cfg, first, false);
+    expect(isBuiltinBonusEdited(cfg, first.id)).toBe(false);
+    expect(cfg.builtinOverrides[first.id]).toEqual({ enabled: false });
+
+    // 再重新打开：覆盖键彻底清理干净，绝不残留 { enabled: true }
+    setBonusPresetEnabled(cfg, first, true);
+    expect(cfg.builtinOverrides[first.id]).toBeUndefined();
+    expect(isBuiltinBonusEdited(cfg, first.id)).toBe(false);
+
+    // 真正修改提示词后才标记为「已改」；改回原样自动恢复为「内置」
+    writeBuiltinBonusOverride(cfg, first.id, { prompt: 'CUSTOM_EDITED_PROMPT' });
+    expect(isBuiltinBonusEdited(cfg, first.id)).toBe(true);
+    writeBuiltinBonusOverride(cfg, first.id, { prompt: first.prompt });
+    expect(isBuiltinBonusEdited(cfg, first.id)).toBe(false);
+    expect(cfg.builtinOverrides[first.id]).toBeUndefined();
+
+    // 空自定义分类指定随机抽签返回空数组，不偷偷串到其他分类
+    const emptyCat = createCustomBonusCategory(cfg, { name: '空分类', baseCategory: 'daily' });
+    expect(rollBonusPresets(cfg, 1, { category: emptyCat.id, remember: false })).toEqual([]);
+
+    // 写入自定义词条、内置修改与分类暂停后执行「还原初始」
+    cfg.customPresets.push({
+      id: 'bn_c_reset',
+      name: '待清空自定义',
+      category: emptyCat.id,
+      restyleOutfit: true,
+      orientation: 'auto',
+      enabled: true,
+      prompt: 'test',
+    });
+    writeBuiltinBonusOverride(cfg, first.id, { name: '临时改名' });
+    toggleBonusCategoryEnabled(cfg, 'au', false);
+
+    resetBonusLibraryToDefaults(cfg);
+    expect(cfg.customPresets).toEqual([]);
+    expect(cfg.customCategories).toEqual([]);
+    expect(cfg.builtinOverrides).toEqual({});
+    expect(cfg.disabledCategories).toEqual([]);
+    expect(listAllBonusPresets(cfg)).toHaveLength(BUILTIN_BONUS_PRESETS.length);
+    // 个人设置原封不动
+    expect(cfg.mode).toBe('random');
+    expect(cfg.probability).toBe(60);
+    expect(cfg.countPerFloor).toBe(2);
+    expect(cfg.allowNsfwInRandom).toBe(true);
+    expect(cfg.boxTheme).toBe('orrery');
+    expect(cfg.boxSfx).toBe(false);
   });
 });

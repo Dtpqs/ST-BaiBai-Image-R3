@@ -1,21 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import {
-  BONUS_CATEGORY_LABELS,
   extractBonusCastFromEntries,
+  listAllBonusCategories,
   listAllBonusPresets,
   type BonusCastMember,
   type BonusCategory,
+  type BonusCategoryMeta,
   type BonusPreset,
 } from '@/autoTag/bonusPresets';
 import BbiSelect from '@/components/BbiSelect.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
+import { resolveInitialBonusCast, saveBonusCastMemory } from '@/floor/bonusCastMemory';
 import { ensureBonusSettings, settings } from '@/state/settings';
 import type { CharTagEntry } from '@/state/charTags';
 
 const props = defineProps<{
   floor: number;
+  chatKey?: string;
   entries: CharTagEntry[];
   floorText: string;
   busy?: boolean;
@@ -45,35 +48,77 @@ const drawMode = ref<'random' | 'pick'>('random');
 const count = ref<1 | 2 | 3>(bonusCfg.countPerFloor);
 const category = ref<BonusCategory | 'all'>('all');
 const pickedIds = ref<string[]>([]);
+const pickSearchQuery = ref('');
+const expandedPickCats = ref<Set<string>>(new Set());
 const useStoryMood = ref(true);
 const channelId = ref(bonusCfg.channelId);
 
-// 自动提取本楼/角色库当前形象，并预勾选本楼出现过的角色（若都没匹配到则预选前 2 位）
+// 自动提取角色库当前形象，并优先沿用本聊天上次手动开盒勾选记录
 const libraryCast = computed(() => extractBonusCastFromEntries(props.entries));
 const selectedNames = ref<string[]>([]);
 const customCast = ref<BonusCastMember[]>([]);
+const castFromMemory = ref(false);
 const customName = ref('');
 const customAppearance = ref('');
 const showAddCustom = ref(false);
 
+const categories = computed<BonusCategoryMeta[]>(() => listAllBonusCategories(bonusCfg));
 const allPresets = computed(() => listAllBonusPresets(bonusCfg));
-const filteredPresets = computed(() => {
-  if (category.value === 'all') return allPresets.value;
-  return allPresets.value.filter(p => p.category === category.value);
-});
 
 const channelOptions = computed(() => [
   { value: '', label: '复用生图副 API（默认）' },
   ...settings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
 ]);
 
-const categoryTabs: Array<{ value: BonusCategory | 'all'; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'editorial', label: BONUS_CATEGORY_LABELS.editorial },
-  { value: 'daily', label: BONUS_CATEGORY_LABELS.daily },
-  { value: 'au', label: BONUS_CATEGORY_LABELS.au },
-  { value: 'nsfw', label: BONUS_CATEGORY_LABELS.nsfw },
-];
+const categoryTabs = computed<Array<{ value: BonusCategory | 'all'; label: string; count: number; isNsfw?: boolean }>>(() => {
+  const countByCat = new Map<string, number>();
+  for (const p of allPresets.value) {
+    countByCat.set(p.category, (countByCat.get(p.category) ?? 0) + 1);
+  }
+  return [
+    { value: 'all', label: '全部', count: allPresets.value.length },
+    ...categories.value.map(c => ({
+      value: c.id,
+      label: c.name,
+      count: countByCat.get(c.id) ?? 0,
+      isNsfw: c.isNsfw,
+    })),
+  ];
+});
+
+interface PickCategoryGroup {
+  cat: BonusCategoryMeta;
+  items: BonusPreset[];
+  pickedCount: number;
+}
+
+const pickCategoryGroups = computed<PickCategoryGroup[]>(() => {
+  const q = pickSearchQuery.value.trim().toLowerCase();
+  const byCat = new Map<string, BonusPreset[]>();
+  for (const p of allPresets.value) {
+    if (q && !`${p.name} ${p.prompt}`.toLowerCase().includes(q)) continue;
+    const arr = byCat.get(p.category) ?? [];
+    arr.push(p);
+    byCat.set(p.category, arr);
+  }
+  const pickedSet = new Set(pickedIds.value);
+  return categories.value
+    .map(cat => {
+      const items = byCat.get(cat.id) ?? [];
+      return {
+        cat,
+        items,
+        pickedCount: items.filter(p => pickedSet.has(p.id)).length,
+      };
+    })
+    .filter(g => g.items.length > 0);
+});
+
+const pickedPresetObjs = computed(() =>
+  pickedIds.value
+    .map(id => allPresets.value.find(p => p.id === id))
+    .filter((p): p is BonusPreset => !!p),
+);
 
 const finalCast = computed<BonusCastMember[]>(() => {
   const chosenLib = libraryCast.value.filter(c => selectedNames.value.includes(c.name));
@@ -86,24 +131,51 @@ const canSubmit = computed(() => {
   return true;
 });
 
+function isPickCatExpanded(catId: string): boolean {
+  if (pickSearchQuery.value.trim()) return true;
+  return expandedPickCats.value.has(catId);
+}
+
+function togglePickCatExpand(catId: string): void {
+  if (pickSearchQuery.value.trim()) return;
+  const next = new Set(expandedPickCats.value);
+  if (next.has(catId)) next.delete(catId);
+  else next.add(catId);
+  expandedPickCats.value = next;
+}
+
 function toggleChar(name: string): void {
+  castFromMemory.value = false;
   const idx = selectedNames.value.indexOf(name);
   if (idx >= 0) selectedNames.value.splice(idx, 1);
   else selectedNames.value.push(name);
 }
 
 function selectAllChars(): void {
+  castFromMemory.value = false;
   selectedNames.value = libraryCast.value.map(c => c.name);
 }
 
 function clearAllChars(): void {
+  castFromMemory.value = false;
   selectedNames.value = [];
   customCast.value = [];
+}
+
+function matchFloorChars(): void {
+  castFromMemory.value = false;
+  const mentioned = libraryCast.value
+    .filter(c => props.floorText && props.floorText.includes(c.name))
+    .map(c => c.name);
+  selectedNames.value = mentioned.length
+    ? mentioned
+    : libraryCast.value.slice(0, 2).map(c => c.name);
 }
 
 function addCustomChar(): void {
   const name = customName.value.trim();
   if (!name) return;
+  castFromMemory.value = false;
   const app = customAppearance.value.trim();
   customCast.value.push({
     name,
@@ -118,6 +190,7 @@ function addCustomChar(): void {
 }
 
 function removeCustomChar(idx: number): void {
+  castFromMemory.value = false;
   customCast.value.splice(idx, 1);
 }
 
@@ -135,14 +208,13 @@ function togglePickPreset(id: string): void {
 
 function submit(): void {
   if (!canSubmit.value) return;
-  const pickedPresets = pickedIds.value
-    .map(id => allPresets.value.find(p => p.id === id))
-    .filter((p): p is BonusPreset => !!p);
+  // 记住本次选中的人物与临时加人，下一次同聊天打开直接沿用
+  saveBonusCastMemory(props.chatKey || 'default', selectedNames.value, customCast.value);
   emit('submit', {
     drawMode: drawMode.value,
     count: count.value,
     category: category.value,
-    pickedPresets,
+    pickedPresets: pickedPresetObjs.value,
     castMembers: finalCast.value,
     useStoryMood: useStoryMood.value,
     channelId: channelId.value,
@@ -150,12 +222,14 @@ function submit(): void {
 }
 
 onMounted(() => {
-  const mentioned = libraryCast.value
-    .filter(c => props.floorText && props.floorText.includes(c.name))
-    .map(c => c.name);
-  selectedNames.value = mentioned.length
-    ? mentioned
-    : libraryCast.value.slice(0, 2).map(c => c.name);
+  const initial = resolveInitialBonusCast({
+    chatKey: props.chatKey || 'default',
+    libraryCast: libraryCast.value,
+    floorText: props.floorText,
+  });
+  selectedNames.value = initial.selectedNames;
+  customCast.value = initial.customCast;
+  castFromMemory.value = initial.fromMemory;
   requestAnimationFrame(() => {
     open.value = true;
   });
@@ -176,15 +250,26 @@ onMounted(() => {
       </div>
 
       <div class="bbi-modal-body bbi-bonus-modal__body">
-        <!-- 1. 参演人物（自动提取柏宝绘角色库当前形象，可手动增删） -->
+        <!-- 1. 参演人物（自动记忆上次选择，换聊天独立隔离，可一键按本楼重算或增删） -->
         <section class="bbi-bm-section">
           <div class="bbi-bm-head">
-            <span class="bbi-bm-label">参演人物（已选 {{ finalCast.length }} 位）</span>
+            <span class="bbi-bm-label">
+              参演人物（{{ finalCast.length }} 位<span v-if="castFromMemory" class="bbi-bm-mem-tag"> · 上次</span>）
+            </span>
             <div class="bbi-bm-mini-ops">
+              <button
+                v-if="libraryCast.length"
+                class="bbi-bm-link"
+                type="button"
+                title="按本楼正文重新识别参演人物"
+                @click="matchFloorChars"
+              >
+                按本楼
+              </button>
               <button v-if="libraryCast.length" class="bbi-bm-link" type="button" @click="selectAllChars">全选</button>
               <button v-if="finalCast.length" class="bbi-bm-link" type="button" @click="clearAllChars">清空</button>
               <button class="bbi-bm-link" type="button" @click="showAddCustom = !showAddCustom">
-                {{ showAddCustom ? '收起' : '+ 临时加人' }}
+                {{ showAddCustom ? '收起' : '+ 加人' }}
               </button>
             </div>
           </div>
@@ -207,7 +292,7 @@ onMounted(() => {
             </span>
           </div>
           <p v-else class="bbi-bm-hint">
-            当前角色库为空；可点上方「+ 临时加人」，或直接留空让副 API 结合本楼剧情自由发挥。
+            当前角色库为空；可点上方「+ 加人」，或直接留空让副 API 结合本楼剧情自由发挥。
           </p>
 
           <div v-if="showAddCustom" class="bbi-bm-add-box">
@@ -228,7 +313,7 @@ onMounted(() => {
           </div>
         </section>
 
-        <!-- 2. 抽签模式（随机盲盒 / 指定样式）与张数 -->
+        <!-- 2. 抽签模式（随机盲盒 / 指定样式）与多层折叠库 -->
         <section class="bbi-bm-section">
           <div class="bbi-bm-head">
             <span class="bbi-bm-label">特典样式</span>
@@ -250,59 +335,105 @@ onMounted(() => {
             </div>
           </div>
 
-          <div class="bbi-bm-cat-row">
-            <button
-              v-for="tab in categoryTabs"
-              :key="tab.value"
-              type="button"
-              class="bbi-bm-tab"
-              :class="{ 'is-active': category === tab.value }"
-              @click="category = tab.value"
-            >
-              {{ tab.label }}
-            </button>
-          </div>
-
-          <div v-if="drawMode === 'random'" class="bbi-bm-random-row">
-            <span class="bbi-bm-sub">本次抽取张数（先抽签再发副 API，省额度不卡顿）：</span>
-            <div class="bbi-bm-seg">
+          <template v-if="drawMode === 'random'">
+            <div class="bbi-bm-cat-row">
               <button
-                v-for="n in ([1, 2, 3] as const)"
-                :key="n"
+                v-for="tab in categoryTabs"
+                :key="tab.value"
                 type="button"
-                :class="{ 'is-active': count === n }"
-                @click="count = n"
+                class="bbi-bm-tab"
+                :class="{ 'is-active': category === tab.value }"
+                :disabled="tab.value !== 'all' && tab.count === 0"
+                :title="tab.value !== 'all' && tab.count === 0 ? '该分类暂无特典词条' : `仅从「${tab.label}」分类中随机抽取`"
+                @click="category = tab.value"
               >
-                {{ n }} 张
+                {{ tab.label }}<span v-if="tab.value !== 'all'" class="bbi-bm-tab-cnt">({{ tab.count }})</span>
               </button>
             </div>
-          </div>
 
-          <div v-else class="bbi-bm-preset-grid">
-            <button
-              v-for="p in filteredPresets"
-              :key="p.id"
-              type="button"
-              class="bbi-bm-preset"
-              :class="{ 'is-active': pickedIds.includes(p.id) }"
-              @click="togglePickPreset(p.id)"
-            >
-              <span class="bbi-bm-preset-name">{{ p.name }}</span>
-              <span class="bbi-bm-preset-meta">
-                {{ BONUS_CATEGORY_LABELS[p.category] }}{{ p.restyleOutfit ? ' · 换装' : '' }}
+            <div class="bbi-bm-random-row">
+              <span class="bbi-bm-sub">抽取张数（先抽签再写词，省额度）：</span>
+              <div class="bbi-bm-seg">
+                <button
+                  v-for="n in ([1, 2, 3] as const)"
+                  :key="n"
+                  type="button"
+                  :class="{ 'is-active': count === n }"
+                  @click="count = n"
+                >
+                  {{ n }} 张
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="bbi-bm-search-wrap">
+              <Icon name="search" :size="13" class="bbi-bm-search-icon" />
+              <input
+                v-model="pickSearchQuery"
+                class="bbi-input bbi-bm-search-input"
+                type="search"
+                placeholder="搜索特典名称或提示词…"
+              />
+            </div>
+
+            <div v-if="pickedPresetObjs.length" class="bbi-bm-picked-bar">
+              <span v-for="p in pickedPresetObjs" :key="p.id" class="bbi-bm-picked-chip">
+                <span>{{ p.name }}</span>
+                <button type="button" class="bbi-bm-chip-x" title="取消选择" @click="togglePickPreset(p.id)">×</button>
               </span>
-            </button>
-          </div>
-          <p v-if="drawMode === 'pick'" class="bbi-bm-hint">
-            已选 {{ pickedIds.length }} / 3 套（最多同时选 3 套一轮出完）
-          </p>
+            </div>
+
+            <div class="bbi-bm-tree">
+              <p v-if="!pickCategoryGroups.length" class="bbi-bm-hint">没有匹配的特典样式</p>
+              <div v-for="group in pickCategoryGroups" :key="group.cat.id" class="bbi-bm-cat">
+                <button
+                  type="button"
+                  class="bbi-bm-cat-head"
+                  :aria-expanded="isPickCatExpanded(group.cat.id)"
+                  @click="togglePickCatExpand(group.cat.id)"
+                >
+                  <Icon
+                    name="chevron"
+                    :size="12"
+                    class="bbi-bm-cat-arrow"
+                    :class="{ 'is-open': isPickCatExpanded(group.cat.id) }"
+                  />
+                  <span class="bbi-bm-cat-name">{{ group.cat.name }}</span>
+                  <span v-if="group.cat.isNsfw" class="bbi-bm-cat-badge is-nsfw">NSFW</span>
+                  <span v-if="group.pickedCount > 0" class="bbi-bm-cat-badge is-picked">已选 {{ group.pickedCount }}</span>
+                  <span class="bbi-bm-cat-count">{{ group.items.length }} 套</span>
+                </button>
+
+                <div v-if="isPickCatExpanded(group.cat.id)" class="bbi-bm-preset-grid">
+                  <button
+                    v-for="p in group.items"
+                    :key="p.id"
+                    type="button"
+                    class="bbi-bm-preset"
+                    :class="{ 'is-active': pickedIds.includes(p.id) }"
+                    @click="togglePickPreset(p.id)"
+                  >
+                    <span class="bbi-bm-preset-name">{{ p.name }}</span>
+                    <span class="bbi-bm-preset-meta">
+                      {{ p.restyleOutfit ? '换装 / 变身' : '保留常服' }}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p class="bbi-bm-hint">
+              已选 {{ pickedIds.length }} / 3 套（最多同时选 3 套一轮出完）
+            </p>
+          </template>
         </section>
 
         <!-- 3. 氛围联动与副 API 渠道 -->
         <section class="bbi-bm-section bbi-bm-opts">
           <label class="bbi-bm-check">
             <input v-model="useStoryMood" type="checkbox" />
-            <span>融入本楼剧情情绪与人物关系（AU 题材仍会自动换装）</span>
+            <span>融入本楼剧情情绪与人物关系（部分题材仍会自动换装）</span>
           </label>
           <div class="bbi-bm-chan-row">
             <span class="bbi-bm-sub">副 API 渠道</span>
@@ -358,11 +489,17 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .bbi-bm-label {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--bbi-ink);
+}
+.bbi-bm-mem-tag {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--bbi-ink-muted);
 }
 .bbi-bm-sub {
   font-size: 12px;
@@ -376,6 +513,7 @@ onMounted(() => {
 .bbi-bm-mini-ops {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .bbi-bm-link {
   border: 0;
@@ -415,6 +553,7 @@ onMounted(() => {
   cursor: pointer;
   padding: 0 2px;
   font-size: 13px;
+  line-height: 1;
 }
 .bbi-bm-add-box {
   display: grid;
@@ -444,14 +583,14 @@ onMounted(() => {
 .bbi-bm-cat-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 .bbi-bm-tab {
   border: 1px solid var(--bbi-line);
   background: var(--bbi-surface);
   color: var(--bbi-ink-soft);
   font-size: 11.5px;
-  padding: 3px 10px;
+  padding: 3px 9px;
   border-radius: 999px;
   cursor: pointer;
 }
@@ -460,6 +599,15 @@ onMounted(() => {
   color: #c49a5c;
   font-weight: 600;
 }
+.bbi-bm-tab:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.bbi-bm-tab-cnt {
+  margin-left: 2px;
+  font-size: 10px;
+  opacity: 0.72;
+}
 .bbi-bm-random-row {
   display: flex;
   flex-wrap: wrap;
@@ -467,21 +615,122 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
 }
+.bbi-bm-search-wrap {
+  position: relative;
+}
+.bbi-bm-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--bbi-ink-muted);
+  pointer-events: none;
+}
+.bbi-bm-search-input {
+  width: 100%;
+  padding: 5px 9px 5px 27px;
+  font-size: 12px;
+}
+.bbi-bm-picked-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.bbi-bm-picked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #c49a5c;
+  background: color-mix(in srgb, #c49a5c 15%, var(--bbi-surface));
+  color: var(--bbi-ink);
+  font-size: 11.5px;
+}
+.bbi-bm-tree {
+  max-height: 290px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+.bbi-bm-cat {
+  flex: 0 0 auto;
+  border: 1px solid var(--bbi-line);
+  border-radius: 8px;
+  background: var(--bbi-surface);
+  overflow: hidden;
+}
+.bbi-bm-cat-head {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--bbi-ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  text-align: left;
+  cursor: pointer;
+}
+.bbi-bm-cat-arrow {
+  flex-shrink: 0;
+  color: var(--bbi-ink-muted);
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+.bbi-bm-cat-arrow.is-open {
+  transform: rotate(0deg);
+}
+.bbi-bm-cat-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bbi-bm-cat-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 0 5px;
+  line-height: 15px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-line);
+}
+.bbi-bm-cat-badge.is-nsfw {
+  border-color: color-mix(in srgb, #e05252 55%, var(--bbi-line));
+  color: #e06d6d;
+}
+.bbi-bm-cat-badge.is-picked {
+  border-color: #c49a5c;
+  color: #c49a5c;
+  font-weight: 600;
+}
+.bbi-bm-cat-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--bbi-ink-muted);
+}
 .bbi-bm-preset-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
-  max-height: 220px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+  max-height: 196px;
   overflow-y: auto;
-  padding-right: 2px;
+  overscroll-behavior: contain;
 }
 .bbi-bm-preset {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
   border: 1px solid var(--bbi-line);
   background: var(--bbi-surface);
   color: var(--bbi-ink);

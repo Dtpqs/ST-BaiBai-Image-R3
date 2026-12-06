@@ -41,6 +41,10 @@ export function openBonusDrawModal(floor: number, opts: OpenBonusDrawOptions = {
 
   const entries = charTagsBeforeFloor(floor + 1);
   const floorText = stripImageTags(message.mes ?? '');
+  const rawChatId = ctx.getCurrentChatId?.();
+  const chatKey =
+    (typeof rawChatId === 'string' && rawChatId.trim()) ||
+    (ctx.groupId ? `group:${ctx.groupId}` : ctx.characterId !== undefined ? `char:${String(ctx.characterId)}` : 'default');
   let closing = false;
   let submitted = false;
 
@@ -61,6 +65,7 @@ export function openBonusDrawModal(floor: number, opts: OpenBonusDrawOptions = {
     render(
       h(BonusDrawModal, {
         floor,
+        chatKey,
         entries,
         floorText,
         busy: false,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-import { BONUS_CATEGORY_LABELS, type BonusTagMeta } from '@/autoTag/bonusPresets';
+import { getBonusCategoryLabel, type BonusTagMeta } from '@/autoTag/bonusPresets';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { cancelFloorTags, requestFloorTags } from '@/autoTag/runner';
 import type { ComicLayout } from '@/backends/mossLayout';
@@ -651,7 +651,7 @@ onMounted(() => {
               画集特典
             </span>
             <span class="bbi-bonus-title">{{ props.bonus.title }}</span>
-            <span class="bbi-bonus-cat">{{ BONUS_CATEGORY_LABELS[props.bonus.category] }}</span>
+            <span class="bbi-bonus-cat">{{ getBonusCategoryLabel(ensureBonusSettings(), props.bonus.category, props.bonus.categoryLabel) }}</span>
           </div>
           <div v-if="props.bonus.cast && props.bonus.cast.length" class="bbi-bonus-cast">
             {{ props.bonus.cast.join(' · ') }}

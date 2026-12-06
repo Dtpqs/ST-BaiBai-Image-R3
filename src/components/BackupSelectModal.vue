@@ -15,6 +15,8 @@ export interface BackupSelectableItem {
   subBadge?: string;
   /** 供快捷筛选分组用（可选） */
   group?: string;
+  /** 供多维度快捷筛选（例如同时命中「自定义」与所属分类） */
+  groups?: string[];
   /** 导入模式下：是否与本地存在同名/内置覆盖冲突 */
   conflict?: boolean;
   /** 默认是否勾选（缺省 true） */
@@ -66,6 +68,7 @@ const selectedKeys = ref<Set<string>>(new Set());
 const importMode = ref<BackupModalImportMode>('merge');
 const duplicateStrategy = ref<BackupModalDupStrategy>('overwrite');
 const activeFilter = ref<string>('all');
+const searchQuery = ref('');
 
 watch(
   () => [props.open, props.items] as const,
@@ -79,13 +82,25 @@ watch(
     importMode.value = 'merge';
     duplicateStrategy.value = 'overwrite';
     activeFilter.value = props.filterTabs[0]?.value ?? 'all';
+    searchQuery.value = '';
   },
   { immediate: true },
 );
 
 const visibleItems = computed(() => {
-  if (!props.filterTabs.length || activeFilter.value === 'all') return props.items;
-  return props.items.filter(item => item.group === activeFilter.value);
+  const q = searchQuery.value.trim().toLowerCase();
+  return props.items.filter(item => {
+    if (props.filterTabs.length && activeFilter.value !== 'all') {
+      const hitGroup =
+        item.group === activeFilter.value || Boolean(item.groups?.includes(activeFilter.value));
+      if (!hitGroup) return false;
+    }
+    if (q) {
+      const text = `${item.name} ${item.badge ?? ''} ${item.subBadge ?? ''}`.toLowerCase();
+      if (!text.includes(q)) return false;
+    }
+    return true;
+  });
 });
 
 const selectedCount = computed(() => selectedKeys.value.size);
@@ -211,6 +226,8 @@ function submit(): void {
         </div>
       </div>
 
+      <slot name="extra-options" />
+
       <!-- 可选分组快捷筛选 -->
       <div v-if="filterTabs.length > 1" class="bsm-tabs">
         <button
@@ -223,6 +240,17 @@ function submit(): void {
         >
           {{ tab.label }}
         </button>
+      </div>
+
+      <!-- 条目较多时自动提供搜索框 -->
+      <div v-if="items.length > 8" class="bsm-search">
+        <input
+          v-model="searchQuery"
+          class="bbi-input bsm-search-input"
+          type="search"
+          placeholder="搜索条目名称或分类…"
+          :disabled="busy"
+        />
       </div>
 
       <!-- 清单工具栏 -->
@@ -485,6 +513,16 @@ function submit(): void {
   background: color-mix(in srgb, var(--bbi-warning) 18%, transparent);
   color: var(--bbi-warning);
   font-weight: 600;
+}
+
+.bsm-search {
+  display: flex;
+}
+
+.bsm-search-input {
+  width: 100%;
+  font-size: 12px;
+  padding: 5px 9px;
 }
 
 .bsm-empty {

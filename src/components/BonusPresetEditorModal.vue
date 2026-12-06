@@ -4,6 +4,7 @@ import {
   BONUS_CATEGORY_LABELS,
   BUILTIN_BONUS_PRESETS,
   type BonusCategory,
+  type BonusCategoryMeta,
   type BonusPreset,
 } from '@/autoTag/bonusPresets';
 import BbiSelect from '@/components/BbiSelect.vue';
@@ -16,6 +17,10 @@ const props = defineProps<{
   /** null = 新建自定义特典；非空 = 编辑已有内置或自定义特典 */
   preset: BonusPreset | null;
   isBuiltinEdited?: boolean;
+  /** 动态分类列表（内置 4 大类置顶 + 自定义分类，总计 <= 12） */
+  categories?: BonusCategoryMeta[];
+  /** 新建时预选的分类 ID */
+  defaultCategory?: BonusCategory;
 }>();
 
 const emit = defineEmits<{
@@ -32,12 +37,20 @@ const orientation = ref<'portrait' | 'landscape' | 'auto'>('auto');
 const enabled = ref(true);
 const prompt = ref('');
 
-const CATEGORY_OPTIONS = [
-  { value: 'editorial', label: BONUS_CATEGORY_LABELS.editorial },
-  { value: 'daily', label: BONUS_CATEGORY_LABELS.daily },
-  { value: 'au', label: BONUS_CATEGORY_LABELS.au },
-  { value: 'nsfw', label: BONUS_CATEGORY_LABELS.nsfw },
-];
+const CATEGORY_OPTIONS = computed(() => {
+  if (props.categories?.length) {
+    return props.categories.map(c => ({
+      value: c.id,
+      label: !c.builtin && c.isNsfw ? `${c.name}（私密）` : c.name,
+    }));
+  }
+  return [
+    { value: 'editorial', label: BONUS_CATEGORY_LABELS.editorial },
+    { value: 'daily', label: BONUS_CATEGORY_LABELS.daily },
+    { value: 'au', label: BONUS_CATEGORY_LABELS.au },
+    { value: 'nsfw', label: BONUS_CATEGORY_LABELS.nsfw },
+  ];
+});
 
 const ORIENTATION_OPTIONS = [
   { value: 'portrait', label: '建议竖屏' },
@@ -49,8 +62,8 @@ const isNew = computed(() => !props.preset);
 const isBuiltin = computed(() => !!props.preset?.builtin);
 
 watch(
-  () => [props.open, props.preset] as const,
-  ([isOpen, p]) => {
+  () => [props.open, props.preset, props.defaultCategory] as const,
+  ([isOpen, p, defCat]) => {
     if (!isOpen) return;
     if (p) {
       name.value = p.name;
@@ -61,7 +74,7 @@ watch(
       prompt.value = p.prompt;
     } else {
       name.value = '';
-      category.value = 'daily';
+      category.value = defCat || 'daily';
       restyleOutfit.value = true;
       orientation.value = 'auto';
       enabled.value = true;

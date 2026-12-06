@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { BONUS_CATEGORY_LABELS, type BonusTagMeta } from '@/autoTag/bonusPresets';
+import { getBonusCategoryLabel, type BonusTagMeta } from '@/autoTag/bonusPresets';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import type { ComicLayout } from '@/backends/mossLayout';
 import type { Orientation } from '@/backends/size';
@@ -915,7 +915,7 @@ onBeforeUnmount(() => {
                 <span class="bbi-bonus-title" :title="currentItem.bonus.title">
                   {{ currentItem.bonus.title }}
                 </span>
-                <span class="bbi-bonus-cat">{{ BONUS_CATEGORY_LABELS[currentItem.bonus.category] }}</span>
+                <span class="bbi-bonus-cat">{{ getBonusCategoryLabel(ensureBonusSettings(), currentItem.bonus.category, currentItem.bonus.categoryLabel) }}</span>
               </div>
               <div
                 class="bbi-bonus-deck__cast-row"

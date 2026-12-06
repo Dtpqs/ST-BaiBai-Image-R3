@@ -399,6 +399,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       ? buildSameRoundBonusInstruction(rolledAutoBonus, {
           nlOn: profile.nl,
           naiCharPrompts: profile.naiCharPrompts,
+          cfg: bonusCfg,
         })
       : '';
     const combinedTaskNote = [baseTaskNote, sameRoundTaskNote].filter(Boolean).join('\n\n');
@@ -458,6 +459,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
               strict: false,
               lockedSize: profile.lockedSize,
               nlOn: profile.nl,
+              cfg: bonusCfg,
             });
           }
         };
@@ -1252,6 +1254,7 @@ export async function requestFloorBonus(
     naiCharPrompts: profile.naiCharPrompts,
     lockedSize: profile.lockedSize,
     jailbreak,
+    cfg: bonusCfg,
   });
 
   const channel = opts.channelId
@@ -1271,6 +1274,7 @@ export async function requestFloorBonus(
           lockedSize: profile.lockedSize,
           nlOn: profile.nl,
           castNames: cast.map(c => c.name),
+          cfg: bonusCfg,
         });
       };
       const source = `画集特典(第 ${floor} 楼 · ${presets.map(p => p.name).join('/')}${attempt > 0 ? ` · 重试 ${attempt}` : ''})`;
