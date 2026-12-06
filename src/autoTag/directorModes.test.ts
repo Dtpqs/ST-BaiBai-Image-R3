@@ -8,12 +8,14 @@ import {
   stripComicConflictNegatives,
 } from '@/autoTag/comicStoryboard';
 import {
+  applyDirectorPresetsImport,
   assembleDirectorSpec,
   BUILTIN_DIRECTOR_MODE_IDS,
   builtinDirectorFullSpec,
   builtinDirectorFullThinking,
   directorPresetsDefaults,
   directorThinkingSupplement,
+  listDirectorBackupEntries,
   listDirectorModeOptions,
   listDirectorThinkingOptions,
   NAI_BASE_SKELETON,
@@ -257,18 +259,18 @@ describe('director modes & modular prompt pipeline', () => {
     expect(opts[0].isCustomEdited).toBe(true);
     expect(opts[1].isCustomEdited).toBe(false);
 
-    // 导出备份与导入恢复往返一致
+    // 导出备份与导入恢复往返一致（纯词库不携带个人 activeModeId）
     const exported = serializeDirectorPresetsBackup(config);
     expect(exported).toContain('"baibai-image-director-modes"');
+    expect(JSON.parse(exported).directorPresets.activeModeId).toBeUndefined();
     const restored = parseDirectorPresetsBackup(exported);
-    expect(restored.activeModeId).toBe(custom.id);
     expect(restored.builtinOverrides.default).toContain('USER_TWEAKED_DEFAULT_TEXT');
     expect(restored.customModes).toHaveLength(1);
     expect(restored.customModes[0].name).toBe('黑白漫画实验');
 
     // 旧版备份 type 标识同样兼容导入
     const legacyExport = exported.replace('baibai-image-director-modes', 'baibai-image-director-presets');
-    expect(parseDirectorPresetsBackup(legacyExport).activeModeId).toBe(custom.id);
+    expect(parseDirectorPresetsBackup(legacyExport).customModes[0].name).toBe('黑白漫画实验');
 
     // 清空覆盖即恢复出厂原版全文
     restored.builtinOverrides.default = '';
@@ -408,11 +410,51 @@ describe('director modes & modular prompt pipeline', () => {
     expect(list.find(t => t.id === 'comic')?.boundCustomModeIds).toEqual([customModeB.id]);
     expect(list.find(t => t.id === customThink.id)?.boundCustomModeIds).toEqual([customModeA.id]);
 
-    // 导出与导入往返保留自定义思维链及绑定关系
-    const restored = parseDirectorPresetsBackup(serializeDirectorPresetsBackup(config));
+    // 导出与导入往返保留自定义思维链及绑定关系（且不导出个人 activeModeId）
+    const rawBackup = serializeDirectorPresetsBackup(config);
+    expect(JSON.parse(rawBackup).directorPresets.activeModeId).toBeUndefined();
+    const restored = parseDirectorPresetsBackup(rawBackup);
     expect(restored.builtinThinkingOverrides.comic).toBe('CUSTOM_COMIC_THINKING_OVERRIDE');
     expect(restored.customThinkings).toHaveLength(1);
     expect(restored.customModeThinkingBindings[customModeA.id]).toBe(customThink.id);
     expect(restored.customModeThinkingBindings[customModeB.id]).toBe('comic');
+
+    // 增量合并 + 存副本 + 勾选：保护本地 activeModeId，同名建副本并自动重映射自定义思维链绑定
+    const local = directorPresetsDefaults();
+    local.activeModeId = 'momo';
+    const localSameMode = newDirectorCustomMode(customModeA.name, 'LOCAL_OLD_SPEC');
+    const localSameThink = newDirectorCustomThinking(customThink.name, 'LOCAL_OLD_THINK');
+    const localKeep = newDirectorCustomMode('本地独有模式', 'LOCAL_KEEP_SPEC');
+    local.customModes.push(localSameMode, localKeep);
+    local.customThinkings.push(localSameThink);
+
+    const backupEntries = listDirectorBackupEntries(restored, local);
+    expect(backupEntries.find(e => e.key === `cm:${customModeA.id}`)?.conflict).toBe(true);
+
+    const mergedCopy = applyDirectorPresetsImport(local, restored, {
+      mode: 'merge',
+      duplicateStrategy: 'copy',
+      selectedKeys: new Set([`cm:${customModeA.id}`, `ct:${customThink.id}`]),
+    });
+    expect(mergedCopy.next.activeModeId).toBe('momo');
+    expect(mergedCopy.next.customModes.map(m => m.name)).toEqual([
+      customModeA.name,
+      '本地独有模式',
+      `${customModeA.name} 副本`,
+    ]);
+    const copiedMode = mergedCopy.next.customModes.find(m => m.name === `${customModeA.name} 副本`)!;
+    const copiedThink = mergedCopy.next.customThinkings.find(t => t.name === `${customThink.name} 副本`)!;
+    expect(copiedMode).toBeTruthy();
+    expect(copiedThink).toBeTruthy();
+    expect(mergedCopy.next.customModeThinkingBindings[copiedMode.id]).toBe(copiedThink.id);
+
+    // 全量覆盖 + 仅勾选 1 个自定义模式：清空旧自定义、仍保护内置 activeModeId 不被冲掉
+    const replaced = applyDirectorPresetsImport(local, restored, {
+      mode: 'replace',
+      selectedKeys: new Set([`cm:${customModeB.id}`]),
+    });
+    expect(replaced.next.activeModeId).toBe('momo');
+    expect(replaced.next.customModes.map(m => m.name)).toEqual([customModeB.name]);
+    expect(replaced.next.customThinkings).toHaveLength(0);
   });
 });

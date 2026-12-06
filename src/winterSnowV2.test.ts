@@ -238,6 +238,25 @@ describe('柏宝绘·二创冬雪版 v0.0.4 新增功能核验', () => {
     expect(targetGroups).toHaveLength(1);
     expect(targetPresets[0].boundQuickVibeGroupId).toBe(targetGroups![0].id);
 
+    // 测试策略 3：全量覆盖 + 勾选索引（清空原列表，仅导入勾选项）
+    targetPresets.push({
+      ...newNaiArtist('本地原有待清条目'),
+      prompt: 'keep_nothing',
+    });
+    const replaceSummary = await applyArtistBackupImport(
+      parsed,
+      'overwrite',
+      targetPresets,
+      globalTags,
+      targetGroups!,
+      [v1],
+      undefined,
+      { mode: 'replace', selectedIndices: new Set([0]) },
+    );
+    expect(replaceSummary.imported).toBe(1);
+    expect(targetPresets).toHaveLength(1);
+    expect(targetPresets[0].name).toBe('冬雪厚涂');
+
     vi.unstubAllGlobals();
   });
 

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  applyBonusBackupImport,
   BONUS_CATEGORY_LABELS,
   BUILTIN_BONUS_PRESETS,
   bonusSettingsDefaults,
@@ -9,8 +10,10 @@ import {
   clearRecentBonusHistory,
   extractBonusCastFromEntries,
   listAllBonusPresets,
+  listBonusBackupEntries,
   normalizeBonusSettings,
   parseBonusBackup,
+  parseBonusBackupLibrary,
   parseBonusCards,
   rollBonusPresets,
   rollFluffyAnimalSpecies,
@@ -296,13 +299,13 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(parsed.bonus?.cast).toEqual(['测试角色']);
   });
 
-  it('自定义特典与配置备份导入导出完整还原', () => {
-    const cfg = normalizeBonusSettings({
-      mode: 'random',
-      probability: 45,
-      countPerFloor: 2,
+  it('画集特典纯词库备份：导出不含个人偏好设置，支持增量合并/全量覆盖/同名策略/勾选与老备份兼容', () => {
+    const sharedCfg = normalizeBonusSettings({
+      mode: 'always',
+      probability: 90,
+      countPerFloor: 3,
       apiMode: 'separate_round',
-      autoFavorite: true,
+      allowNsfwInRandom: true,
       boxTheme: 'orrery',
       boxSfx: false,
       customPresets: [
@@ -315,20 +318,115 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
           enabled: true,
           prompt: '((snowy outdoor hot spring)), gentle steam rising, relaxed smile, crisp winter night sky.',
         },
+        {
+          id: 'bn_custom_tea',
+          name: '午后书店茶歇',
+          category: 'daily',
+          restyleOutfit: true,
+          orientation: 'auto',
+          enabled: true,
+          prompt: '((cozy afternoon bookshop tea break)), sunlight through window, warm tea steam, relaxed smile.',
+        },
       ],
     });
-    expect(listAllBonusPresets(cfg).some(p => p.id === 'bn_custom_snow')).toBe(true);
-    const json = serializeBonusBackup(cfg);
-    const restored = parseBonusBackup(json, 'ch_keep');
-    expect(restored.mode).toBe('random');
-    expect(restored.probability).toBe(45);
-    expect(restored.countPerFloor).toBe(2);
-    expect(restored.apiMode).toBe('separate_round');
-    expect(restored.boxTheme).toBe('orrery');
-    expect(restored.boxSfx).toBe(false);
-    expect(restored.channelId).toBe('ch_keep');
-    expect(restored.customPresets).toHaveLength(1);
-    expect(restored.customPresets[0].name).toBe('雪夜温泉小剧场');
+    expect(listAllBonusPresets(sharedCfg).some(p => p.id === 'bn_custom_snow')).toBe(true);
+
+    // 导出纯词库，严禁携带个人开关/皮肤/概率等设置
+    const json = serializeBonusBackup(sharedCfg);
+    const rawObj = JSON.parse(json) as Record<string, unknown>;
+    expect(rawObj.library).toBeTruthy();
+    expect(rawObj.settings).toBeUndefined();
+
+    // 兼容旧 parseBonusBackup 签名
+    const compat = parseBonusBackup(json, 'ch_keep');
+    expect(compat.channelId).toBe('ch_keep');
+    expect(compat.customPresets).toHaveLength(2);
+
+    // 兼容老版 v1 带 settings 壳的 JSON：只提取词条，不覆盖本地个人设置
+    const legacyV1 = JSON.stringify({
+      version: 1,
+      exportedAt: '2026-12-05T00:00:00.000Z',
+      settings: {
+        mode: 'always',
+        allowNsfwInRandom: true,
+        boxTheme: 'gacha',
+        boxSfx: false,
+        builtinOverrides: {},
+        customPresets: sharedCfg.customPresets,
+      },
+    });
+    const parsedLib = parseBonusBackupLibrary(legacyV1);
+    const localCfg = normalizeBonusSettings({
+      mode: 'off',
+      probability: 20,
+      countPerFloor: 1,
+      allowNsfwInRandom: false,
+      boxTheme: 'cube',
+      boxSfx: true,
+      channelId: 'my_chan',
+      customPresets: [
+        {
+          id: 'bn_local_1',
+          name: '雪夜温泉小剧场',
+          category: 'daily',
+          restyleOutfit: true,
+          orientation: 'auto',
+          enabled: true,
+          prompt: 'LOCAL_OLD_PROMPT',
+        },
+        {
+          id: 'bn_local_keep',
+          name: '本地独有特典',
+          category: 'au',
+          restyleOutfit: true,
+          orientation: 'auto',
+          enabled: true,
+          prompt: 'LOCAL_KEEP_PROMPT',
+        },
+      ],
+    });
+
+    const entries = listBonusBackupEntries(parsedLib, localCfg);
+    expect(entries.find(e => e.name === '雪夜温泉小剧场')?.conflict).toBe(true);
+    expect(entries.find(e => e.name === '午后书店茶歇')?.conflict).toBe(false);
+
+    // 1. 增量合并 + 存副本 + 勾选全部：保留本地独有与全部个人设置，同名自动建副本
+    const mergedCopy = applyBonusBackupImport(localCfg, parsedLib, {
+      mode: 'merge',
+      duplicateStrategy: 'copy',
+      selectedIds: new Set(['bn_custom_snow', 'bn_custom_tea']),
+    });
+    expect(mergedCopy.next.mode).toBe('off');
+    expect(mergedCopy.next.allowNsfwInRandom).toBe(false);
+    expect(mergedCopy.next.boxTheme).toBe('cube');
+    expect(mergedCopy.next.boxSfx).toBe(true);
+    expect(mergedCopy.next.channelId).toBe('my_chan');
+    expect(mergedCopy.next.customPresets.map(p => p.name)).toEqual([
+      '雪夜温泉小剧场',
+      '本地独有特典',
+      '雪夜温泉小剧场 副本',
+      '午后书店茶歇',
+    ]);
+    expect(mergedCopy.summary).toEqual({ added: 2, overwritten: 0, skipped: 0 });
+
+    // 2. 增量合并 + 跳过同名 + 仅勾选 1 项
+    const mergedSkip = applyBonusBackupImport(localCfg, parsedLib, {
+      mode: 'merge',
+      duplicateStrategy: 'skip',
+      selectedIds: new Set(['bn_custom_snow']),
+    });
+    expect(mergedSkip.summary).toEqual({ added: 0, overwritten: 0, skipped: 1 });
+    expect(mergedSkip.next.customPresets.find(p => p.name === '雪夜温泉小剧场')?.prompt).toBe('LOCAL_OLD_PROMPT');
+
+    // 3. 全量覆盖 + 仅勾选 1 项：清空旧自定义、保留全部个人设置不动
+    const replaced = applyBonusBackupImport(localCfg, parsedLib, {
+      mode: 'replace',
+      selectedIds: new Set(['bn_custom_tea']),
+    });
+    expect(replaced.next.mode).toBe('off');
+    expect(replaced.next.boxTheme).toBe('cube');
+    expect(replaced.next.channelId).toBe('my_chan');
+    expect(replaced.next.customPresets.map(p => p.name)).toEqual(['午后书店茶歇']);
   });
 
   it('先开盲盒再生正文图时：区分盲盒与正文 tag、顺移盲盒 slotSeq 且严格隔离正文与盲盒 stale 旧图', () => {

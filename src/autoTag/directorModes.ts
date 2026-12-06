@@ -726,20 +726,168 @@ export function normalizeDirectorPresets(raw: unknown): DirectorPresetsConfig {
   };
 }
 
-/** 备份导出载荷结构（用于设置页「导演模式」的一键导出备份 / 导入恢复，兼容新旧 type 标识）。 */
+/** 备份导出载荷结构（纯词库与绑定备份，不含当前激活模式等个人界面偏好；兼容旧版整包备份）。 */
 export interface DirectorPresetsBackupPayload {
   type: 'baibai-image-director-modes' | 'baibai-image-director-presets';
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
-  directorPresets: DirectorPresetsConfig;
+  directorPresets: Omit<DirectorPresetsConfig, 'activeModeId'>;
 }
 
-export function serializeDirectorPresetsBackup(config: DirectorPresetsConfig): string {
+export type DirectorBackupEntryKind =
+  | 'custom_mode'
+  | 'builtin_mode'
+  | 'custom_thinking'
+  | 'builtin_thinking';
+
+export interface DirectorBackupEntry {
+  /** 唯一勾选键，如 `cm:<id>` / `bm:<id>` / `ct:<id>` / `bt:<id>` */
+  key: string;
+  kind: DirectorBackupEntryKind;
+  id: string;
+  name: string;
+  /** 该条目是否为内置项（仅内置修改覆盖） */
+  builtin: boolean;
+  /** 若与当前本地库存在同名或同内置覆盖冲突则为 true */
+  conflict: boolean;
+}
+
+export type DirectorImportMode = 'merge' | 'replace';
+export type DirectorDuplicateStrategy = 'overwrite' | 'skip' | 'copy';
+
+export interface DirectorImportSummary {
+  added: number;
+  overwritten: number;
+  skipped: number;
+}
+
+/**
+ * 列出供导出或导入弹窗勾选的导演模式与思维链条目。
+ * - `includeUnmodifiedBuiltins = false`（默认）：只列自定义项与已编辑的内置项，避免把未改动默认项混进来；
+ * - 导出时若所有内置都未改且无自定义项，会兜底展示内置项以便用户按需分享。
+ */
+export function listDirectorBackupEntries(
+  source: DirectorPresetsConfig,
+  localForConflict?: DirectorPresetsConfig,
+  opts: { includeUnmodifiedBuiltins?: boolean } = {},
+): DirectorBackupEntry[] {
+  const norm = normalizeDirectorPresets(source);
+  const local = localForConflict ? normalizeDirectorPresets(localForConflict) : null;
+  const localCustomModeNames = new Set(local ? local.customModes.map(m => m.name.trim()) : []);
+  const localCustomThinkingNames = new Set(local ? local.customThinkings.map(t => t.name.trim()) : []);
+  const out: DirectorBackupEntry[] = [];
+
+  for (const m of norm.customModes) {
+    out.push({
+      key: `cm:${m.id}`,
+      kind: 'custom_mode',
+      id: m.id,
+      name: m.name,
+      builtin: false,
+      conflict: localCustomModeNames.has(m.name.trim()),
+    });
+  }
+  for (const t of norm.customThinkings) {
+    out.push({
+      key: `ct:${t.id}`,
+      kind: 'custom_thinking',
+      id: t.id,
+      name: t.name,
+      builtin: false,
+      conflict: localCustomThinkingNames.has(t.name.trim()),
+    });
+  }
+  for (const id of BUILTIN_DIRECTOR_MODE_IDS) {
+    const edited = Boolean(norm.builtinOverrides[id]?.trim());
+    if (!edited && !opts.includeUnmodifiedBuiltins) continue;
+    out.push({
+      key: `bm:${id}`,
+      kind: 'builtin_mode',
+      id,
+      name: BUILTIN_DIRECTOR_MODE_LABELS[id],
+      builtin: true,
+      conflict: Boolean(local?.builtinOverrides[id]?.trim()),
+    });
+  }
+  for (const id of BUILTIN_DIRECTOR_MODE_IDS) {
+    const edited = Boolean(norm.builtinThinkingOverrides[id]?.trim());
+    if (!edited && !opts.includeUnmodifiedBuiltins) continue;
+    out.push({
+      key: `bt:${id}`,
+      kind: 'builtin_thinking',
+      id,
+      name: `${BUILTIN_DIRECTOR_MODE_LABELS[id]}思维链`,
+      builtin: true,
+      conflict: Boolean(local?.builtinThinkingOverrides[id]?.trim()),
+    });
+  }
+  return out;
+}
+
+export function serializeDirectorPresetsBackup(
+  config: DirectorPresetsConfig,
+  selectedKeys?: ReadonlySet<string>,
+  baseThinking = '',
+): string {
+  const norm = normalizeDirectorPresets(config);
+  const builtinOverrides: Record<BuiltinDirectorModeId, string> = {
+    default: '',
+    comic: '',
+    momo: '',
+    momo_c: '',
+    momo_u: '',
+  };
+  const builtinThinkingOverrides: Record<BuiltinDirectorModeId, string> = {
+    default: '',
+    comic: '',
+    momo: '',
+    momo_c: '',
+    momo_u: '',
+  };
+
+  for (const id of BUILTIN_DIRECTOR_MODE_IDS) {
+    if (!selectedKeys || selectedKeys.has(`bm:${id}`)) {
+      builtinOverrides[id] = selectedKeys && !norm.builtinOverrides[id]
+        ? resolveDirectorModeSpec(norm, id)
+        : norm.builtinOverrides[id];
+    }
+    if (!selectedKeys || selectedKeys.has(`bt:${id}`)) {
+      builtinThinkingOverrides[id] = selectedKeys && !norm.builtinThinkingOverrides[id]
+        ? builtinDirectorFullThinking(id, baseThinking)
+        : norm.builtinThinkingOverrides[id];
+    }
+  }
+
+  const customModes = selectedKeys
+    ? norm.customModes.filter(m => selectedKeys.has(`cm:${m.id}`))
+    : norm.customModes;
+  const customThinkings = selectedKeys
+    ? norm.customThinkings.filter(t => selectedKeys.has(`ct:${t.id}`))
+    : norm.customThinkings;
+  const keptModeIds = new Set(customModes.map(m => m.id));
+  const keptThinkingIds = new Set<string>([
+    ...BUILTIN_DIRECTOR_MODE_IDS,
+    ...customThinkings.map(t => t.id),
+  ]);
+  const customModeThinkingBindings: Record<string, string> = {};
+  for (const [mId, tId] of Object.entries(norm.customModeThinkingBindings)) {
+    if (keptModeIds.has(mId) && keptThinkingIds.has(tId)) {
+      customModeThinkingBindings[mId] = tId;
+    }
+  }
+
   const payload: DirectorPresetsBackupPayload = {
     type: 'baibai-image-director-modes',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
-    directorPresets: normalizeDirectorPresets(config),
+    directorPresets: {
+      baseSkeleton: norm.baseSkeleton,
+      builtinOverrides,
+      customModes,
+      builtinThinkingOverrides,
+      customThinkings,
+      customModeThinkingBindings,
+    },
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -766,9 +914,209 @@ export function parseDirectorPresetsBackup(jsonText: string): DirectorPresetsCon
   if (
     !('builtinOverrides' in (rawConfig as Record<string, unknown>)) &&
     !('customModes' in (rawConfig as Record<string, unknown>)) &&
+    !('customThinkings' in (rawConfig as Record<string, unknown>)) &&
+    !('builtinThinkingOverrides' in (rawConfig as Record<string, unknown>)) &&
     !('activeModeId' in (rawConfig as Record<string, unknown>))
   ) {
     throw new Error('未识别到有效的导演模式字段');
   }
   return normalizeDirectorPresets(rawConfig);
+}
+
+/**
+ * 将解析好的导演模式/思维链备份合入当前本地配置：
+ * - 永远保留本地当前激活模式 `activeModeId`（仅当全量覆盖删掉了原激活自定义模式时安全回落 'default'）；
+ * - 支持增量合并（merge）与全量覆盖（replace），支持同名覆盖 / 跳过 / 另存副本，支持逐条勾选；
+ * - 若导入的自定义导演模式绑定了包里的自定义思维链，自动重映射到导入后的新思维链 ID，不留悬空引用。
+ */
+export function applyDirectorPresetsImport(
+  current: DirectorPresetsConfig,
+  incoming: DirectorPresetsConfig,
+  opts: {
+    mode?: DirectorImportMode;
+    duplicateStrategy?: DirectorDuplicateStrategy;
+    selectedKeys?: ReadonlySet<string>;
+  } = {},
+): { next: DirectorPresetsConfig; summary: DirectorImportSummary } {
+  const cur = normalizeDirectorPresets(current);
+  const inc = normalizeDirectorPresets(incoming);
+  const importMode: DirectorImportMode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const dupStrategy: DirectorDuplicateStrategy = opts.duplicateStrategy ?? 'overwrite';
+  const selected = opts.selectedKeys;
+
+  const base: DirectorPresetsConfig =
+    importMode === 'replace'
+      ? {
+          ...directorPresetsDefaults(),
+          activeModeId: cur.activeModeId,
+          baseSkeleton: inc.baseSkeleton || cur.baseSkeleton,
+        }
+      : {
+          activeModeId: cur.activeModeId,
+          baseSkeleton: cur.baseSkeleton || inc.baseSkeleton,
+          builtinOverrides: { ...cur.builtinOverrides },
+          customModes: cur.customModes.map(m => ({ ...m })),
+          builtinThinkingOverrides: { ...cur.builtinThinkingOverrides },
+          customThinkings: cur.customThinkings.map(t => ({ ...t })),
+          customModeThinkingBindings: { ...cur.customModeThinkingBindings },
+        };
+
+  let added = 0;
+  let overwritten = 0;
+  let skipped = 0;
+
+  const uniqueName = (baseName: string, used: Set<string>): string => {
+    const candidate = `${baseName} 副本`;
+    if (!used.has(candidate)) return candidate;
+    let n = 1;
+    while (used.has(`${candidate} (${n})`)) n++;
+    return `${candidate} (${n})`;
+  };
+
+  const uniqueId = (prefix: string, preferred: string, used: Set<string>): string => {
+    if (preferred && !used.has(preferred)) return preferred;
+    let id = `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    while (used.has(id)) {
+      id = `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+    return id;
+  };
+
+  // 1. 先处理自定义思维链，建立 incomingId -> finalId 映射供导演模式绑定联动
+  const thinkingIdMap = new Map<string, string>();
+  const usedThinkingIds = new Set<string>([...BUILTIN_DIRECTOR_MODE_IDS, ...base.customThinkings.map(t => t.id)]);
+  const usedThinkingNames = new Set(base.customThinkings.map(t => t.name.trim()));
+
+  for (const t of inc.customThinkings) {
+    if (selected && !selected.has(`ct:${t.id}`)) continue;
+    const existing = importMode === 'merge'
+      ? base.customThinkings.find(x => x.name.trim() === t.name.trim())
+      : undefined;
+    if (existing) {
+      if (dupStrategy === 'skip') {
+        thinkingIdMap.set(t.id, existing.id);
+        skipped++;
+        continue;
+      }
+      if (dupStrategy === 'overwrite') {
+        existing.text = t.text;
+        thinkingIdMap.set(t.id, existing.id);
+        overwritten++;
+        continue;
+      }
+      const nextId = uniqueId('dt', '', usedThinkingIds);
+      const nextName = uniqueName(t.name.trim(), usedThinkingNames);
+      usedThinkingIds.add(nextId);
+      usedThinkingNames.add(nextName);
+      base.customThinkings.push({ id: nextId, name: nextName, text: t.text });
+      thinkingIdMap.set(t.id, nextId);
+      added++;
+      continue;
+    }
+    const nextId = uniqueId('dt', t.id, usedThinkingIds);
+    usedThinkingIds.add(nextId);
+    usedThinkingNames.add(t.name.trim());
+    base.customThinkings.push({ id: nextId, name: t.name.trim(), text: t.text });
+    thinkingIdMap.set(t.id, nextId);
+    added++;
+  }
+
+  // 2. 处理内置思维链覆盖
+  for (const id of BUILTIN_DIRECTOR_MODE_IDS) {
+    const text = inc.builtinThinkingOverrides[id]?.trim() ?? '';
+    if (!text) continue;
+    if (selected && !selected.has(`bt:${id}`)) continue;
+    const hasLocal = Boolean(base.builtinThinkingOverrides[id]?.trim());
+    if (importMode === 'merge' && hasLocal) {
+      if (dupStrategy === 'skip') {
+        skipped++;
+        continue;
+      }
+      // 内置思维链锁死内置 ID，另存副本时也保留不冲突（对内置项按覆盖处理仅在 overwrite；copy 时跳过保护本地内置改版）
+      if (dupStrategy === 'copy') {
+        skipped++;
+        continue;
+      }
+      base.builtinThinkingOverrides[id] = text;
+      overwritten++;
+    } else {
+      base.builtinThinkingOverrides[id] = text;
+      added++;
+    }
+  }
+
+  // 3. 处理自定义导演模式，并联动同步其思维链绑定
+  const usedModeIds = new Set<string>([...BUILTIN_DIRECTOR_MODE_IDS, ...base.customModes.map(m => m.id)]);
+  const usedModeNames = new Set(base.customModes.map(m => m.name.trim()));
+  const validThinkingIds = new Set<string>([
+    ...BUILTIN_DIRECTOR_MODE_IDS,
+    ...base.customThinkings.map(t => t.id),
+  ]);
+
+  const resolveMappedThinking = (incModeId: string): string | undefined => {
+    const rawBound = inc.customModeThinkingBindings[incModeId];
+    if (!rawBound) return undefined;
+    const mapped = thinkingIdMap.get(rawBound) ?? rawBound;
+    return validThinkingIds.has(mapped) ? mapped : undefined;
+  };
+
+  for (const m of inc.customModes) {
+    if (selected && !selected.has(`cm:${m.id}`)) continue;
+    const mappedThinking = resolveMappedThinking(m.id);
+    const existing = importMode === 'merge'
+      ? base.customModes.find(x => x.name.trim() === m.name.trim())
+      : undefined;
+    if (existing) {
+      if (dupStrategy === 'skip') {
+        skipped++;
+        continue;
+      }
+      if (dupStrategy === 'overwrite') {
+        existing.spec = m.spec;
+        if (mappedThinking) base.customModeThinkingBindings[existing.id] = mappedThinking;
+        overwritten++;
+        continue;
+      }
+      const nextId = uniqueId('dm', '', usedModeIds);
+      const nextName = uniqueName(m.name.trim(), usedModeNames);
+      usedModeIds.add(nextId);
+      usedModeNames.add(nextName);
+      base.customModes.push({ id: nextId, name: nextName, spec: m.spec });
+      if (mappedThinking) base.customModeThinkingBindings[nextId] = mappedThinking;
+      added++;
+      continue;
+    }
+    const nextId = uniqueId('dm', m.id, usedModeIds);
+    usedModeIds.add(nextId);
+    usedModeNames.add(m.name.trim());
+    base.customModes.push({ id: nextId, name: m.name.trim(), spec: m.spec });
+    if (mappedThinking) base.customModeThinkingBindings[nextId] = mappedThinking;
+    added++;
+  }
+
+  // 4. 处理内置导演模式覆盖
+  for (const id of BUILTIN_DIRECTOR_MODE_IDS) {
+    const spec = inc.builtinOverrides[id]?.trim() ?? '';
+    if (!spec) continue;
+    if (selected && !selected.has(`bm:${id}`)) continue;
+    const hasLocal = Boolean(base.builtinOverrides[id]?.trim());
+    if (importMode === 'merge' && hasLocal) {
+      if (dupStrategy === 'skip' || dupStrategy === 'copy') {
+        skipped++;
+        continue;
+      }
+      base.builtinOverrides[id] = spec;
+      overwritten++;
+    } else {
+      base.builtinOverrides[id] = spec;
+      added++;
+    }
+  }
+
+  // 保护本地当前激活模式：仅当原激活自定义模式已不存在时安全回落 default
+  const next = normalizeDirectorPresets(base);
+  if (!isValidDirectorModeId(next, next.activeModeId)) {
+    next.activeModeId = 'default';
+  }
+  return { next, summary: { added, overwritten, skipped } };
 }

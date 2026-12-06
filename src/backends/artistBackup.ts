@@ -277,6 +277,15 @@ export interface ArtistBackupImportSummary {
   previewFailed: number;
 }
 
+export type BackupImportMode = 'merge' | 'replace';
+
+export interface ArtistBackupImportOptions {
+  /** 'merge'（默认）= 增量合并；'replace' = 清空本地画师串后用勾选项全量替换。 */
+  mode?: BackupImportMode;
+  /** 要导入的条目索引集合（对应 parsed.manifest.artists 下标）；省略 = 全部导入。 */
+  selectedIndices?: ReadonlySet<number>;
+}
+
 /**
  * 执行画师串备份导入落盘（含上传预览图到 user/images/柏宝绘_画师串/、同步全局标签池与快捷 Vibe 组引用）。
  */
@@ -288,7 +297,17 @@ export async function applyArtistBackupImport(
   quickVibeGroups: NaiQuickVibeGroup[],
   vibes: readonly NaiVibe[],
   isValidModeId?: (id: string) => boolean,
+  opts: ArtistBackupImportOptions = {},
 ): Promise<ArtistBackupImportSummary> {
+  const mode: BackupImportMode = opts.mode === 'replace' ? 'replace' : 'merge';
+  const selectedIndices = opts.selectedIndices;
+  const entriesToProcess = parsed.manifest.artists.filter(
+    (entry, idx) => !!entry && typeof entry === 'object' && (!selectedIndices || selectedIndices.has(idx)),
+  );
+  if (mode === 'replace') {
+    targetPresets.splice(0, targetPresets.length);
+  }
+
   let imported = 0;
   let overwritten = 0;
   let skipped = 0;
@@ -303,10 +322,9 @@ export async function applyArtistBackupImport(
     return `${baseName} (${n})`;
   };
 
-  for (const entry of parsed.manifest.artists) {
-    if (!entry || typeof entry !== 'object') continue;
+  for (const entry of entriesToProcess) {
     const rawName = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : '导入画师串';
-    const existing = targetPresets.find(p => p.name.trim() === rawName);
+    const existing = mode === 'merge' ? targetPresets.find(p => p.name.trim() === rawName) : undefined;
 
     if (existing && strategy === 'skip') {
       skipped++;

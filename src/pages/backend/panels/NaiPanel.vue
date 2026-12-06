@@ -4,8 +4,10 @@ import {
   buildArtistBackupZip,
   parseArtistBackupZip,
   type ArtistDuplicateStrategy,
+  type BackupImportMode,
   type ParsedArtistBackup,
 } from '@/backends/artistBackup';
+import BackupSelectModal, { type BackupSelectableItem } from '@/components/BackupSelectModal.vue';
 import {
   CHATU8_SETTINGS_KEY,
   detectChatu8Artists,
@@ -1193,7 +1195,7 @@ const backupExporting = ref(false);
 const backupImportFileInput = ref<HTMLInputElement | null>(null);
 const backupParsed = ref<ParsedArtistBackup | null>(null);
 const backupImportModalOpen = ref(false);
-const backupStrategy = ref<ArtistDuplicateStrategy>('overwrite');
+const backupImportItems = ref<BackupSelectableItem[]>([]);
 const backupImporting = ref(false);
 
 const allBackupSelected = computed(
@@ -1267,25 +1269,46 @@ async function onBackupImportFileChange(event: Event) {
       toastr.info('备份包内没有画师串条目', '画师串备份');
       return;
     }
-    if (parsed.duplicateNames.length > 0) {
-      backupParsed.value = parsed;
-      backupStrategy.value = 'overwrite';
-      backupImportModalOpen.value = true;
-    } else {
-      await executeBackupImport(parsed, 'copy');
-    }
+    const existingNames = new Set(settings.nai.artistPresets.map(p => p.name.trim()).filter(Boolean));
+    backupParsed.value = parsed;
+    backupImportItems.value = parsed.manifest.artists.map((entry, idx) => {
+      const name = typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : `画师串 ${idx + 1}`;
+      const hasPreview = Boolean(entry.previewFile && parsed.previews.has(entry.previewFile));
+      return {
+        key: String(idx),
+        name,
+        badge: hasPreview ? '含预览图' : undefined,
+        conflict: existingNames.has(name),
+        defaultChecked: true,
+      };
+    });
+    backupImportModalOpen.value = true;
   } catch (error) {
     toastr.error(errorMessage(error), '读取画师串备份失败');
   }
 }
 
-async function confirmBackupImportModal() {
+async function confirmBackupImportModal(payload: {
+  selectedKeys: Set<string>;
+  mode: BackupImportMode;
+  duplicateStrategy: ArtistDuplicateStrategy;
+}) {
   const parsed = backupParsed.value;
   if (!parsed) return;
-  await executeBackupImport(parsed, backupStrategy.value);
+  const selectedIndices = new Set<number>();
+  for (const k of payload.selectedKeys) {
+    const idx = Number(k);
+    if (Number.isInteger(idx)) selectedIndices.add(idx);
+  }
+  await executeBackupImport(parsed, payload.duplicateStrategy, payload.mode, selectedIndices);
 }
 
-async function executeBackupImport(parsed: ParsedArtistBackup, strategy: ArtistDuplicateStrategy) {
+async function executeBackupImport(
+  parsed: ParsedArtistBackup,
+  strategy: ArtistDuplicateStrategy,
+  mode: BackupImportMode = 'merge',
+  selectedIndices?: ReadonlySet<number>,
+) {
   if (backupImporting.value) return;
   backupImporting.value = true;
   try {
@@ -1298,6 +1321,7 @@ async function executeBackupImport(parsed: ParsedArtistBackup, strategy: ArtistD
       ensureQuickVibeGroups(),
       settings.nai.vibes,
       id => isValidDirectorModeId(dp, id),
+      { mode, selectedIndices },
     );
     backupImportModalOpen.value = false;
     backupParsed.value = null;
@@ -2828,67 +2852,19 @@ async function executeBackupImport(parsed: ParsedArtistBackup, strategy: ArtistD
       </div>
     </ModalMask>
 
-    <!-- ===== 画师串备份导入重名冲突选择弹窗 ===== -->
-    <ModalMask :open="backupImportModalOpen" @close="backupImportModalOpen = false">
-      <div
-        v-if="backupImportModalOpen && backupParsed"
-        class="bbi-modal bk-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="导入画师串重名处理"
-      >
-        <header class="bbi-modal-head">
-          <span class="bbi-modal-title">发现同名画师串</span>
-          <button class="bbi-icon-mini" type="button" title="关闭" @click="backupImportModalOpen = false">
-            <Icon name="close" />
-          </button>
-        </header>
-
-        <p class="bbi-modal-label">
-          备份包共 {{ backupParsed.manifest.artists.length }} 条画师串，其中
-          <strong>{{ backupParsed.duplicateNames.length }}</strong> 条与当前库同名（{{
-            backupParsed.duplicateNames.slice(0, 6).map(n => `「${n}」`).join('、')
-          }}{{ backupParsed.duplicateNames.length > 6 ? '…' : '' }}）。请选择同名条目的处理方式：
-        </p>
-
-        <div class="bk-strategies">
-          <label class="bk-strategy-opt" :class="{ 'is-on': backupStrategy === 'overwrite' }">
-            <input type="radio" v-model="backupStrategy" value="overwrite" />
-            <div>
-              <strong>覆盖同名条目</strong>
-              <small class="grp-sub">用备份包中的内容、标签与预览图更新本地同名画师串，其余新条目正常导入</small>
-            </div>
-          </label>
-          <label class="bk-strategy-opt" :class="{ 'is-on': backupStrategy === 'skip' }">
-            <input type="radio" v-model="backupStrategy" value="skip" />
-            <div>
-              <strong>跳过同名条目</strong>
-              <small class="grp-sub">保留本地已有同名画师串不变，只导入本地没有的新画师串</small>
-            </div>
-          </label>
-          <label class="bk-strategy-opt" :class="{ 'is-on': backupStrategy === 'copy' }">
-            <input type="radio" v-model="backupStrategy" value="copy" />
-            <div>
-              <strong>保留两者（另存为副本）</strong>
-              <small class="grp-sub">本地同名画师串不动，备份包中的同名画师串自动加「副本」后缀新增入库</small>
-            </div>
-          </label>
-        </div>
-
-        <footer class="bbi-modal-foot">
-          <span class="bbi-modal-foot-spacer"></span>
-          <button class="bbi-btn" type="button" :disabled="backupImporting" @click="backupImportModalOpen = false">取消</button>
-          <button
-            class="bbi-btn bbi-btn-primary"
-            type="button"
-            :disabled="backupImporting"
-            @click="confirmBackupImportModal"
-          >
-            {{ backupImporting ? '正在导入…' : '确认导入' }}
-          </button>
-        </footer>
-      </div>
-    </ModalMask>
+    <!-- ===== 画师串备份导入（统一支持增量合并 / 全量覆盖 / 同名策略 / 逐条勾选） ===== -->
+    <BackupSelectModal
+      :open="backupImportModalOpen"
+      kind="import"
+      title="导入画师串备份"
+      hint="仅导入勾选的画师串与预览图，不改动出图方案与接入点设置。"
+      replace-warning="将清空当前本地画师串库后再导入勾选项，出图方案与接口设置不受影响。"
+      :items="backupImportItems"
+      :busy="backupImporting"
+      busy-text="正在导入…"
+      @close="backupImportModalOpen = false"
+      @confirm="confirmBackupImportModal"
+    />
   </div>
 </template>
 
