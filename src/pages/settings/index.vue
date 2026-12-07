@@ -2478,7 +2478,6 @@ async function confirmUpdate() {
   gap: 2px;
   max-height: 176px;
   overflow-y: auto;
-  overscroll-behavior: contain;
 }
 .bbi-bonus-sublist.has-many {
   min-height: 120px;

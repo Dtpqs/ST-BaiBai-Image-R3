@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import {
   BONUS_BUILTIN_CATEGORIES,
   BONUS_CATEGORY_LABELS,
@@ -48,6 +48,8 @@ type StatusFilter = 'all' | 'enabled' | 'disabled' | 'custom';
 const searchQuery = ref('');
 const statusFilter = ref<StatusFilter>('all');
 const expandedCats = ref<Set<string>>(new Set());
+/** 词库大窗唯一滚动容器引用（用于吸顶收起防跳页） */
+const bodyRef = ref<HTMLElement | null>(null);
 /** 当前展开快捷操作条（全开/全关/编辑/合并/删除）的分类 ID，避免挤压横栏名称 */
 const openMenuCatId = ref<string | null>(null);
 
@@ -206,12 +208,43 @@ function isCatExpanded(catId: string): boolean {
   return expandedCats.value.has(catId);
 }
 
+function findCatSection(bodyEl: HTMLElement, catId: string): HTMLElement | null {
+  for (const el of bodyEl.querySelectorAll<HTMLElement>('section.blm-cat')) {
+    if (el.dataset.catId === catId) return el;
+  }
+  return null;
+}
+
 function toggleCatExpand(catId: string): void {
   if (hasActiveFilter.value) return;
   const next = new Set(expandedCats.value);
-  if (next.has(catId)) next.delete(catId);
+  const collapsing = next.has(catId);
+
+  // 若当前在长分类（如上百条）中途点击吸顶标题收起，记录是否已滚动越过该分类顶边，
+  // 收起后把滚动位置拉回该分类顶部，避免视图突然跳飞到下方其它分类深处。
+  let shouldScrollBack = false;
+  const bodyEl = bodyRef.value;
+  if (collapsing && bodyEl) {
+    const secEl = findCatSection(bodyEl, catId);
+    if (secEl) {
+      const bodyTop = bodyEl.getBoundingClientRect().top;
+      const secTop = secEl.getBoundingClientRect().top;
+      shouldScrollBack = secTop < bodyTop - 1;
+    }
+  }
+
+  if (collapsing) next.delete(catId);
   else next.add(catId);
   expandedCats.value = next;
+
+  if (shouldScrollBack && bodyEl) {
+    nextTick(() => {
+      const secEl = findCatSection(bodyEl, catId);
+      if (!secEl) return;
+      const delta = secEl.getBoundingClientRect().top - bodyEl.getBoundingClientRect().top;
+      bodyEl.scrollTop = Math.max(0, bodyEl.scrollTop + delta - 4);
+    });
+  }
 }
 
 function toggleExpandAll(): void {
@@ -603,8 +636,8 @@ const mergingCatTotalCount = computed(() =>
         </div>
       </div>
 
-      <!-- 核心多层可折叠词库列表 -->
-      <div class="blm-body">
+      <!-- 核心多层可折叠词库列表（单层滚动 + 分类标题吸顶） -->
+      <div ref="bodyRef" class="blm-body">
         <div v-if="!categoryGroups.length" class="blm-empty">
           没有匹配当前搜索或筛选条件的特典词条
         </div>
@@ -612,8 +645,12 @@ const mergingCatTotalCount = computed(() =>
         <section
           v-for="group in categoryGroups"
           :key="group.cat.id"
+          :data-cat-id="group.cat.id"
           class="blm-cat"
-          :class="{ 'is-paused': !group.cat.enabled && !batchMode }"
+          :class="{
+            'is-paused': !group.cat.enabled && !batchMode,
+            'is-open': isCatExpanded(group.cat.id),
+          }"
         >
           <div class="blm-cat-head">
             <input
@@ -703,7 +740,6 @@ const mergingCatTotalCount = computed(() =>
           <ul
             v-if="isCatExpanded(group.cat.id)"
             class="blm-items"
-            :class="{ 'has-many': group.visibleItems.length >= 3 }"
           >
             <li v-if="!group.visibleItems.length" class="blm-item-empty">
               此分类暂无特典词条，点右上角「+」即可添加
@@ -779,9 +815,20 @@ const mergingCatTotalCount = computed(() =>
 .blm-modal {
   width: min(740px, calc(100vw - 24px));
   height: min(86vh, 720px);
+  height: min(86dvh, 720px);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.blm-modal > .bbi-modal-head,
+.blm-modal > .bbi-modal-foot,
+.blm-toolbar,
+.blm-actions,
+.blm-cat-drawer,
+.blm-batch-bar {
+  flex-shrink: 0;
 }
 
 .blm-title-wrap {
@@ -986,13 +1033,15 @@ const mergingCatTotalCount = computed(() =>
 }
 
 .blm-body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding-right: 2px;
+  padding: 0 2px 12px 0;
 }
 
 .blm-empty {
@@ -1007,19 +1056,32 @@ const mergingCatTotalCount = computed(() =>
   border: 1px solid var(--bbi-line);
   border-radius: 9px;
   background: var(--bbi-surface-sunk, rgba(255, 255, 255, 0.02));
-  overflow: hidden;
+  overflow: clip;
 }
 
-.blm-cat.is-paused > .blm-cat-head {
-  opacity: 0.7;
+.blm-cat.is-paused > .blm-cat-head .blm-cat-toggle {
+  opacity: 0.65;
 }
 
 .blm-cat-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 7px 10px;
-  background: color-mix(in srgb, var(--bbi-surface) 88%, transparent);
+  border-radius: 8px 8px 0 0;
+  background: var(--bbi-surface, var(--bbi-bg));
+  backdrop-filter: blur(8px);
+}
+
+.blm-cat-head:last-child {
+  border-radius: 8px;
+}
+
+.blm-cat.is-open > .blm-cat-head {
+  border-bottom: 1px solid var(--bbi-line);
 }
 
 .blm-cat-toggle {
@@ -1153,21 +1215,21 @@ const mergingCatTotalCount = computed(() =>
   background: color-mix(in srgb, #e05252 12%, transparent);
 }
 
+.blm-cat.is-open > .blm-cat-toolbar {
+  border-top: 0;
+}
+
+.blm-cat-toolbar + .blm-items {
+  border-top: 1px solid var(--bbi-line);
+}
+
 .blm-items {
   list-style: none;
   margin: 0;
   padding: 5px 8px 6px 24px;
-  border-top: 1px solid var(--bbi-line);
   display: flex;
   flex-direction: column;
   gap: 3px;
-  max-height: 224px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.blm-items.has-many {
-  min-height: 162px;
 }
 
 .blm-item-empty {
