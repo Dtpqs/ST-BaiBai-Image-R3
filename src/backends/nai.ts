@@ -277,6 +277,11 @@ export interface NaiGenerateValues {
    * 仅当显式为 true 或 prompt 带有漫画模式专属分格锚点时生效，其他模式严格为 false 零干扰。
    */
   comicDirectorMode?: boolean;
+  /**
+   * 是否为画集特典盲盒出图：
+   * 为 true 时绝不触发漫画分镜正向兜底注入，仅按盲盒自身正向词按需放行多格/Q 版负面压制词。
+   */
+  isBonus?: boolean;
 }
 
 /**
@@ -400,7 +405,18 @@ export function fullNegativePrompt(
   return stripChibi ? stripChibiOnlyNegatives(base) : base;
 }
 
+const BONUS_MULTIVIEW_INTENT_RE =
+  /\b(?:multiple\s+views|multiple\s+panels|comic\s+(?:panels?|strip|page|layout)|manga\s+(?:panels?|page|strip)|[234]koma|photo\s+(?:booth|strip)|collage|scrapbook|grid|split\s+screen|overlapping\s+panels|layered\s+panels|borderless\s+panels|diagonal\s+split)\b/i;
+
+function hasBonusMultiViewIntent(values: NaiGenerateValues): boolean {
+  return (
+    BONUS_MULTIVIEW_INTENT_RE.test(values.prompt) ||
+    BONUS_MULTIVIEW_INTENT_RE.test(values.nl ?? '')
+  );
+}
+
 function isEffectiveComicValues(values: NaiGenerateValues): boolean {
+  if (values.isBonus) return false;
   if (values.comicDirectorMode) return true;
   const low = values.prompt.toLowerCase();
   if (low.includes('1.15::comic') || low.includes('1.2::comic')) return true;
@@ -417,7 +433,19 @@ function hasPositiveChibi(values: NaiGenerateValues, nai?: NaiRunConfig): boolea
 }
 
 function needsMultiViewNegativeStrip(values: NaiGenerateValues): boolean {
+  if (values.isBonus) return hasBonusMultiViewIntent(values);
   return isEffectiveComicValues(values) || hasExplicitComicPanelAnchor(values.prompt);
+}
+
+function needsChibiNegativeStrip(
+  values: NaiGenerateValues,
+  nai: NaiRunConfig,
+  stripMultiNeg: boolean,
+): boolean {
+  const artistHasChibi = /\bchibi\b/i.test(naiArtistPrompt(nai));
+  if (artistHasChibi) return true;
+  if (values.isBonus) return hasPositiveChibi(values, nai);
+  return stripMultiNeg && hasPositiveChibi(values, nai);
 }
 
 /**
@@ -432,8 +460,7 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
   const seed = values.seed ?? (nai.seed > 0 ? nai.seed : naiRandomSeed());
   const comicMode = isEffectiveComicValues(values);
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
-  const artistHasChibi = /\bchibi\b/i.test(naiArtistPrompt(nai));
-  const stripChibiNeg = (stripMultiNeg && hasPositiveChibi(values, nai)) || artistHasChibi;
+  const stripChibiNeg = needsChibiNegativeStrip(values, nai, stripMultiNeg);
   const prompt = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
   const negative = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg);
   const skipCfg = skipCfgAboveSigma(width, height, nai.model, nai.varietyBoost);
@@ -721,8 +748,7 @@ export async function generateNaiImage(
 
   const comicMode = isEffectiveComicValues(values);
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
-  const artistHasChibi = /\bchibi\b/i.test(naiArtistPrompt(nai));
-  const stripChibiNeg = (stripMultiNeg && hasPositiveChibi(values, nai)) || artistHasChibi;
+  const stripChibiNeg = needsChibiNegativeStrip(values, nai, stripMultiNeg);
   const finalPos = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
   const finalNeg = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg);
   if (comicMode) {

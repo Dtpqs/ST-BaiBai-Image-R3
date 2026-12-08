@@ -5,7 +5,7 @@ import { generateComfyImage } from '@/backends/comfyui';
 import { generateNaiImage } from '@/backends/nai';
 import { acquireNaiSlot } from '@/floor/genQueue';
 import { activeTagKind, backendStatus, decideSeed, generateImage, tagBlockReason } from '@/generate';
-import { activeNaiEndpoint, activeNaiPlan, newNaiEndpoint, newNaiPlan, settings, type NaiModel } from '@/state/settings';
+import { activeNaiEndpoint, activeNaiPlan, ensureDirectorPresets, newNaiEndpoint, newNaiPlan, setActiveDirectorMode, settings, type NaiModel } from '@/state/settings';
 
 vi.mock('@/backends/nai', async importOriginal => ({
   ...(await importOriginal<typeof import('@/backends/nai')>()),
@@ -417,5 +417,24 @@ describe('comic routing', () => {
     expect(tagBlockReason({}, 'comic')).toContain('当前出图方案是漫画方案');
     expect(tagBlockReason({ kind: 'comic', layout }, 'illustration')).toContain('不是漫画方案');
     expect(tagBlockReason({ kind: 'comic', layout: null }, 'comic')).toContain('格式损坏');
+  });
+
+  it('NAI 漫画分镜导演模式下：正文图仍走 comicDirectorMode，盲盒图严格隔离不继承', async () => {
+    naiReady();
+    const prevMode = ensureDirectorPresets().activeModeId;
+    setActiveDirectorMode('comic');
+    try {
+      await generateImage({ prompt: '1girl, story beat', seed: 10 });
+      const storyValues = vi.mocked(generateNaiImage).mock.calls[0][1];
+      expect(storyValues.comicDirectorMode).toBe(true);
+      expect(storyValues.isBonus).toBeUndefined();
+
+      await generateImage({ prompt: '1girl, bonus portrait', seed: 11, isBonus: true });
+      const bonusValues = vi.mocked(generateNaiImage).mock.calls[1][1];
+      expect(bonusValues.isBonus).toBe(true);
+      expect(bonusValues.comicDirectorMode).toBeUndefined();
+    } finally {
+      setActiveDirectorMode(prevMode);
+    }
   });
 });

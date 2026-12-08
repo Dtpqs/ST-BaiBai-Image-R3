@@ -658,3 +658,71 @@ describe('内置画师串配方(只读、随版本更新、不进 settings)', ()
     expect(isBuiltinNaiArtist('')).toBe(false);
   });
 });
+
+describe('盲盒出图与漫画分镜导演模式物理隔离', () => {
+  const artistWithNeg = {
+    id: 'art_test_neg',
+    name: '测试画师串',
+    prompt: 'artist:test',
+    quality: '',
+    negative: 'lowres, comic, multiple views, split screen, 4koma, collage, chibi, bad anatomy',
+  };
+
+  it('单幅盲盒（isBonus=true）：绝不强塞 comic 分格锚点，且完整保留防分格负面词', () => {
+    const s = nai({ artist: artistWithNeg });
+    const params = buildNaiParameters(s, {
+      prompt: '1girl, rainy night, transparent umbrella',
+      isBonus: true,
+      // 即便误传 comicDirectorMode=true，isBonus 也必须物理挡住
+      comicDirectorMode: true,
+    });
+    const pos = (params.v4_prompt as { caption: { base_caption: string } }).caption.base_caption;
+    const neg = (params.v4_negative_prompt as { caption: { base_caption: string } }).caption.base_caption;
+    expect(pos).not.toMatch(/\bcomic\b/i);
+    expect(pos).not.toMatch(/\bmultiple views\b/i);
+    expect(neg).toContain('comic');
+    expect(neg).toContain('multiple views');
+    expect(neg).toContain('split screen');
+  });
+
+  it('多格连拍盲盒（isBonus=true 且自身含 4koma/photo strip）：不强塞 comic，但按需放行反多格负面词', () => {
+    const s = nai({ artist: artistWithNeg });
+    const params = buildNaiParameters(s, {
+      prompt: '1girl, 4koma, photo strip, cute sticker border',
+      isBonus: true,
+    });
+    const pos = (params.v4_prompt as { caption: { base_caption: string } }).caption.base_caption;
+    const neg = (params.v4_negative_prompt as { caption: { base_caption: string } }).caption.base_caption;
+    expect(pos).not.toMatch(/\bcomic\b/i);
+    expect(neg).not.toContain('4koma');
+    expect(neg).not.toContain('multiple views');
+    expect(neg).toContain('chibi');
+    expect(neg).toContain('bad anatomy');
+  });
+
+  it('Q 版盲盒（isBonus=true 且自身含 chibi + comic sweatdrop）：按需剥离负面 chibi，不误判为多格、保留防分格负面词', () => {
+    const s = nai({ artist: artistWithNeg });
+    const params = buildNaiParameters(s, {
+      prompt: '1girl, chibi, haunted house adventure, comic sweatdrop',
+      isBonus: true,
+    });
+    const neg = (params.v4_negative_prompt as { caption: { base_caption: string } }).caption.base_caption;
+    expect(neg).not.toContain('chibi');
+    expect(neg).toContain('comic');
+    expect(neg).toContain('multiple views');
+  });
+
+  it('正文漫画分镜（非盲盒 + comicDirectorMode=true）：原有补锚点与剥离反分格负面词逻辑 100% 保持原样', () => {
+    const s = nai({ artist: artistWithNeg });
+    const params = buildNaiParameters(s, {
+      prompt: '1girl, dramatic scene',
+      comicDirectorMode: true,
+    });
+    const pos = (params.v4_prompt as { caption: { base_caption: string } }).caption.base_caption;
+    const neg = (params.v4_negative_prompt as { caption: { base_caption: string } }).caption.base_caption;
+    expect(pos).toContain('comic, multiple views, 1girl, dramatic scene');
+    expect(neg).not.toContain('comic');
+    expect(neg).not.toContain('multiple views');
+    expect(neg).toContain('bad anatomy');
+  });
+});

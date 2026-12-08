@@ -56,6 +56,11 @@ export interface GenerateInput {
    */
   comic?: ComicLayout;
   /**
+   * 是否为画集特典盲盒出图。
+   * 为 true 时严格隔离正文导演模式（绝不继承漫画分镜模式的 `comicDirectorMode` 强制分格注入）。
+   */
+  isBonus?: boolean;
+  /**
    * 可选覆盖本次 NAI 出图所用方案（供正文卡片「快捷重Roll（循环K）」按钮使用），
    * 仅作用于这一次出图，绝不改动主出图方案或导演模式。
    */
@@ -252,7 +257,9 @@ export async function generateImage(
     let result: ComfyImageResult;
     let meta: GenerationMeta;
     if (isNai && targetNaiPlan) {
-      const isComicDirector = ensureDirectorPresets().activeModeId === 'comic';
+      // 盲盒出图严格与正文导演模式物理隔离：绝不把漫画分镜模式的强制分格注入套到盲盒上；
+      // 正文卡片（!input.isBonus）路径保持 100% 原样。
+      const isComicDirector = !input.isBonus && ensureDirectorPresets().activeModeId === 'comic';
       const output = await generateNaiImage(
         effectiveNai(targetNaiPlan),
         // characters 原样透传:不支持的模型由 buildNaiParameters 自己滤掉(同一口径
@@ -263,6 +270,7 @@ export async function generateImage(
           characters,
           seed: input.seed,
           size,
+          ...(input.isBonus ? { isBonus: true } : {}),
           ...(isComicDirector ? { comicDirectorMode: true } : {}),
         },
         signal,

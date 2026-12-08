@@ -400,6 +400,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
           nlOn: profile.nl,
           naiCharPrompts: profile.naiCharPrompts,
           cfg: bonusCfg,
+          comicDirectorActive: comicDirectorSnapshot,
         })
       : '';
     const combinedTaskNote = [baseTaskNote, sameRoundTaskNote].filter(Boolean).join('\n\n');
@@ -454,12 +455,14 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
           }
           parsed.plan = candidate;
           if (sameRoundBonus) {
-            // 宽容解析同轮特典：即使副 API 偶发漏写 bonus，也绝不连累正文 images
+            // 宽容解析同轮特典：即使副 API 偶发漏写 bonus，也绝不连累正文 images；
+            // 若本轮正文处于漫画分镜导演模式，对非多格类盲盒自动洗掉副 API 惯性带入的漫画分格词（绝不触碰正文 images）。
             parsed.bonusCards = parseBonusCards(raw, rolledAutoBonus, {
               strict: false,
               lockedSize: profile.lockedSize,
               nlOn: profile.nl,
               cfg: bonusCfg,
+              stripLeakedComicTags: comicDirectorSnapshot,
             });
           }
         };

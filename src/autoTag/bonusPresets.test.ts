@@ -16,6 +16,7 @@ import {
   getBonusCategoryLabel,
   hasIncomingCustomCategories,
   isBuiltinBonusEdited,
+  isMultiPanelBonusPreset,
   listAllBonusCategories,
   listAllBonusPresets,
   listBonusBackupEntries,
@@ -31,6 +32,7 @@ import {
   serializeBonusBackup,
   setBonusPresetEnabled,
   shouldTriggerAutoBonus,
+  stripLeakedDirectorComicTags,
   toggleBonusCategoryEnabled,
   writeBuiltinBonusOverride,
 } from '@/autoTag/bonusPresets';
@@ -745,5 +747,57 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(cfg.allowNsfwInRandom).toBe(true);
     expect(cfg.boxTheme).toBe('orrery');
     expect(cfg.boxSfx).toBe(false);
+  });
+
+  it('同轮漫画分镜导演模式隔离：单幅盲盒自动洗掉泄露分格词，多格盲盒原样放行，指令先保正文分镜再隔离盲盒', () => {
+    // 1. 内置 32 套中仅剪贴簿/四连拍/冬日恋歌多格为多格拼贴类，其余 29 套单幅均不误判
+    const multiIds = BUILTIN_BONUS_PRESETS.filter(p => isMultiPanelBonusPreset(p)).map(p => p.id);
+    expect(multiIds).toEqual(['bn_scrapbook', 'bn_purikura_4cut', 'bn_winter_love_song']);
+
+    // 2. stripLeakedDirectorComicTags 精准剔除漫画分格词、保留画集构图与氛围词
+    expect(
+      stripLeakedDirectorComicTags(
+        '1.15::comic::, multiple panels, asymmetrical layout, ((neon rain cinema)), wong kar-wai lighting, 1girl, transparent umbrella',
+      ),
+    ).toBe('((neon rain cinema)), wong kar-wai lighting, 1girl, transparent umbrella');
+
+    // 3. 同轮同时抽中「重庆森林（单幅）」+「拍立得四连拍（多格）」：单幅洗净，多格原样保留
+    const cinema = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_cinema_still')!;
+    const purikura = BUILTIN_BONUS_PRESETS.find(p => p.id === 'bn_purikura_4cut')!;
+    const raw = JSON.stringify({
+      images: [{ position: 'P1', tag: 'comic, multiple panels, diagonal split, 1girl', size: 'portrait' }],
+      bonus: [
+        {
+          presetId: cinema.id,
+          title: cinema.name,
+          note: '霓虹雨夜定格',
+          size: 'landscape',
+          tag: 'comic, multiple panels, diagonal split, ((cinematic hong kong neon night)), 1girl, film grain',
+        },
+        {
+          presetId: purikura.id,
+          title: purikura.name,
+          note: '四格拍贴留念',
+          size: 'landscape',
+          tag: '4koma, photo strip, multiple views, 2girls, cute sticker frame',
+        },
+      ],
+    });
+    const parsed = parseBonusCards(raw, [cinema, purikura], {
+      strict: false,
+      stripLeakedComicTags: true,
+    });
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].tag).toBe('((cinematic hong kong neon night)), 1girl, film grain');
+    expect(parsed[1].tag).toBe('4koma, photo strip, multiple views, 2girls, cute sticker frame');
+
+    // 4. 同轮指令先锁定正文 100% 遵守当前导演模式，再提醒单幅 bonus 禁止带入分格词
+    const instr = buildSameRoundBonusInstruction([cinema], {
+      nlOn: true,
+      naiCharPrompts: true,
+      comicDirectorActive: true,
+    });
+    expect(instr).toContain('正文 "images" 必须 100% 严格遵守上方全部主系统指令与当前导演模式');
+    expect(instr).toContain('作用域隔离提醒');
   });
 });

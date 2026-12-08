@@ -1402,12 +1402,62 @@ function formatRolledPresetList(
 }
 
 /**
+ * 判断某套盲盒样式本身是否属于多格/连拍/剪贴簿/漫画分格题材。
+ * 若返回 true，说明该盲盒原本就允许分格或拼贴，同轮去毒逻辑 100% 原样放行不误杀。
+ * 注意：不匹配 `comic sweatdrop` 这类单幅漫符特效词，避免把单幅喜剧盲盒误判为多格。
+ */
+const MULTI_PANEL_PRESET_RE =
+  /多格|分格|分镜|连拍|四格|三格|二格|条漫|格漫|漫画分格|漫画分镜|贴纸机|拍贴机|剪贴簿|拼贴|\b(?:comic\s+(?:panels?|strip|page|layout)|manga\s+(?:panels?|page|strip)|panels?|multiple\s+views|multiple\s+panels|[234]koma|photo\s+(?:strip|booth)|collage|scrapbook|grid|split\s+screen)\b/i;
+
+export function isMultiPanelBonusPreset(preset: Pick<BonusPreset, 'id' | 'name' | 'prompt'> | undefined): boolean {
+  if (!preset) return false;
+  return MULTI_PANEL_PRESET_RE.test(`${preset.id} ${preset.name} ${preset.prompt}`);
+}
+
+/** 仅匹配同轮漫画分镜导演模式泄露到单幅盲盒中的纯分格/漫画模板词（完整逗号分段，兼容权重/括号包裹）。 */
+const LEAKED_COMIC_TAG_PATTERNS: readonly RegExp[] = [
+  /^(?:\d+(?:\.\d+)?::)?\s*comic(?:\s+panels?|\s+strip)?\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*manga\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*multiple\s+(?:panels|views)\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*(?:asymmetrical|panel)\s+layout\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*(?:layered|overlapping|borderless)\s+panels\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*(?:diagonal\s+split|split\s+screen)\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*[234]koma\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*(?:chibi\s+inset|zoom\s+layer)\s*(?:::)?$/i,
+  /^(?:\d+(?:\.\d+)?::)?\s*(?:screentones?|halftones?)\s*(?:::)?$/i,
+];
+
+/**
+ * 同轮漫画分镜模式下的轻量去毒：仅从单幅盲盒的 tag 逗号分段中剔除副 API 惯性手滑带入的漫画分格词，
+ * 不动任何人物、场景、光影、材质与画集构图词；若剔除后为空则安全回退原串。
+ */
+export function stripLeakedDirectorComicTags(tag: string): string {
+  const trimmed = tag.trim();
+  if (!trimmed) return trimmed;
+  const kept = trimmed
+    .split(',')
+    .map(part => part.trim())
+    .filter(part => {
+      if (!part) return false;
+      const unwrapped = part.replace(/^[\[{(\s]+|[\]})\s]+$/g, '').trim();
+      return !LEAKED_COMIC_TAG_PATTERNS.some(re => re.test(unwrapped));
+    });
+  return kept.length ? kept.join(', ') : trimmed;
+}
+
+/**
  * 轨道 A（同轮并出）：附加到正文自动 tag 任务的简短指令。
- * 只发已抽中的 1~3 套特典，零冗余，不干扰正文 images 协议。
+ * 只发已抽中的 1~3 套特典，零冗余，不干扰正文 images 协议与当前导演模式。
  */
 export function buildSameRoundBonusInstruction(
   rolledPresets: readonly BonusPreset[],
-  opts: { nlOn: boolean; naiCharPrompts: boolean; cfg?: BonusSettings | null },
+  opts: {
+    nlOn: boolean;
+    naiCharPrompts: boolean;
+    cfg?: BonusSettings | null;
+    /** 本轮正文是否处于 NAI 漫画分镜导演模式（仅用于精准提醒作用域隔离，绝不削弱正文分镜要求） */
+    comicDirectorActive?: boolean;
+  },
 ): string {
   if (!rolledPresets.length) return '';
   const charFieldHint = opts.naiCharPrompts
@@ -1428,12 +1478,18 @@ export function buildSameRoundBonusInstruction(
       .join(',')}}`,
   );
 
+  const hasSingleFrameBonus = rolledPresets.some(p => !isMultiPanelBonusPreset(p));
+  const comicScopeNote =
+    opts.comicDirectorActive && hasSingleFrameBonus
+      ? '（作用域隔离提醒：本轮仅正文 "images" 执行漫画分镜；"bonus" 中凡未注明多格连拍/剪贴簿的样式一律写为完整单幅画集插画，勿向这些单幅 bonus 写入 comic / multiple panels / multiple views 等分格词。）'
+      : '';
+
   return [
     `【附加任务：画集特典盲盒（共 ${rolledPresets.length} 张，与正文插画完全独立）】`,
     `请在本轮输出的同一个 JSON 对象中，除原有 "images" 与 "changes" 之外，额外附带一个 "bonus" 数组（恰好 ${rolledPresets.length} 项，严格按顺序一一对应下方抽中的不同特典样式，禁止把多张写成同一种样式），格式参考：`,
     `"bonus":[${sampleItems.join(',')}]`,
     `编写硬规矩：`,
-    `1. 不得干扰正文 images 的选图、画风与数量；bonus 独立追求极致的画集收藏美感与反差趣味，可适度呼应本楼角色关系与情绪。`,
+    `1. 正文 "images" 必须 100% 严格遵守上方全部主系统指令与当前导演模式（不得因附加 bonus 而丝毫削弱或改变正文的选图、分格、画风与数量）；"bonus" 则完全独立于正文导演模式，仅忠实服从下方各自抽中的特典样式，严禁把正文的漫画分镜、多格切镜或特定视角模板套用到未要求多格的 bonus 条目中。${comicScopeNote}`,
     `2. 对标记为「需换装/形态变身」的特典：必须锁定角色库中的核心辨识度（同人身份、发色发型、瞳色、标志特征），**彻底替换掉原常服**为该特典的精美造型/变身形态，并按题材自然搭配契合的配饰（如耳饰、发饰、围巾、披肩、手套等；未要求戴帽子的题材保持自然发型，勿强行戴帽）。`,
     `3. 提示词采用精细英文长短句结合 NAI 权重语法（如 ((...))、1.3::...::），细节刻画构图、材质、光影与氛围；**严禁宽泛 warm colors（防偏黄）、严禁 split screen / white border、严禁商业商标文字**。`,
     `4. "note" 为 10~22 字优雅克制的中文画册短题记，像实体特典明信片底部的一句题词。`,
@@ -1600,6 +1656,11 @@ export function parseBonusCards(
     nlOn?: boolean;
     castNames?: readonly string[];
     cfg?: BonusSettings | null;
+    /**
+     * 同轮漫画分镜导演模式兜底：为 true 时，对非多格/非漫画类盲盒剥离副 API 惯性泄露的漫画分格词；
+     * 多格/连拍/剪贴簿/漫画题材盲盒一律原样放行。
+     */
+    stripLeakedComicTags?: boolean;
   } = {},
 ): ParsedBonusCard[] {
   const obj = extractFirstJsonObject(raw);
@@ -1682,9 +1743,13 @@ export function parseBonusCards(
     const resolvedCatLabel = isBuiltinBonusCategory(resolvedCat)
       ? undefined
       : getBonusCategoryLabel(opts.cfg, resolvedCat);
+    const finalTag =
+      opts.stripLeakedComicTags && !isMultiPanelBonusPreset(matchedPreset)
+        ? stripLeakedDirectorComicTags(tag)
+        : tag;
 
     cards.push({
-      tag,
+      tag: finalTag,
       nl,
       negative,
       characters,
