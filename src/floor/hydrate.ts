@@ -67,6 +67,29 @@ const CARD_INHERITED_RESET: Record<string, string> = {
   direction: 'ltr',
 };
 
+function ensureCardStylesAttached(shadow: ShadowRoot): void {
+  const sheet = cardStyleSheet();
+  if (sheet) {
+    try {
+      const current = shadow.adoptedStyleSheets;
+      if (!Array.isArray(current) || !current.includes(sheet)) {
+        shadow.adoptedStyleSheets = [sheet];
+      }
+      if (Array.isArray(shadow.adoptedStyleSheets) && shadow.adoptedStyleSheets.includes(sheet)) {
+        return;
+      }
+    } catch {
+      /* 部分 Safari / WebView 环境对 adoptedStyleSheets 赋值异常时自动回退 <style> */
+    }
+  }
+  if (!shadow.querySelector('style[data-bbi-card-style]')) {
+    const style = document.createElement('style');
+    style.setAttribute('data-bbi-card-style', '1');
+    style.textContent = cardStyleTextFallback();
+    shadow.prepend(style);
+  }
+}
+
 /**
  * 备好锚点的 shadow root:挂样式 + 钉死继承属性(幂等)。
  * 锚点每次楼层渲染都是新元素,但 MESSAGE_UPDATED 等事件下也可能复用同一元素,
@@ -74,19 +97,13 @@ const CARD_INHERITED_RESET: Record<string, string> = {
  */
 function ensureShadow(anchor: HTMLElement): ShadowRoot {
   const existing = anchor.shadowRoot;
-  if (existing) return existing;
+  if (existing) {
+    ensureCardStylesAttached(existing);
+    return existing;
+  }
 
   const shadow = anchor.attachShadow({ mode: 'open' });
-  const sheet = cardStyleSheet();
-  if (sheet) {
-    // 全部卡片共享同一个 CSSStyleSheet 对象:N 张卡零重复、零重复解析
-    shadow.adoptedStyleSheets = [sheet];
-  } else {
-    // 老浏览器兜底:每个 shadow 一份 <style>
-    const style = document.createElement('style');
-    style.textContent = cardStyleTextFallback();
-    shadow.appendChild(style);
-  }
+  ensureCardStylesAttached(shadow);
 
   for (const [prop, value] of Object.entries(CARD_INHERITED_RESET)) {
     anchor.style.setProperty(prop, value, 'important');

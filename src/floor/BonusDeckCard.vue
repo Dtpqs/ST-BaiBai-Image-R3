@@ -374,18 +374,51 @@ function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
+let fxResizeRaf = 0;
+
+/**
+ * 同步粒子画布物理像素尺寸（四重防爆守卫，彻底杜绝 Safari 下 33554432px 死循环）：
+ * 1. 只测量宿主容器 rootRef（绝不测量 canvas 自身，切断 canvas -> deck -> ResizeObserver -> canvas 自反馈环）；
+ * 2. 校验 canvas 处于 position:absolute，避免极端样式未就绪时按 dpr 写回属性把文档流撑高；
+ * 3. 对逻辑宽高加硬上限（1200×2000），物理上杜绝指数爆炸；
+ * 4. 像素宽高未变时直接跳过，避免重复触发 ResizeObserver。
+ */
+const FX_MAX_LOGICAL_W = 1200;
+const FX_MAX_LOGICAL_H = 2000;
+const FX_BLEED = 14;
+
 function resizeFxCanvas(): void {
   const canvas = fxCanvasRef.value;
-  if (!canvas) return;
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
+  const host = rootRef.value;
+  if (!canvas || !host) return;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    if (window.getComputedStyle(canvas).position !== 'absolute') return;
+  }
+  const hostRect = host.getBoundingClientRect();
+  if (!hostRect.width || !hostRect.height) return;
+  const logicalW = Math.min(Math.max(1, hostRect.width + FX_BLEED * 2), FX_MAX_LOGICAL_W);
+  const logicalH = Math.min(Math.max(1, hostRect.height + FX_BLEED * 2), FX_MAX_LOGICAL_H);
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  fxW = rect.width;
-  fxH = rect.height;
-  canvas.width = Math.round(fxW * dpr);
-  canvas.height = Math.round(fxH * dpr);
+  const targetW = Math.round(logicalW * dpr);
+  const targetH = Math.round(logicalH * dpr);
+  fxW = logicalW;
+  fxH = logicalH;
+  if (canvas.width !== targetW) canvas.width = targetW;
+  if (canvas.height !== targetH) canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function scheduleResizeFxCanvas(): void {
+  if (typeof requestAnimationFrame !== 'function') {
+    resizeFxCanvas();
+    return;
+  }
+  if (fxResizeRaf) return;
+  fxResizeRaf = requestAnimationFrame(() => {
+    fxResizeRaf = 0;
+    resizeFxCanvas();
+  });
 }
 
 function drawFourPointStar(
@@ -795,7 +828,7 @@ onMounted(() => {
     io.observe(rootRef.value);
   }
   if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
-    ro = new ResizeObserver(() => resizeFxCanvas());
+    ro = new ResizeObserver(() => scheduleResizeFxCanvas());
     ro.observe(rootRef.value);
   }
   ensureLoopRunning();
@@ -803,6 +836,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopLoop();
+  if (fxResizeRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(fxResizeRaf);
+    fxResizeRaf = 0;
+  }
   if (chargeTimer) clearTimeout(chargeTimer);
   if (revealTimer) clearTimeout(revealTimer);
   io?.disconnect();
@@ -816,6 +853,7 @@ onBeforeUnmount(() => {
   <div
     ref="rootRef"
     class="bbi-bonus-deck"
+    style="position: relative;"
     :class="[
       `bbi-bbx--${activeSkin}`,
       {
@@ -827,8 +865,13 @@ onBeforeUnmount(() => {
     ]"
     :data-expanded="expanded ? '1' : ''"
   >
-    <!-- 实时 Canvas 氛围星尘与开盒清透光学特效层（视口外自动休眠 0 消耗） -->
-    <canvas ref="fxCanvasRef" class="bbi-bbx-fx" aria-hidden="true" />
+    <!-- 实时 Canvas 氛围星尘与开盒清透光学特效层（内联绝对定位防样式未就绪时撑高楼层；视口外自动休眠 0 消耗） -->
+    <canvas
+      ref="fxCanvasRef"
+      class="bbi-bbx-fx"
+      style="position: absolute; top: -14px; right: -14px; bottom: -14px; left: -14px; width: calc(100% + 28px); height: calc(100% + 28px); pointer-events: none;"
+      aria-hidden="true"
+    />
 
     <!-- 折叠态：3 款真 3D 立体动态盲盒舞台（零笨重矩形卡感） -->
     <button

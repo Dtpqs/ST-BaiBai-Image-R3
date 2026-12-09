@@ -151,6 +151,23 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(css).toMatch(/\.bbi-bbx-lface\s*\{[^}]*top:\s*0;[^}]*left:\s*0;/s);
   });
 
+  it('防回归：Safari/样式未就绪时 fxCanvas 绝不通过 ResizeObserver 自我撑高至 33554432px', () => {
+    const vueSrc = readFileSync(new URL('../floor/BonusDeckCard.vue', import.meta.url), 'utf8');
+    const css = readFileSync(new URL('../floor/card.css', import.meta.url), 'utf8');
+    const hydrateSrc = readFileSync(new URL('../floor/hydrate.ts', import.meta.url), 'utf8');
+    // 1. 宿主与特效画布具备内联绝对定位兜底
+    expect(vueSrc).toContain('style="position: relative;"');
+    expect(vueSrc).toMatch(/class="bbi-bbx-fx"[\s\S]*?style="position:\s*absolute;/);
+    // 2. resizeFxCanvas 测量宿主 rootRef 而非 canvas 自身，并带硬上限与 absolute 守卫
+    expect(vueSrc).toContain('host.getBoundingClientRect()');
+    expect(vueSrc).not.toContain('canvas.getBoundingClientRect()');
+    expect(vueSrc).toContain('FX_MAX_LOGICAL_H');
+    expect(vueSrc).toContain("position !== 'absolute'");
+    // 3. card.css 展开 inset 简写，hydrate 具备 adoptedStyleSheets 失败自动回退 <style> 兜底
+    expect(css).not.toMatch(/\.bbi-bbx-fx\s*\{[^}]*\binset:/s);
+    expect(hydrateSrc).toContain('data-bbi-card-style');
+  });
+
   it('连续三次单楼抽 2 张时自带冷却与本楼避重，绝不出现 AB/AC/AD 反复撞车', () => {
     const cfg = bonusSettingsDefaults();
     const exclude = new Set<string>();

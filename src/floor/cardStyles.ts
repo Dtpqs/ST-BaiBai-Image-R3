@@ -34,10 +34,18 @@ function buildCss(): string {
  */
 export function cardStyleSheet(): CSSStyleSheet | null {
   if (sheet) return sheet;
-  if (typeof CSSStyleSheet === 'undefined' || !('replaceSync' in CSSStyleSheet.prototype)) return null;
+  if (
+    typeof CSSStyleSheet === 'undefined' ||
+    !('replaceSync' in CSSStyleSheet.prototype) ||
+    typeof ShadowRoot === 'undefined' ||
+    !('adoptedStyleSheets' in ShadowRoot.prototype)
+  ) {
+    return null;
+  }
   try {
     const created = new CSSStyleSheet();
     created.replaceSync(buildCss());
+    if (!created.cssRules || created.cssRules.length === 0) return null;
     sheet = created;
     return sheet;
   } catch {

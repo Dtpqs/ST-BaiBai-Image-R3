@@ -850,7 +850,10 @@
 
 .bbi-bbx-fx {
   position: absolute;
-  inset: -14px;
+  top: -14px;
+  right: -14px;
+  bottom: -14px;
+  left: -14px;
   width: calc(100% + 28px);
   height: calc(100% + 28px);
   pointer-events: none;
@@ -1015,7 +1018,10 @@
 .bbi-bbx-box3d__body {
   display: block;
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   transform-style: preserve-3d;
 }
 
