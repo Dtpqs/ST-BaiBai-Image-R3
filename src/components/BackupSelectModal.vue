@@ -397,6 +397,9 @@ function submit(): void {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  max-height: 98px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .bsm-tab {

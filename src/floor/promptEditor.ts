@@ -2,7 +2,7 @@ import { h, render } from 'vue';
 
 import PromptEditor from '@/floor/PromptEditor.vue';
 import { cancelFloorTags, requestSlotTag } from '@/autoTag/runner';
-import { markForAutoGenerate, consumeAutoGenerate } from '@/floor/autoGenerate';
+import { markForAutoGenerate, consumeAutoGenerate, consumeAutoGenerateSeed } from '@/floor/autoGenerate';
 import { hydrateMessage } from '@/floor/hydrate';
 import { awaitTagPlan, isTagPlanning, runTagPlan } from '@/floor/tagPlanState';
 import { slotKey } from '@/floor/genState';
@@ -55,6 +55,8 @@ export interface PromptEditorOptions {
   configured: boolean;
   /** 这条 tag 不能用当前方案出图的原因(见 generate.ts 的 tagBlockReason);空 = 可以。 */
   blockedReason?: string;
+  /** 当前展示历史图的种子（有值时弹窗提供「锁定原图种子」单次微调勾选）。 */
+  currentSeed?: number | null;
 }
 
 /** 同一时刻只允许一个编辑弹窗,重复调用先关旧的。 */
@@ -92,6 +94,7 @@ async function writeBack(
   at: PromptEditorAt,
   content: ImageTagContent,
   regenerate: boolean,
+  seedOverride?: number,
 ): Promise<boolean> {
   const context = getContext();
   if (!context) {
@@ -108,7 +111,7 @@ async function writeBack(
   // 标记必须挂在写回**之前**:写回即触发重水合、卡片挂载时消费标记(同 autoTag/runner.ts)。
   // force 模式无条件开跑 —— 用户点的就是「重新生成」,即便这条提示词以前出过图。
   if (regenerate) {
-    markForAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq, 'force');
+    markForAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq, 'force', seedOverride);
   }
 
   let result: Awaited<ReturnType<typeof applyMessageText>>;
@@ -128,13 +131,19 @@ async function writeBack(
     );
   } catch (error) {
     // 撤销标记:只取回自己这一枚,不能用 clearAutoGenerateForFloor(会连累同楼兄弟槽位)
-    if (regenerate) consumeAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq);
+    if (regenerate) {
+      consumeAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq);
+      consumeAutoGenerateSeed(at.chatId, at.messageId, at.swipeId, at.seq);
+    }
     toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
     return false;
   }
 
   if (result !== 'saved') {
-    if (regenerate) consumeAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq);
+    if (regenerate) {
+      consumeAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq);
+      consumeAutoGenerateSeed(at.chatId, at.messageId, at.swipeId, at.seq);
+    }
     toastr.warning(failureReason(result), '柏宝绘');
     return false;
   }
@@ -344,6 +353,7 @@ export function openPromptEditor(options: PromptEditorOptions): void {
         historyCount: options.historyCount,
         configured: options.configured,
         blockedReason: options.blockedReason ?? '',
+        currentSeed: options.currentSeed ?? null,
         busy,
         rewriting: isTagPlanning(planKey),
         rewritten,
@@ -353,11 +363,15 @@ export function openPromptEditor(options: PromptEditorOptions): void {
         },
         onRewrite: rewrite,
         onCancelRewrite: () => cancelFloorTags(options.at.messageId),
-        onApply: (value: ImageTagContent, regenerate: boolean) => {
+        onApply: (value: ImageTagContent, regenerate: boolean, lockSeed = false) => {
           if (busy || closing) return;
           busy = true;
           paint();
-          void writeBack({ ...options.at, rawTag }, value, regenerate).then(ok => {
+          const seedOverride =
+            regenerate && lockSeed && typeof options.currentSeed === 'number'
+              ? options.currentSeed
+              : undefined;
+          void writeBack({ ...options.at, rawTag }, value, regenerate, seedOverride).then(ok => {
             busy = false;
             if (ok) close();
             else paint();

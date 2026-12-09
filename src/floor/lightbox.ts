@@ -15,13 +15,33 @@ import Lightbox from '@/floor/Lightbox.vue';
 // 与 index.ts 的 HOST_ID 一致
 const HOST_ID = 'bbi-app-host';
 
+export interface LightboxItem {
+  src: string;
+  favoritePath?: string;
+  /** undefined = 尚未拉取，切到该图时可经 resolvePrompt 按需异步补齐；空串 = 确实无提示词。 */
+  prompt?: string;
+  filename?: string;
+}
+
 export interface LightboxOptions {
   src: string;
   favoritePath?: string;
   prompt?: string;
   filename?: string;
-  /** 提供了才显示删除按钮;点删除先关灯箱再回调。 */
+  /** 提供了才显示删除按钮(单图模式):点删除先关灯箱再回调。 */
   onDelete?: () => void;
+  /**
+   * 多图模式就地删除回调(图库滑图边删废片):
+   * 返回 true 表示用户确认并已成功删除，灯箱会原地摘除该图并顺滑切到下一张(删光才自动关闭)；
+   * 返回 false 表示取消或失败，灯箱保持当前画面不动。
+   */
+  onDeleteItem?: (item: LightboxItem, index: number) => Promise<boolean>;
+  /** 可选多图浏览队列（图库传入当前分组/收藏列表，开启左右滑图、方向键与左上角翻页栏）。 */
+  items?: readonly LightboxItem[];
+  /** 队列初始下标（0-based）。 */
+  initialIndex?: number;
+  /** 切到尚未带提示词的项时按需异步解析提示词。 */
+  resolvePrompt?: (item: LightboxItem) => Promise<string>;
 }
 
 /** 同一时刻只允许一个灯箱,重复调用先关旧的。 */
@@ -49,7 +69,11 @@ export function openLightbox(options: LightboxOptions): void {
       favoritePath: options.favoritePath,
       prompt: options.prompt,
       filename: options.filename,
-      deletable: !!options.onDelete,
+      items: options.items,
+      initialIndex: options.initialIndex,
+      resolvePrompt: options.resolvePrompt,
+      onDeleteItem: options.onDeleteItem,
+      deletable: !!options.onDelete || !!options.onDeleteItem,
       onClose: close,
       onDelete: () => {
         close();

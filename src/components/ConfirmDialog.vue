@@ -94,7 +94,7 @@ function confirm() {
 <style scoped>
 /* 确认弹窗特有样式(基础 .bbi-modal* 在 base.css 全局)。 */
 .bbi-modal-mask-top {
-  z-index: 10002;
+  z-index: 10060;
 }
 .bbi-modal-confirm {
   max-width: 380px;

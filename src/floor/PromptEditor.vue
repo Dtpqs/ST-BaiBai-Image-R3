@@ -34,6 +34,8 @@ const props = defineProps<{
    * 「应用并重新生成」不可点——重写会按当前方案出一条对不上号的 tag,出图则注定被拒。
    */
   blockedReason?: string;
+  /** 当前展示历史图的种子（有值时可勾选「锁定原图种子」仅本次微调重绘）。 */
+  currentSeed?: number | null;
   /** 忙碌中(写回正在进行):禁用底部按钮,避免连点写两次。 */
   busy?: boolean;
   /**
@@ -54,8 +56,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  /** 应用;regenerate=true 表示写回后直接开跑出图。 */
-  (e: 'apply', value: ImageTagContent, regenerate: boolean): void;
+  /** 应用;regenerate=true 表示写回后直接开跑出图;lockSeed=true 表示仅本次重绘锁定原图种子。 */
+  (e: 'apply', value: ImageTagContent, regenerate: boolean, lockSeed: boolean): void;
   /** 请求 AI 重写这一张的提示词(可带用户的指定修改要求;落盘与出图由调用方做,本组件只负责把结果读回草稿)。 */
   (e: 'rewrite', instruction: string): void;
   /** 取消在途的 AI 重写。 */
@@ -66,6 +68,10 @@ const emit = defineEmits<{
 }>();
 
 const rewriteInstruction = ref('');
+const lockSeed = ref(false);
+const hasCurrentSeed = computed(
+  () => typeof props.currentSeed === 'number' && Number.isFinite(props.currentSeed) && props.currentSeed >= 0,
+);
 
 /**
  * 显隐态。**初值必须是 false**:Vue 的 <Transition> 默认不给首次渲染播动画(没有 appear),
@@ -195,7 +201,7 @@ function removeCharacter(index: number): void {
 
 function apply(regenerate: boolean): void {
   if (!canApply.value) return;
-  emit('apply', draft.value, regenerate);
+  emit('apply', draft.value, regenerate, regenerate && lockSeed.value && hasCurrentSeed.value);
 }
 
 function rewrite(): void {
@@ -412,6 +418,18 @@ onBeforeUnmount(() => {
         把提示词改回原样即可全部找回)。
       </p>
 
+      <!-- 锁定原图种子（仅本次「应用并重新生成」生效，绝不改动全局方案或影响其他图片） -->
+      <div v-if="hasCurrentSeed" class="bbi-seed-lock">
+        <label class="bbi-seed-lock__row">
+          <input v-model="lockSeed" type="checkbox" class="bbi-checkbox" />
+          <span class="bbi-seed-lock__title">锁定原图种子</span>
+          <span class="bbi-seed-lock__val">#{{ currentSeed }}</span>
+        </label>
+        <p class="bbi-seed-lock__hint">
+          仅对本次「应用并重新生成」生效，便于保持原图构图与画风微调表情、服饰或细节，不影响其他图片与全局设置。
+        </p>
+      </div>
+
       <p v-if="error" class="bbi-editor-error">{{ error }}</p>
 
       <footer class="bbi-modal-foot">
@@ -545,6 +563,47 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.7;
   color: var(--bbi-danger);
+}
+
+.bbi-seed-lock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: var(--bbi-radius-sm);
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+}
+
+.bbi-seed-lock__row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.bbi-seed-lock__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--bbi-ink);
+}
+
+.bbi-seed-lock__val {
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--bbi-ink-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
+}
+
+.bbi-seed-lock__hint {
+  margin: 0;
+  padding-left: 23px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bbi-ink-muted);
 }
 
 /* 窄屏:角色行改竖排,否则三个输入框挤成条 */

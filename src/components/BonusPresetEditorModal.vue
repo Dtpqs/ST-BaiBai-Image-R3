@@ -17,7 +17,7 @@ const props = defineProps<{
   /** null = 新建自定义特典；非空 = 编辑已有内置或自定义特典 */
   preset: BonusPreset | null;
   isBuiltinEdited?: boolean;
-  /** 动态分类列表（内置 4 大类置顶 + 自定义分类，总计 <= 12） */
+  /** 动态分类列表（内置 4 大类置顶 + 自定义分类，总计 <= 30） */
   categories?: BonusCategoryMeta[];
   /** 新建时预选的分类 ID */
   defaultCategory?: BonusCategory;

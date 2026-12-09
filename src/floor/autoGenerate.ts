@@ -22,6 +22,8 @@ export type AutoGenerateMode = 'auto' | 'force';
 export type AutoGeneratePhase = 'pending' | 'queued' | 'generating' | 'ready' | 'stale' | 'error';
 
 const flags = new Map<string, AutoGenerateMode>();
+/** 一次性显式种子覆盖（仅由提示词编辑弹窗勾选「锁定原图种子」时写入，消费即删绝不污染其它图）。 */
+const seedOverrides = new Map<string, number>();
 
 function key(chatId: string, messageId: number, swipeId: number, seq: number): string {
   return `${chatId}|${messageId}|${swipeId}|${seq}`;
@@ -33,8 +35,15 @@ export function markForAutoGenerate(
   swipeId: number,
   seq: number,
   mode: AutoGenerateMode = 'auto',
+  seedOverride?: number,
 ): void {
-  flags.set(key(chatId, messageId, swipeId, seq), mode);
+  const k = key(chatId, messageId, swipeId, seq);
+  flags.set(k, mode);
+  if (typeof seedOverride === 'number' && Number.isFinite(seedOverride) && seedOverride >= 0) {
+    seedOverrides.set(k, Math.floor(seedOverride));
+  } else {
+    seedOverrides.delete(k);
+  }
 }
 
 /** 消费本槽位的自动生成标记:有则删除并返回其模式(只触发一次),无则 null。 */
@@ -49,6 +58,20 @@ export function consumeAutoGenerate(
   if (mode === undefined) return null;
   flags.delete(k);
   return mode;
+}
+
+/** 消费本槽位的一次性锁定种子覆盖（有则删除并返回，无则 undefined）。 */
+export function consumeAutoGenerateSeed(
+  chatId: string,
+  messageId: number,
+  swipeId: number,
+  seq: number,
+): number | undefined {
+  const k = key(chatId, messageId, swipeId, seq);
+  const seed = seedOverrides.get(k);
+  if (seed === undefined) return undefined;
+  seedOverrides.delete(k);
+  return seed;
 }
 
 /**
@@ -74,9 +97,13 @@ export function clearAutoGenerateForFloor(chatId: string, messageId: number): vo
   for (const k of [...flags.keys()]) {
     if (k.startsWith(prefix)) flags.delete(k);
   }
+  for (const k of [...seedOverrides.keys()]) {
+    if (k.startsWith(prefix)) seedOverrides.delete(k);
+  }
 }
 
 /** 清空全部标记(切聊天 / 删楼后的全量重建时调用)。 */
 export function clearAutoGenerateFlags(): void {
   flags.clear();
+  seedOverrides.clear();
 }

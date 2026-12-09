@@ -9,7 +9,7 @@ import { effectiveOrientation, type Orientation } from '@/backends/size';
 import Icon from '@/components/Icon.vue';
 import { confirmDialog } from '@/components/confirm';
 import { backendStatus, decideSeed, generateImage, tagBlockReason } from '@/generate';
-import { consumeAutoGenerate, shouldAutoGenerate } from '@/floor/autoGenerate';
+import { consumeAutoGenerate, consumeAutoGenerateSeed, shouldAutoGenerate } from '@/floor/autoGenerate';
 import { isCollapsed, setCollapsed } from '@/floor/collapseState';
 import { imageDownloadFileName, saveImageFile } from '@/floor/download';
 import {
@@ -37,6 +37,7 @@ import {
 } from '@/floor/storage';
 import { isTagPlanning } from '@/floor/tagPlanState';
 import { formatGenerationMeta } from '@/generationMeta';
+import { notifyBonusImageGenerated } from '@/public/stampAlbumBridge';
 import {
   activeComfyPreset,
   activeNaiPlan,
@@ -330,7 +331,7 @@ const pendingHint = computed(() => {
 /** 当前绑定的快捷重Roll方案（仅 NAI 渠道生效；未绑定或停用时为 null，卡片不展示该按钮）。 */
 const quickRerollPlan = computed(() => (naiActive.value ? activeQuickRerollPlan() : null));
 
-async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
+async function generate(naiPlanOverride?: NaiPlan, seedOverride?: number): Promise<void> {
   if (busy.value || planning.value || !canGenerate.value) return;
   const slot = key.value;
   const currentHash = hash.value;
@@ -350,11 +351,18 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
   // 本次任务的输入全部就地取值:请求在途时本组件很可能已被重水合销毁
   // (任一兄弟槽位出图都会触发全楼重建),销毁后再读 props 不可靠。
   const job = {
+    chatId: props.chatId,
     messageId: props.messageId,
     swipeId: props.swipeId,
     seq: props.seq,
     tag: props.tag,
     isBonus: !!props.bonus,
+    bonus: props.bonus
+      ? {
+          ...props.bonus,
+          ...(props.bonus.cast ? { cast: [...props.bonus.cast] } : {}),
+        }
+      : null,
     prompt: props.prompt,
     nl: props.nl,
     negative: props.negative,
@@ -372,9 +380,13 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
   let historyId: number | null = null;
 
   try {
-    // 发起时就确定种子(NAI 方案种子 > 0 时用固定值;否则随机),随结果落盘进 extra
+    // 发起时就确定种子(优先采用弹窗勾选的「锁定原图种子」，其次方案固定种子 > 随机),随结果落盘进 extra
     // (entry.seed),历史翻页可查/可复用。口径在 generate.ts,与公开接口同源。
-    const seed = decideSeed(settings.defaultBackend, undefined, planSnapshot);
+    const explicitSeed =
+      typeof seedOverride === 'number' && Number.isFinite(seedOverride) && seedOverride >= 0
+        ? Math.floor(seedOverride)
+        : undefined;
+    const seed = decideSeed(settings.defaultBackend, explicitSeed, planSnapshot);
     // 历史埋点:seed 已定、请求将发,此刻登记。图片本身不进 store(dataURL 会爆内存,
     // 且图随后就落盘进 ST 了)——只留元信息 + 楼层坐标,够回溯「这张图是怎么来的」。
     historyId = safeHistory(() =>
@@ -424,8 +436,37 @@ async function generate(naiPlanOverride?: NaiPlan): Promise<void> {
     // 落盘:图片进 ST 文件系统 + extra 写指针。成功后重水合,
     // 卡片从 extra 恢复为 ready(blob/dataURL 生命周期随之结束)。
     const savedEntry = await saveImageResult(job.messageId, job.swipeId, targetSeq, job.tag, seed, result, meta);
-    if (job.isBonus && ensureBonusSettings().autoFavorite) {
-      setFavoriteImage(savedEntry.path, true);
+    if (job.isBonus) {
+      const autoCollect = !!ensureBonusSettings().autoFavorite;
+      let handledByAlbum = false;
+      if (job.bonus) {
+        const ctxAfter = getContext();
+        const rawFallbackName = ctxAfter?.name2?.trim() || '';
+        const safeFallbackName =
+          rawFallbackName && rawFallbackName.toLowerCase() !== 'sillytavern system' ? rawFallbackName : '';
+        const folderCharMatch = savedEntry.path.match(/\/柏宝绘_([^/]+)\//);
+        const pathCharName = folderCharMatch ? folderCharMatch[1].trim() : '';
+        const characterName =
+          ctxAfter?.chat?.[job.messageId]?.name?.trim() || pathCharName || safeFallbackName || '未命名角色';
+        handledByAlbum = notifyBonusImageGenerated({
+          rawPath: savedEntry.path,
+          character: characterName,
+          chatId: job.chatId || ctxAfter?.getCurrentChatId?.() || null,
+          floor: job.messageId,
+          swipeId: job.swipeId,
+          bonus: job.bonus,
+          prompt: job.tag,
+          seed: savedEntry.seed ?? null,
+          createdAt: savedEntry.createdAt,
+          meta: savedEntry.meta,
+          autoCollect,
+        });
+      }
+      // 方案 A：未安装联动特典集邮册时维持原功能（自动加入图库「已收藏」）；
+      // 已安装集邮册时由集邮册接管自动收录，不再重复占用图库「已收藏」。
+      if (!handledByAlbum && autoCollect) {
+        setFavoriteImage(savedEntry.path, true);
+      }
     }
     result.revoke();
     if (historyId !== null) safeHistory(() => finishImage(historyId!));
@@ -521,6 +562,7 @@ function openEditor(): void {
     historyCount: liveHistory.value.length,
     configured: configured.value,
     blockedReason: blockReason.value,
+    currentSeed: typeof shownEntry.value?.seed === 'number' ? shownEntry.value.seed : null,
   });
 }
 
@@ -596,11 +638,12 @@ onMounted(() => {
   // 未配置后端时不跑(卡片维持 pending,显示配置引导);标记同样已消费掉。
   if (!props.chatId) return;
   const mode = consumeAutoGenerate(props.chatId, props.messageId, props.swipeId, props.seq);
+  const seedOverride = consumeAutoGenerateSeed(props.chatId, props.messageId, props.swipeId, props.seq);
   if (!mode) return;
   if (!shouldAutoGenerate(mode, phase.value)) return;
   // 类型对不上的 tag 静默跳过(卡片上自有提示与整楼重来的入口)
   if (!canGenerate.value) return;
-  void generate();
+  void generate(undefined, seedOverride);
 });
 </script>
 

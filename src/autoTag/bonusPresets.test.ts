@@ -510,7 +510,7 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(historyEntries(remapped, 0, bonusHash, 0, { isBonus: false })).toHaveLength(0);
   });
 
-  it('自定义细化分类：内置4类置顶不可删、含内置严格上限12个、支持合并与安全删除迁移', () => {
+  it('自定义细化分类：内置4类置顶不可删、含内置严格上限30个、支持合并与安全删除迁移', () => {
     const cfg = bonusSettingsDefaults();
     const initialCats = listAllBonusCategories(cfg);
     expect(initialCats.map(c => c.id)).toEqual(['editorial', 'daily', 'au', 'nsfw']);
@@ -520,18 +520,18 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(() => deleteCustomBonusCategory(cfg, 'editorial')).toThrow();
     expect(() => mergeCustomBonusCategory(cfg, 'daily', 'au')).toThrow();
 
-    // 最多建 8 个自定义分类（总计 12）
+    // 最多建 26 个自定义分类（总计 30）
     const createdIds: string[] = [];
     for (let i = 1; i <= MAX_CUSTOM_BONUS_CATEGORIES; i++) {
       const c = createCustomBonusCategory(cfg, {
         name: `自定义${i}`,
         baseCategory: 'au',
-        isNsfw: i === 8,
+        isNsfw: i === MAX_CUSTOM_BONUS_CATEGORIES,
       });
       createdIds.push(c.id);
     }
     expect(listAllBonusCategories(cfg)).toHaveLength(MAX_BONUS_CATEGORIES);
-    // 第 9 个自定义分类（第 13 个总分类）必须被拦下
+    // 第 27 个自定义分类（第 31 个总分类）必须被拦下
     expect(() => createCustomBonusCategory(cfg, { name: '超限分类' })).toThrow();
     // 同名（含内置名）必须被拦下
     expect(() => createCustomBonusCategory(cfg, { name: '画报媒介' })).toThrow();
@@ -641,7 +641,7 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(getBonusCategoryLabel(bonusSettingsDefaults(), gufeng.id, reparsed.bonus?.categoryLabel)).toBe('古风合集');
   });
 
-  it('导入防爆收口阀：默认归入单一分类、快捷归回四大基础类、保留原分类同名合并且不超12上限', () => {
+  it('导入防爆收口阀：默认归入单一分类、快捷归回四大基础类、保留原分类同名合并且不超30上限', () => {
     // 构造一个包含 3 个自定义分类的他人分享包
     const authorCfg = bonusSettingsDefaults();
     const c1 = createCustomBonusCategory(authorCfg, { name: '太太自用A', baseCategory: 'editorial' });
@@ -675,9 +675,9 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(resBase.next.customCategories).toHaveLength(0);
     expect(resBase.next.customPresets.map(p => p.category)).toEqual(['editorial', 'au', 'nsfw']);
 
-    // 策略 3：保留原分类，但本地已有 7 个自定义分类（只剩 1 个空位）-> 最多再建 1 个，超出的 2 个自动回落四大基础类
+    // 策略 3：保留原分类，但本地已占满除 1 个外的所有自定义名额（只剩 1 个空位）-> 最多再建 1 个，超出的 2 个自动回落四大基础类
     const local3 = bonusSettingsDefaults();
-    for (let i = 1; i <= 7; i++) {
+    for (let i = 1; i <= MAX_CUSTOM_BONUS_CATEGORIES - 1; i++) {
       createCustomBonusCategory(local3, { name: `本地${i}`, baseCategory: 'daily' });
     }
     const resKeep = applyBonusBackupImport(local3, incoming, { categoryStrategy: 'keep' });

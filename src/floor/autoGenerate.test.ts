@@ -4,6 +4,7 @@ import {
   clearAutoGenerateFlags,
   clearAutoGenerateForFloor,
   consumeAutoGenerate,
+  consumeAutoGenerateSeed,
   markForAutoGenerate,
   shouldAutoGenerate,
   type AutoGeneratePhase,
@@ -57,6 +58,24 @@ describe('auto generate flags', () => {
     markForAutoGenerate('chat1', 5, 0, 0, 'force');
     expect(consumeAutoGenerate('chat1', 5, 0, 0)).toBe('force');
     expect(consumeAutoGenerate('chat1', 5, 0, 0)).toBe(null);
+  });
+
+  it('stores and consumes a one-shot locked seed override without leaking to other slots', () => {
+    clearAutoGenerateFlags();
+    markForAutoGenerate('chat1', 5, 0, 0, 'force', 123456789);
+    expect(consumeAutoGenerateSeed('chat1', 5, 0, 1)).toBeUndefined();
+    expect(consumeAutoGenerateSeed('chat1', 5, 0, 0)).toBe(123456789);
+    // 一次性消费：第二次读取必须返回 undefined，不污染后续生成
+    expect(consumeAutoGenerateSeed('chat1', 5, 0, 0)).toBeUndefined();
+
+    // 重新标记但不传 seedOverride 时应清掉旧覆盖；清楼也应同步清掉
+    markForAutoGenerate('chat1', 5, 0, 2, 'force', 42);
+    markForAutoGenerate('chat1', 5, 0, 2, 'force');
+    expect(consumeAutoGenerateSeed('chat1', 5, 0, 2)).toBeUndefined();
+
+    markForAutoGenerate('chat1', 5, 0, 3, 'force', 99);
+    clearAutoGenerateForFloor('chat1', 5);
+    expect(consumeAutoGenerateSeed('chat1', 5, 0, 3)).toBeUndefined();
   });
 });
 

@@ -2,8 +2,8 @@
 import { formatBytes } from '@/bytes';
 import Icon from '@/components/Icon.vue';
 import { confirmDialog } from '@/components/confirm';
-import { imageDownloadFileName } from '@/floor/download';
-import { openLightbox } from '@/floor/lightbox';
+import { imageDownloadFileName, saveImageFile } from '@/floor/download';
+import { openLightbox, type LightboxItem } from '@/floor/lightbox';
 import { markImagesMissing, normalizeImagePath } from '@/floor/missingImages';
 import { deleteImageFileOnly, readStore, sidecarPathFor, type BbiImageSidecar } from '@/floor/storage';
 import { formatGenerationMeta, type GenerationMeta } from '@/generationMeta';
@@ -12,6 +12,7 @@ import { getContext } from '@/st/context';
 import { formatPromptText, parseImageTagContent } from '@/st/imageTagRegex';
 import { ARTIST_PREVIEW_FOLDER, listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
 import { isFavoriteImage, removeFavoriteImages, settings } from '@/state/settings';
+import { zipSync } from 'fflate';
 import { computed, onMounted, ref } from 'vue';
 
 /**
@@ -408,8 +409,11 @@ const selectedCount = computed(() => selected.value.size);
 
 function toggleSelecting(): void {
   selecting.value = !selecting.value;
-  // 退出选择态一律清空:留着选中项,下次进来会对着一批不记得为何选中的图按删除
-  if (!selecting.value) selected.value = new Set();
+  // 退出管理态一律清空:留着选中项,下次进来会对着一批不记得为何选中的图按删除
+  if (!selecting.value) {
+    selected.value = new Set();
+    exportMenuOpen.value = false;
+  }
 }
 
 function toggleSelected(image: GalleryImage): void {
@@ -439,10 +443,10 @@ function toggleGroup(group: GalleryGroup): void {
   selected.value = next;
 }
 
-/** 点图:选择态勾选,否则放大。 */
-function onThumbClick(image: GalleryImage): void {
+/** 点图:选择态勾选,否则放大并携带本组全部图片队列以支持左右滑图/方向键切换。 */
+function onThumbClick(image: GalleryImage, group: GalleryGroup): void {
   if (selecting.value) toggleSelected(image);
-  else void open(image);
+  else void open(image, group);
 }
 
 /**
@@ -510,35 +514,250 @@ async function deleteSelected(): Promise<void> {
 }
 
 function unfavoriteSelected(): void {
-  if (!selectedCount.value || deleting.value) return;
+  if (!selectedCount.value || deleting.value || exporting.value) return;
   const count = removeFavoriteImages(selected.value);
   selected.value = new Set();
+  exportMenuOpen.value = false;
   selecting.value = false;
   if (count) toastr.success(`已取消收藏 ${count} 张图片`, '图库');
+}
+
+/** 管理态导出：1 张直接下原图；多张在操作条内展开轻量两选一（打包 ZIP / 逐张原图）。 */
+const exporting = ref(false);
+const exportProgress = ref('');
+const exportMenuOpen = ref(false);
+
+interface SelectedExportItem {
+  groupName: string;
+  image: GalleryImage;
+}
+
+function collectSelectedForExport(): SelectedExportItem[] {
+  const out: SelectedExportItem[] = [];
+  for (const group of tabGroups.value) {
+    for (const image of group.images) {
+      if (selected.value.has(image.key)) {
+        out.push({ groupName: group.name, image });
+      }
+    }
+  }
+  return out;
+}
+
+function sanitizeZipSegment(raw: string, fallback: string): string {
+  const cleaned = raw.trim().replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_');
+  return cleaned || fallback;
+}
+
+function onDownloadButtonClick(): void {
+  if (!selectedCount.value || deleting.value || exporting.value) return;
+  const picked = collectSelectedForExport();
+  if (!picked.length) return;
+  if (picked.length === 1) {
+    saveImageFile(picked[0].image.src, picked[0].image.download);
+    toastr.success('已开始下载原图', '图库');
+    return;
+  }
+  exportMenuOpen.value = !exportMenuOpen.value;
+}
+
+async function exportSelectedAsZip(): Promise<void> {
+  if (exporting.value || deleting.value) return;
+  const picked = collectSelectedForExport();
+  if (!picked.length) return;
+
+  exportMenuOpen.value = false;
+  exporting.value = true;
+  exportProgress.value = `0/${picked.length}`;
+  try {
+    const entries: Record<string, Uint8Array> = {};
+    const usedPaths = new Set<string>();
+    const groupNames = new Set<string>();
+    let done = 0;
+    let failed = 0;
+
+    await mapLimit(picked, REQUEST_CONCURRENCY, async ({ groupName, image }) => {
+      try {
+        const resp = await fetch(image.src);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const folder = sanitizeZipSegment(groupName, '未分组');
+        groupNames.add(folder);
+        const baseName = sanitizeZipSegment(image.download || image.file, 'image.png');
+        let relPath = `${folder}/${baseName}`;
+        if (usedPaths.has(relPath)) {
+          const dot = baseName.lastIndexOf('.');
+          const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
+          const ext = dot > 0 ? baseName.slice(dot) : '';
+          let n = 2;
+          while (usedPaths.has(`${folder}/${stem}_${n}${ext}`)) n++;
+          relPath = `${folder}/${stem}_${n}${ext}`;
+        }
+        usedPaths.add(relPath);
+        entries[relPath] = bytes;
+      } catch (err) {
+        failed++;
+        console.warn('[柏宝绘] 打包图库图片失败', image.key, err);
+      } finally {
+        done++;
+        exportProgress.value = `${done}/${picked.length}`;
+      }
+    });
+
+    const packedCount = usedPaths.size;
+    if (!packedCount) {
+      toastr.error('所选图片均读取失败，未能生成压缩包', '图库');
+      return;
+    }
+
+    // PNG/JPG 本身已压缩，level:0 零压缩既保持同样体积，手机打包几十张也能秒出不卡内存
+    const zipBytes = zipSync(entries, { level: 0 });
+    const blob = new Blob([zipBytes as unknown as BlobPart], { type: 'application/zip' });
+    const url = URL.createObjectURL(blob);
+    const today = new Date().toISOString().slice(0, 10);
+    const label =
+      groupNames.size === 1
+        ? [...groupNames][0]
+        : subTab.value === 'favorites'
+          ? '已收藏'
+          : '图库';
+    const zipName = `柏宝绘_${label}_${today}.zip`;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = zipName;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+
+    if (failed) {
+      toastr.warning(`已打包下载 ${packedCount} 张图片（${failed} 张读取失败已跳过）`, '图库');
+    } else {
+      toastr.success(`已打包下载 ${packedCount} 张图片（${zipName}）`, '图库');
+    }
+  } finally {
+    exporting.value = false;
+    exportProgress.value = '';
+  }
+}
+
+async function exportSelectedAsFiles(): Promise<void> {
+  if (exporting.value || deleting.value) return;
+  const picked = collectSelectedForExport();
+  if (!picked.length) return;
+
+  exportMenuOpen.value = false;
+  exporting.value = true;
+  exportProgress.value = `0/${picked.length}`;
+  try {
+    for (let i = 0; i < picked.length; i++) {
+      saveImageFile(picked[i].image.src, picked[i].image.download);
+      exportProgress.value = `${i + 1}/${picked.length}`;
+      if (i + 1 < picked.length) {
+        await new Promise(resolve => setTimeout(resolve, 220));
+      }
+    }
+    toastr.success(`已依次触发 ${picked.length} 张原图下载`, '图库');
+  } finally {
+    exporting.value = false;
+    exportProgress.value = '';
+  }
+}
+
+/**
+ * 在图库大图灯箱中边滑边删废片：二次确认（topLayer 盖在灯箱之上）→ 删磁盘 + 标记缺失 + 原地摘除列表。
+ * 返回 true 让灯箱直接顺滑切到下一张，无需关闭重开。
+ */
+async function deleteSingleFromLightbox(item: LightboxItem): Promise<boolean> {
+  const key = item.favoritePath || item.src;
+  const ok = await confirmDialog({
+    title: '删除这张图片',
+    text:
+      '将从磁盘删除这张图片及其提示词侧写文件，无法恢复。\n\n' +
+      '聊天记录不会被改动：楼层卡片会显示「图片文件已删除」并退回可重新生成的状态。',
+    confirmText: '删除',
+    tone: 'danger',
+  });
+  if (!ok) return false;
+  try {
+    await deleteImageFileOnly(key);
+    markImagesMissing([key]);
+    groups.value = groups.value
+      .map(group => ({ ...group, images: group.images.filter(image => image.key !== key) }))
+      .filter(group => group.images.length > 0);
+    if (selected.value.has(key)) {
+      const nextSel = new Set(selected.value);
+      nextSel.delete(key);
+      selected.value = nextSel;
+    }
+    if (sizes.value.has(key)) {
+      const nextSizes = new Map(sizes.value);
+      nextSizes.delete(key);
+      sizes.value = nextSizes;
+    }
+    toastr.success('已删除这张图片', '图库');
+    return true;
+  } catch (err) {
+    console.warn('[柏宝绘] 灯箱删除图片失败', key, err);
+    toastr.error('删除图片失败，详情见控制台', '图库');
+    return false;
+  }
 }
 
 /** 正在取侧写的那张图(点击后到灯箱打开之间,给个转圈别让人以为没点上)。 */
 const pending = ref('');
 
+async function resolvePromptForKey(key: string): Promise<string> {
+  const cached = promptCache.value.get(key);
+  if (cached !== undefined) return cached ?? '';
+  const fetched = await fetchSidecarPrompt(key);
+  // null 也要落缓存:记住「这张确实没有」,免得每次点/滑图都再打一轮 404
+  promptCache.value = new Map(promptCache.value).set(key, fetched);
+  return fetched ?? '';
+}
+
 /**
- * 点图:先备好提示词再开灯箱。
- *
- * 必须**先 await 再 openLightbox**:灯箱是命令式 h() 渲染的一次性组件,
- * props 不是响应式的,晚到的提示词补不进去。
+ * 点图:先备好当前图的提示词再开灯箱，同时传入本组全部图片队列供左右滑图 / 键盘方向键切换，
+ * 切到尚未拉过侧写的图片时经 resolvePrompt 按需异步补拉。
  */
-async function open(image: GalleryImage): Promise<void> {
-  let prompt = promptCache.value.get(image.key);
-  if (prompt === undefined) {
+async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
+  let prompt: string;
+  if (promptCache.value.get(image.key) === undefined) {
     pending.value = image.key;
     try {
-      prompt = await fetchSidecarPrompt(image.key);
-      // null 也要落缓存:记住「这张确实没有」,免得每次点都再打一轮 404
-      promptCache.value = new Map(promptCache.value).set(image.key, prompt);
+      prompt = await resolvePromptForKey(image.key);
     } finally {
       pending.value = '';
     }
+  } else {
+    prompt = promptCache.value.get(image.key) ?? '';
   }
-  openLightbox({ src: image.src, favoritePath: image.key, filename: image.download, prompt: prompt ?? '' });
+
+  const items: LightboxItem[] = group.images.map(img => {
+    const cached = promptCache.value.get(img.key);
+    return {
+      src: img.src,
+      favoritePath: img.key,
+      filename: img.download,
+      ...(cached !== undefined ? { prompt: cached ?? '' } : {}),
+    };
+  });
+  const initialIndex = Math.max(
+    0,
+    group.images.findIndex(img => img.key === image.key),
+  );
+
+  openLightbox({
+    src: image.src,
+    favoritePath: image.key,
+    filename: image.download,
+    prompt,
+    items,
+    initialIndex,
+    resolvePrompt: item => resolvePromptForKey(item.favoritePath || item.src),
+    onDeleteItem: item => deleteSingleFromLightbox(item),
+  });
 }
 </script>
 
@@ -579,11 +798,11 @@ async function open(image: GalleryImage): Promise<void> {
         :class="{ 'is-on': selecting }"
         type="button"
         :disabled="!tabGroups.length"
-        :title="selecting ? '退出选择' : '选择图片以批量管理'"
+        :title="selecting ? '退出管理' : '管理图片（按角色或挑选下载 / 删除）'"
         @click="toggleSelecting"
       >
         <Icon :name="selecting ? 'close' : 'checklist'" />
-        {{ selecting ? '退出选择' : '选择' }}
+        {{ selecting ? '退出管理' : '管理' }}
       </button>
       <span class="gal-count">
         {{ tabGroups.length }} 位角色 · {{ totalImages }} 张<template v-if="totalSizeText && subTab === 'all'">
@@ -592,36 +811,69 @@ async function open(image: GalleryImage): Promise<void> {
       </span>
     </div>
 
-    <!-- 选择态操作条:紧跟工具条、sticky 吸顶。 -->
+    <!-- 管理态操作条:紧跟工具条、sticky 吸顶。按角色整组勾选或逐张挑选后可一键导出或删除。 -->
     <div v-if="selecting" class="gal-actionbar">
-      <span class="gal-actionbar-count">已选 {{ selectedCount }} 张</span>
-      <button
-        class="bbi-btn bbi-btn-sm"
-        type="button"
-        :disabled="!selectedCount || deleting"
-        @click="selected = new Set()"
-      >
-        清空
-      </button>
-      <button
-        v-if="subTab === 'favorites'"
-        class="bbi-btn bbi-btn-sm"
-        type="button"
-        :disabled="!selectedCount || deleting"
-        @click="unfavoriteSelected"
-      >
-        <Icon name="star" />
-        取消收藏
-      </button>
-      <button
-        class="bbi-btn bbi-btn-sm bbi-btn-danger"
-        type="button"
-        :disabled="!selectedCount || deleting"
-        @click="deleteSelected"
-      >
-        <Icon name="trash" />
-        {{ deleting ? '删除中…' : '删除' }}
-      </button>
+      <div class="gal-actionbar-main">
+        <span class="gal-actionbar-count">已选 {{ selectedCount }} 张</span>
+        <button
+          class="bbi-btn bbi-btn-sm"
+          type="button"
+          :disabled="!selectedCount || deleting || exporting"
+          @click="selected = new Set(); exportMenuOpen = false"
+        >
+          清空
+        </button>
+        <button
+          v-if="subTab === 'favorites'"
+          class="bbi-btn bbi-btn-sm"
+          type="button"
+          :disabled="!selectedCount || deleting || exporting"
+          @click="unfavoriteSelected"
+        >
+          <Icon name="star" />
+          取消收藏
+        </button>
+        <button
+          class="bbi-btn bbi-btn-sm gal-download-btn"
+          :class="{ 'is-on': exportMenuOpen }"
+          type="button"
+          :disabled="!selectedCount || deleting || exporting"
+          :title="selectedCount === 1 ? '直接下载这张原图' : '导出所选图片（打包 ZIP 或逐张原图）'"
+          @click="onDownloadButtonClick"
+        >
+          <Icon name="download" />
+          {{ exporting ? `导出中 ${exportProgress}` : '下载' }}
+        </button>
+        <button
+          class="bbi-btn bbi-btn-sm bbi-btn-danger"
+          type="button"
+          :disabled="!selectedCount || deleting || exporting"
+          @click="deleteSelected"
+        >
+          <Icon name="trash" />
+          {{ deleting ? '删除中…' : '删除' }}
+        </button>
+      </div>
+      <div v-if="exportMenuOpen && selectedCount > 1" class="gal-export-strip">
+        <button
+          class="bbi-btn bbi-btn-sm bbi-btn-primary"
+          type="button"
+          :disabled="exporting"
+          @click="exportSelectedAsZip"
+        >
+          <Icon name="download" />
+          打包 ZIP（推荐）
+        </button>
+        <button
+          class="bbi-btn bbi-btn-sm"
+          type="button"
+          :disabled="exporting"
+          @click="exportSelectedAsFiles"
+        >
+          逐张下载原图
+        </button>
+        <span class="gal-export-hint">按角色分文件夹打包；多张原图在手机端可能被浏览器拦截</span>
+      </div>
     </div>
 
     <p v-if="partialFailed" class="gal-warn">
@@ -709,7 +961,7 @@ async function open(image: GalleryImage): Promise<void> {
                     type="button"
                     :title="selecting ? image.file : `放大 ${image.file}`"
                     :aria-pressed="selecting ? selected.has(image.key) : undefined"
-                    @click="onThumbClick(image)"
+                    @click="onThumbClick(image, group)"
                   >
                     <img class="gal-img" :src="image.src" :alt="`${group.name} 的生成图`" loading="lazy" />
                     <span
@@ -1168,7 +1420,7 @@ async function open(image: GalleryImage): Promise<void> {
   top: calc(-1 * var(--bbi-page-pad));
   z-index: 2;
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
   padding: 10px 12px;
@@ -1177,6 +1429,29 @@ async function open(image: GalleryImage): Promise<void> {
   /* 不透明底:下面是缩略图网格,半透明会把图透上来,数字读不清 */
   background: var(--bbi-surface);
   box-shadow: 0 6px 18px -14px var(--bbi-overlay);
+}
+.gal-actionbar-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gal-download-btn.is-on {
+  border-color: var(--bbi-accent);
+  color: var(--bbi-accent);
+  background: var(--bbi-surface-2);
+}
+.gal-export-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--bbi-line);
+}
+.gal-export-hint {
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
 }
 .gal-actionbar-count {
   flex: 1 1 auto;

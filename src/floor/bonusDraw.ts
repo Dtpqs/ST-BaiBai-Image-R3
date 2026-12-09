@@ -13,6 +13,8 @@ let closeCurrent: (() => void) | null = null;
 export interface OpenBonusDrawOptions {
   /** 后台生成状态变化回调（供楼层礼盒按钮同步显示转圈进度） */
   onRunningChange?: (running: boolean) => void;
+  /** 预选指定的特典词条 id（由联动集邮册发起「补抽这一款」时传入） */
+  initialPresetId?: string;
 }
 
 /** 命令式挂载楼层「画集特典盲盒」开盒弹窗到主插件 shadow root，隔离 ST 全局样式。 */
@@ -70,6 +72,7 @@ export function openBonusDrawModal(floor: number, opts: OpenBonusDrawOptions = {
         floorText,
         busy: false,
         closing,
+        initialPresetId: opts.initialPresetId,
         onClose: close,
         onSubmit: payload => {
           if (submitted) return;

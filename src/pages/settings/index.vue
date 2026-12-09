@@ -62,6 +62,7 @@ import DirectorThinkingEditorModal from '@/components/DirectorThinkingEditorModa
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
+import { openRegisteredStampAlbum, stampAlbumState } from '@/public/stampAlbumBridge';
 import {
   BACKENDS,
   DEFAULT_JAILBREAK_PROMPT,
@@ -806,12 +807,41 @@ function isSettingsBonusCatExpanded(catId: string): boolean {
   return bonusExpandedCats.value.has(catId);
 }
 
+const bonusTreeRef = ref<HTMLElement | null>(null);
+
+function findSettingsBonusSection(treeEl: HTMLElement, catId: string): HTMLElement | null {
+  for (const el of treeEl.querySelectorAll<HTMLElement>('section.bbi-bonus-cat')) {
+    if (el.dataset.catId === catId) return el;
+  }
+  return null;
+}
+
 function toggleSettingsBonusCatExpand(catId: string): void {
   if (bonusSearchQuery.value.trim()) return;
   const next = new Set(bonusExpandedCats.value);
-  if (next.has(catId)) next.delete(catId);
+  const collapsing = next.has(catId);
+
+  let shouldScrollBack = false;
+  const treeEl = bonusTreeRef.value;
+  if (collapsing && treeEl) {
+    const secEl = findSettingsBonusSection(treeEl, catId);
+    if (secEl) {
+      shouldScrollBack = secEl.getBoundingClientRect().top < treeEl.getBoundingClientRect().top - 1;
+    }
+  }
+
+  if (collapsing) next.delete(catId);
   else next.add(catId);
   bonusExpandedCats.value = next;
+
+  if (shouldScrollBack && treeEl) {
+    nextTick(() => {
+      const secEl = findSettingsBonusSection(treeEl, catId);
+      if (!secEl) return;
+      const delta = secEl.getBoundingClientRect().top - treeEl.getBoundingClientRect().top;
+      treeEl.scrollTop = Math.max(0, treeEl.scrollTop + delta - 4);
+    });
+  }
 }
 
 function isSettingsBonusCatChecked(g: SettingsBonusCategoryGroup): boolean {
@@ -1407,6 +1437,32 @@ async function confirmUpdate() {
           独立于正文的盲盒特典画片（内置 32 套画报媒介 / 趣味日常 / AU 变身 / 私密限定词库，可自由增删改）。触发时由前端随机抽签并自动避重，只把抽中的 1～3 套发给副 API，省额度兼容快速模型；也可随时在任意楼层点礼盒按钮手动生成盲盒。
         </p>
 
+        <!-- 仅当独立「特典集邮册」插件已安装并完成握手后显现，未安装时完全隐藏 -->
+        <div v-if="stampAlbumState.connected" class="bbi-stamp-album-bar">
+          <div class="bbi-stamp-album-bar__info">
+            <span class="bbi-stamp-album-bar__icon" aria-hidden="true">
+              <Icon name="stamp" :size="16" />
+            </span>
+            <div class="bbi-stamp-album-bar__text">
+              <span class="bbi-stamp-album-bar__title">{{ stampAlbumState.name || '特典集邮册' }}</span>
+              <span v-if="stampAlbumState.badge" class="bbi-stamp-album-bar__meta">
+                已解锁 {{ stampAlbumState.badge.unlockedCount }} / {{ stampAlbumState.badge.totalCount }} 款
+                <template v-if="typeof stampAlbumState.badge.totalImages === 'number'">
+                  · 共 {{ stampAlbumState.badge.totalImages }} 张
+                </template>
+              </span>
+              <span v-else class="bbi-stamp-album-bar__meta">已联动独立特典集邮册，点右侧直达翻阅</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="bbi-btn bbi-btn-primary bbi-btn-sm bbi-stamp-album-bar__btn"
+            @click="openRegisteredStampAlbum()"
+          >
+            打开集邮册
+          </button>
+        </div>
+
         <div class="bbi-select-row">
           <span class="bbi-field-label">自动触发模式</span>
           <BbiSelect v-model="bonusModeSel" :options="BONUS_TRIGGER_MODES" aria-label="画集特典自动触发模式" />
@@ -1454,9 +1510,18 @@ async function confirmUpdate() {
         </div>
 
         <label class="bbi-switch-row">
-          <span class="bbi-field-label">特典图片生成后自动加入图库「已收藏」</span>
+          <span class="bbi-field-label">
+            {{
+              stampAlbumState.connected
+                ? '特典图片生成后自动加入集邮册'
+                : '特典图片生成后自动加入图库「已收藏」'
+            }}
+          </span>
           <input v-model="bonusSettings.autoFavorite" type="checkbox" class="bbi-checkbox" />
         </label>
+        <p v-if="stampAlbumState.connected" class="bbi-field-hint">
+          已联动「{{ stampAlbumState.name || '特典集邮册' }}」：开启后出图将自动收录至集邮册，不再重复占用图库「已收藏」（单张仍可在楼层卡片手动点星收藏）。
+        </p>
 
         <div class="bbi-select-row">
           <span class="bbi-field-label">盲盒 3D 外观皮肤</span>
@@ -1505,13 +1570,17 @@ async function confirmUpdate() {
           />
         </div>
 
-        <div class="bbi-bonus-tree">
+        <div ref="bonusTreeRef" class="bbi-bonus-tree">
           <p v-if="!bonusCategoryGroups.length" class="bbi-bonus-empty">没有匹配的特典词条</p>
           <section
             v-for="group in bonusCategoryGroups"
             :key="group.cat.id"
+            :data-cat-id="group.cat.id"
             class="bbi-bonus-cat"
-            :class="{ 'is-paused': !group.cat.enabled }"
+            :class="{
+              'is-paused': !group.cat.enabled,
+              'is-open': isSettingsBonusCatExpanded(group.cat.id),
+            }"
           >
             <div class="bbi-bonus-cat-row">
               <input
@@ -1547,7 +1616,6 @@ async function confirmUpdate() {
             <ul
               v-if="isSettingsBonusCatExpanded(group.cat.id)"
               class="bbi-bonus-sublist"
-              :class="{ 'has-many': group.visibleItems.length >= 3 }"
             >
               <li v-if="!group.visibleItems.length" class="bbi-bonus-subempty">暂无词条</li>
               <li
@@ -2388,12 +2456,13 @@ async function confirmUpdate() {
   font-size: 12px;
 }
 .bbi-bonus-tree {
+  position: relative;
   max-height: 400px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding-right: 2px;
+  padding: 0 2px 6px 0;
 }
 .bbi-bonus-empty {
   margin: 0;
@@ -2407,16 +2476,28 @@ async function confirmUpdate() {
   border: 1px solid var(--bbi-line);
   border-radius: 8px;
   background: var(--bbi-surface-2);
-  overflow: hidden;
+  overflow: clip;
 }
-.bbi-bonus-cat.is-paused > .bbi-bonus-cat-row {
-  opacity: 0.68;
+.bbi-bonus-cat.is-paused > .bbi-bonus-cat-row .bbi-bonus-cat-toggle {
+  opacity: 0.65;
 }
 .bbi-bonus-cat-row {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 7px;
   padding: 6px 9px;
+  border-radius: 7px 7px 0 0;
+  background: var(--bbi-surface-2, var(--bbi-surface));
+  backdrop-filter: blur(8px);
+}
+.bbi-bonus-cat-row:last-child {
+  border-radius: 7px;
+}
+.bbi-bonus-cat.is-open > .bbi-bonus-cat-row {
+  border-bottom: 1px solid var(--bbi-line);
 }
 .bbi-bonus-cat-toggle {
   flex: 1 1 auto;
@@ -2471,16 +2552,10 @@ async function confirmUpdate() {
   list-style: none;
   margin: 0;
   padding: 4px 6px 5px 22px;
-  border-top: 1px solid var(--bbi-line);
   background: var(--bbi-surface);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 176px;
-  overflow-y: auto;
-}
-.bbi-bonus-sublist.has-many {
-  min-height: 120px;
 }
 .bbi-bonus-subempty {
   padding: 6px 4px;
@@ -3215,6 +3290,59 @@ async function confirmUpdate() {
   width: 100%;
   background: var(--bbi-surface);
   box-shadow: var(--bbi-shadow);
+}
+
+.bbi-stamp-album-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin: 4px 0 6px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--bbi-accent) 28%, var(--bbi-border));
+  background: color-mix(in srgb, var(--bbi-accent) 7%, var(--bbi-surface-2, var(--bbi-surface)));
+}
+.bbi-stamp-album-bar__info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.bbi-stamp-album-bar__icon {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 14%, transparent);
+}
+.bbi-stamp-album-bar__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.bbi-stamp-album-bar__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bbi-text);
+  line-height: 1.3;
+}
+.bbi-stamp-album-bar__meta {
+  font-size: 11.5px;
+  color: var(--bbi-muted);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bbi-stamp-album-bar__btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 /* ============ 移动端:折叠区内部正文整体收一号,与窄屏标题节奏统一 ============ */

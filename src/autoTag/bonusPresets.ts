@@ -25,8 +25,8 @@ export type BonusApiMode = 'same_round' | 'separate_round';
 export type BonusBoxTheme = 'random' | 'cube' | 'gacha' | 'orrery';
 
 export const BONUS_BUILTIN_CATEGORIES: readonly BonusBuiltinCategory[] = ['editorial', 'daily', 'au', 'nsfw'];
-/** 分类总数硬上限（含 4 个内置基础大类，最多再新建 8 个自定义细化分类，防分类爆炸） */
-export const MAX_BONUS_CATEGORIES = 12;
+/** 分类总数硬上限（含 4 个内置基础大类，最多再新建 26 个自定义细化分类，防分类失控） */
+export const MAX_BONUS_CATEGORIES = 30;
 export const MAX_CUSTOM_BONUS_CATEGORIES = MAX_BONUS_CATEGORIES - BONUS_BUILTIN_CATEGORIES.length;
 
 export const BONUS_BOX_THEMES: { value: BonusBoxTheme; label: string }[] = [
@@ -122,7 +122,7 @@ export interface BonusSettings {
   builtinOverrides: Record<string, Partial<Omit<BonusPreset, 'id' | 'builtin'>>>;
   /** 用户自定义新增的特典词条 */
   customPresets: BonusPreset[];
-  /** 用户自定义细化分类（最多 8 个；加上内置 4 大类总计上限 12 个） */
+  /** 用户自定义细化分类（最多 26 个；加上内置 4 大类总计上限 30 个） */
   customCategories: BonusCustomCategory[];
   /** 分类级总开关：记录暂停参与全池随机抽签的分类 ID（保留组内单条 enabled 勾选记忆） */
   disabledCategories: string[];
@@ -696,7 +696,7 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
   };
 }
 
-/* ============ 分类列表、开关与增删改合并工具（内置 4 置顶 + 自定义最多 8 = 总上限 12） ============ */
+/* ============ 分类列表、开关与增删改合并工具（内置 4 置顶 + 自定义最多 26 = 总上限 30） ============ */
 
 /** 列出全部有效分类：前 4 位固定为内置基础大类（不可删），后接用户自定义分类（总计 <= 12）。 */
 export function listAllBonusCategories(cfg?: BonusSettings | null): BonusCategoryMeta[] {
@@ -1802,7 +1802,7 @@ export interface BonusBackupEntry {
 
 export type BonusImportMode = 'merge' | 'replace';
 export type BonusDuplicateStrategy = 'overwrite' | 'skip' | 'copy';
-/** 导入防爆分类策略：single=收口归入单一分类，base=归回四大基础类，keep=保留原分类(同名合并且不超12上限) */
+/** 导入防爆分类策略：single=收口归入单一分类，base=归回四大基础类，keep=保留原分类(同名合并且不超30上限) */
 export type BonusImportCategoryStrategy = 'single' | 'base' | 'keep';
 
 export interface BonusImportSummary {
@@ -2037,7 +2037,7 @@ export function parseBonusBackup(jsonText: string, currentChannelId = ''): Bonus
  * 将解析好的盲盒词库合入当前本地配置：
  * - **永远不动本地个人设置**（mode / probability / countPerFloor / apiMode / channelId / autoFavorite / allowNsfwInRandom / boxTheme / boxSfx / disabledCategories 全部原样保留）；
  * - 支持增量合并（merge）与全量覆盖（replace），支持同名覆盖 / 跳过 / 另存副本与逐条勾选；
- * - 内置**分类防爆收口阀**：支持归入单一分类（single）、归回四大基础类（base）、保留原分类（keep，同名自动合并且严格不超 12 个分类上限）。
+ * - 内置**分类防爆收口阀**：支持归入单一分类（single）、归回四大基础类（base）、保留原分类（keep，同名自动合并且严格不超 30 个分类上限）。
  */
 export function applyBonusBackupImport(
   current: BonusSettings,

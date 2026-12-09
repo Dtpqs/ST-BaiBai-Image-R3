@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import Icon from '@/components/Icon.vue';
 import { saveImageFile } from '@/floor/download';
+import type { LightboxItem } from '@/floor/lightbox';
 import { isFavoriteImage, toggleFavoriteImage } from '@/state/settings';
 import { copyText } from '@/st/clipboard';
 import { modalHost } from '@/state/ui';
@@ -40,9 +41,99 @@ const props = defineProps<{
   filename?: string;
   /** 有值才显示删除按钮。 */
   deletable?: boolean;
+  /** 可选多图队列；未传或长度 ≤ 1 时退化为单图模式（零多余 UI）。 */
+  items?: readonly LightboxItem[];
+  /** 多图队列初始索引。 */
+  initialIndex?: number;
+  /** 切到未预加载提示词的图片时按需异步补拉。 */
+  resolvePrompt?: (item: LightboxItem) => Promise<string>;
+  /** 多图模式就地删除：返回 true 则灯箱原地移除该图并切下一张（删光自动关）。 */
+  onDeleteItem?: (item: LightboxItem, index: number) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{ close: []; delete: [] }>();
+
+const list = ref<LightboxItem[]>(
+  props.items && props.items.length > 0
+    ? props.items.map(item => ({ ...item }))
+    : [
+        {
+          src: props.src,
+          favoritePath: props.favoritePath,
+          prompt: props.prompt ?? '',
+          filename: props.filename,
+        },
+      ],
+);
+const deletingItem = ref(false);
+
+function clampIndex(idx: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.max(0, Math.min(total - 1, idx));
+}
+
+const currentIndex = ref(clampIndex(props.initialIndex ?? 0, list.value.length));
+const totalCount = computed(() => list.value.length);
+const canNavigate = computed(() => totalCount.value > 1);
+const hasPrev = computed(() => canNavigate.value && currentIndex.value > 0);
+const hasNext = computed(() => canNavigate.value && currentIndex.value < totalCount.value - 1);
+
+const activeItem = computed<LightboxItem>(
+  () =>
+    list.value[currentIndex.value] ?? {
+      src: props.src,
+      favoritePath: props.favoritePath,
+      prompt: props.prompt ?? '',
+      filename: props.filename,
+    },
+);
+
+/** 当前展示图片的提示词（切图时若未预加载则异步补拉，带请求令牌防快速连滑竞态串词）。 */
+const resolvedPrompt = ref((activeItem.value.prompt ?? '').trim());
+let promptReqSeq = 0;
+const loadedPrompts = new Map<string, string>();
+if (activeItem.value.prompt !== undefined) {
+  loadedPrompts.set(activeItem.value.favoritePath || activeItem.value.src, activeItem.value.prompt.trim());
+}
+
+/** 静默预加载相邻上一张/下一张，滑过去零闪烁。 */
+const preloadedSrcs = new Set<string>();
+function preloadNeighbors(idx: number): void {
+  if (typeof Image === 'undefined') return;
+  for (const neighborIdx of [idx - 1, idx + 1]) {
+    const item = list.value[neighborIdx];
+    if (!item?.src || preloadedSrcs.has(item.src)) continue;
+    preloadedSrcs.add(item.src);
+    const img = new Image();
+    img.src = item.src;
+  }
+}
+
+async function syncPromptForActive(item: LightboxItem): Promise<void> {
+  const key = item.favoritePath || item.src;
+  const seq = ++promptReqSeq;
+  if (item.prompt !== undefined) {
+    const text = item.prompt.trim();
+    loadedPrompts.set(key, text);
+    resolvedPrompt.value = text;
+    return;
+  }
+  if (loadedPrompts.has(key)) {
+    resolvedPrompt.value = loadedPrompts.get(key) ?? '';
+    return;
+  }
+  resolvedPrompt.value = '';
+  if (!props.resolvePrompt) return;
+  try {
+    const fetched = (await props.resolvePrompt(item)).trim();
+    loadedPrompts.set(key, fetched);
+    if (seq === promptReqSeq) {
+      resolvedPrompt.value = fetched;
+    }
+  } catch {
+    if (seq === promptReqSeq) resolvedPrompt.value = '';
+  }
+}
 
 /** 适应屏幕 ↔ 原始尺寸。 */
 const zoomed = ref(false);
@@ -50,8 +141,156 @@ const zoomed = ref(false);
 /** 滚动容器(放大后平移用)。 */
 const stage = ref<HTMLElement | null>(null);
 
-/** 拖动平移后的那次 click 要吞掉,否则一拖完图片就缩回去了。 */
+/** 拖动平移或横滑切图后的那次 click 要吞掉,否则会误缩放/误关。 */
 let suppressClick = false;
+let suppressClickTimer: ReturnType<typeof setTimeout> | null = null;
+function armSuppressClick(): void {
+  suppressClick = true;
+  if (suppressClickTimer) clearTimeout(suppressClickTimer);
+  suppressClickTimer = setTimeout(() => {
+    suppressClick = false;
+    suppressClickTimer = null;
+  }, 320);
+}
+
+/** 未放大态手机横滑跟手偏移（px，仅作视觉反馈，绝不 preventDefault 保护长按保存）。 */
+const swipeOffsetX = ref(0);
+const swipeDragging = ref(false);
+
+function goToIndex(nextIdx: number): void {
+  const clamped = clampIndex(nextIdx, totalCount.value);
+  if (clamped === currentIndex.value) return;
+  currentIndex.value = clamped;
+  zoomed.value = false;
+  swipeOffsetX.value = 0;
+  swipeDragging.value = false;
+  const el = stage.value;
+  if (el) {
+    el.scrollLeft = 0;
+    el.scrollTop = 0;
+  }
+}
+
+function goPrev(): void {
+  if (hasPrev.value) goToIndex(currentIndex.value - 1);
+}
+
+function goNext(): void {
+  if (hasNext.value) goToIndex(currentIndex.value + 1);
+}
+
+watch(
+  currentIndex,
+  idx => {
+    const item = list.value[idx];
+    if (!item) return;
+    void syncPromptForActive(item);
+    preloadNeighbors(idx);
+  },
+  { immediate: true },
+);
+
+/**
+ * 移动端被动横滑手势（仅未放大态 + 多图队列 + 单指触摸）。
+ * 严格遵守长按保存三约束：全程 passive、绝不调用 preventDefault()。
+ */
+let touchTrack: {
+  x: number;
+  y: number;
+  lastX: number;
+  lastY: number;
+  time: number;
+  locked: 'none' | 'horizontal' | 'vertical';
+} | null = null;
+
+function onTouchStart(event: TouchEvent): void {
+  if (!canNavigate.value || zoomed.value || event.touches.length !== 1) {
+    touchTrack = null;
+    swipeOffsetX.value = 0;
+    swipeDragging.value = false;
+    return;
+  }
+  const t = event.touches[0];
+  touchTrack = {
+    x: t.clientX,
+    y: t.clientY,
+    lastX: t.clientX,
+    lastY: t.clientY,
+    time: Date.now(),
+    locked: 'none',
+  };
+  swipeOffsetX.value = 0;
+  swipeDragging.value = false;
+}
+
+function onTouchMove(event: TouchEvent): void {
+  if (!touchTrack) return;
+  if (zoomed.value || event.touches.length !== 1) {
+    touchTrack = null;
+    swipeOffsetX.value = 0;
+    swipeDragging.value = false;
+    return;
+  }
+  const t = event.touches[0];
+  touchTrack.lastX = t.clientX;
+  touchTrack.lastY = t.clientY;
+  const dx = t.clientX - touchTrack.x;
+  const dy = t.clientY - touchTrack.y;
+
+  if (touchTrack.locked === 'none') {
+    if (Math.hypot(dx, dy) < 10) return;
+    if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+      touchTrack.locked = 'horizontal';
+      swipeDragging.value = true;
+    } else {
+      touchTrack.locked = 'vertical';
+      return;
+    }
+  }
+  if (touchTrack.locked !== 'horizontal') return;
+
+  // 到第一张再右划、或到最后一张再左划时施加轻橡皮筋阻尼
+  const atEdge = (dx > 0 && !hasPrev.value) || (dx < 0 && !hasNext.value);
+  const clampedDx = Math.max(-140, Math.min(140, dx));
+  swipeOffsetX.value = atEdge ? clampedDx * 0.24 : clampedDx * 0.55;
+}
+
+function onTouchEnd(event: TouchEvent): void {
+  const track = touchTrack;
+  touchTrack = null;
+  swipeDragging.value = false;
+  swipeOffsetX.value = 0;
+  if (!track || track.locked !== 'horizontal' || zoomed.value) return;
+
+  const t = event.changedTouches[0];
+  const endX = t ? t.clientX : track.lastX;
+  const endY = t ? t.clientY : track.lastY;
+  const dx = endX - track.x;
+  const dy = endY - track.y;
+  const elapsed = Date.now() - track.time;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+
+  if (absX > 12) armSuppressClick();
+  const passed = (absX >= 48 || (absX >= 28 && elapsed <= 260)) && absX > absY * 1.2;
+  if (!passed) return;
+  if (dx < 0) goNext();
+  else goPrev();
+}
+
+function onTouchCancel(): void {
+  touchTrack = null;
+  swipeDragging.value = false;
+  swipeOffsetX.value = 0;
+}
+
+const imgSlideStyle = computed(() => {
+  if (zoomed.value || (!swipeDragging.value && swipeOffsetX.value === 0)) return undefined;
+  return {
+    transform: `translateX(${swipeOffsetX.value.toFixed(1)}px)`,
+    transition: swipeDragging.value ? 'none' : 'transform 0.18s ease-out',
+  };
+});
 
 /** 点击切换缩放;放大时把点击点滚到视口中央(点哪看哪)。 */
 async function onImageClick(event: MouseEvent): Promise<void> {
@@ -103,7 +342,7 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerUp(): void {
-  if (pan?.moved) suppressClick = true;
+  if (pan?.moved) armSuppressClick();
   pan = null;
 }
 
@@ -113,29 +352,45 @@ function onDragStart(event: DragEvent): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
+  if (deletingItem.value) return;
   if (event.key === 'Escape') {
     event.stopPropagation();
     emit('close');
+    return;
+  }
+  if (!canNavigate.value) return;
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    event.stopPropagation();
+    goPrev();
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    event.stopPropagation();
+    goNext();
   }
 }
 
 onMounted(() => {
-  // 捕获阶段:抢在 ST 的全局快捷键之前拿到 Esc
+  // 捕获阶段:抢在 ST 的全局快捷键之前拿到 Esc 与左右翻页键
   document.addEventListener('keydown', onKeydown, true);
 });
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onKeydown, true);
+  if (suppressClickTimer) {
+    clearTimeout(suppressClickTimer);
+    suppressClickTimer = null;
+  }
 });
 
 async function copyPrompt(): Promise<void> {
-  await copyText(props.prompt ?? '', '提示词已复制');
+  await copyText(promptText.value, '提示词已复制');
 }
 
 function save(): void {
-  saveImageFile(props.src, props.filename);
+  saveImageFile(activeItem.value.src, activeItem.value.filename);
 }
 
-const favTarget = computed(() => props.favoritePath || props.src);
+const favTarget = computed(() => activeItem.value.favoritePath || activeItem.value.src);
 const favorited = computed(() => isFavoriteImage(favTarget.value));
 
 function onToggleFavorite(): void {
@@ -143,7 +398,54 @@ function onToggleFavorite(): void {
   toastr?.success?.(nowFav ? '已加入图库收藏' : '已取消收藏', '图库');
 }
 
-const promptText = computed(() => (props.prompt ?? '').trim());
+const promptText = computed(() => resolvedPrompt.value);
+
+function onStageClick(): void {
+  if (suppressClick) {
+    suppressClick = false;
+    return;
+  }
+  emit('close');
+}
+
+async function onDeleteClick(): Promise<void> {
+  if (deletingItem.value) return;
+  if (!props.onDeleteItem) {
+    emit('delete');
+    return;
+  }
+  const idx = currentIndex.value;
+  const target = activeItem.value;
+  deletingItem.value = true;
+  try {
+    const removed = await props.onDeleteItem(target, idx);
+    if (!removed) return;
+    const nextList = list.value.filter((_, i) => i !== idx);
+    if (!nextList.length) {
+      emit('close');
+      return;
+    }
+    list.value = nextList;
+    const nextIdx = clampIndex(idx, nextList.length);
+    currentIndex.value = nextIdx;
+    zoomed.value = false;
+    swipeOffsetX.value = 0;
+    swipeDragging.value = false;
+    const el = stage.value;
+    if (el) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    }
+    // 若下标未变（如删第 0 张后第 1 张顶上来仍占 idx=0），currentIndex watch 不会触发，手动同步新图提示词与相邻预加载
+    const nextItem = nextList[nextIdx];
+    if (nextItem) {
+      void syncPromptForActive(nextItem);
+      preloadNeighbors(nextIdx);
+    }
+  } finally {
+    deletingItem.value = false;
+  }
+}
 </script>
 
 <template>
@@ -154,54 +456,87 @@ const promptText = computed(() => (props.prompt ?? '').trim());
     <!-- 遮罩自身承接关闭点击;图片与操作栏 stop 掉,避免误关 -->
     <div class="bbi-lightbox" @click="emit('close')">
       <div class="bbi-lightbox__bar" @click.stop>
-        <button
-          class="bbi-lb-btn"
-          :class="{ 'bbi-lb-btn--fav': favorited }"
-          type="button"
-          :title="favorited ? '取消收藏' : '收藏到图库'"
-          :aria-pressed="favorited"
-          @click="onToggleFavorite"
-        >
-          <Icon :name="favorited ? 'star-fill' : 'star'" :size="18" />
-        </button>
-        <button class="bbi-lb-btn" type="button" title="保存图片" @click="save">
-          <Icon name="download" :size="18" />
-        </button>
-        <button
-          v-if="promptText"
-          class="bbi-lb-btn"
-          type="button"
-          title="复制提示词"
-          @click="copyPrompt"
-        >
-          <Icon name="copy" :size="18" />
-        </button>
-        <button
-          v-if="deletable"
-          class="bbi-lb-btn bbi-lb-btn--danger"
-          type="button"
-          title="删除这张图"
-          @click="emit('delete')"
-        >
-          <Icon name="trash" :size="18" />
-        </button>
-        <button class="bbi-lb-btn" type="button" title="关闭 (Esc)" @click="emit('close')">
-          <Icon name="close" :size="18" />
-        </button>
+        <div v-if="canNavigate" class="bbi-lb-nav" role="group" aria-label="切换图片">
+          <button
+            class="bbi-lb-nav-btn"
+            type="button"
+            :disabled="!hasPrev"
+            title="上一张 (←)"
+            aria-label="上一张"
+            @click="goPrev"
+          >
+            <Icon name="chevron" :size="15" class="bbi-lb-nav-icon is-prev" />
+          </button>
+          <span class="bbi-lb-counter">{{ currentIndex + 1 }} / {{ totalCount }}</span>
+          <button
+            class="bbi-lb-nav-btn"
+            type="button"
+            :disabled="!hasNext"
+            title="下一张 (→)"
+            aria-label="下一张"
+            @click="goNext"
+          >
+            <Icon name="chevron" :size="15" class="bbi-lb-nav-icon is-next" />
+          </button>
+        </div>
+
+        <div class="bbi-lightbox__actions">
+          <button
+            class="bbi-lb-btn"
+            :class="{ 'bbi-lb-btn--fav': favorited }"
+            type="button"
+            :title="favorited ? '取消收藏' : '收藏到图库'"
+            :aria-pressed="favorited"
+            @click="onToggleFavorite"
+          >
+            <Icon :name="favorited ? 'star-fill' : 'star'" :size="18" />
+          </button>
+          <button class="bbi-lb-btn" type="button" title="保存图片" @click="save">
+            <Icon name="download" :size="18" />
+          </button>
+          <button
+            v-if="promptText"
+            class="bbi-lb-btn"
+            type="button"
+            title="复制提示词"
+            @click="copyPrompt"
+          >
+            <Icon name="copy" :size="18" />
+          </button>
+          <button
+            v-if="deletable"
+            class="bbi-lb-btn bbi-lb-btn--danger"
+            type="button"
+            :disabled="deletingItem"
+            title="删除这张图"
+            @click="onDeleteClick"
+          >
+            <Icon name="trash" :size="18" />
+          </button>
+          <button class="bbi-lb-btn" type="button" title="关闭 (Esc)" @click="emit('close')">
+            <Icon name="close" :size="18" />
+          </button>
+        </div>
       </div>
 
-      <!-- 图片容器:zoomed 时滚动(触屏)/ 鼠标拖拽查看原图 -->
+      <!-- 图片容器:未放大态支持触屏被动左右滑切图(零干扰长按保存),zoomed 时滚动(触屏)/ 鼠标拖拽查看原图 -->
       <div
         ref="stage"
         class="bbi-lightbox__stage"
         :data-zoomed="zoomed ? '1' : ''"
-        @click.stop="emit('close')"
+        @click.stop="onStageClick"
+        @touchstart.passive="onTouchStart"
+        @touchmove.passive="onTouchMove"
+        @touchend.passive="onTouchEnd"
+        @touchcancel.passive="onTouchCancel"
       >
         <img
+          :key="activeItem.favoritePath || activeItem.src"
           class="bbi-lightbox__img"
-          :src="src"
+          :src="activeItem.src"
           alt="生图结果"
           :data-zoomed="zoomed ? '1' : ''"
+          :style="imgSlideStyle"
           @click.stop="onImageClick"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
@@ -239,8 +574,99 @@ const promptText = computed(() => (props.prompt ?? '').trim());
 .bbi-lightbox__bar {
   flex: 0 0 auto;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+}
+
+.bbi-lightbox__actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.bbi-lb-nav {
+  display: inline-flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 4px;
+  gap: 2px;
+  border: 1px solid oklch(1 0 0 / 0.18);
+  border-radius: var(--bbi-radius-pill);
+  background: oklch(1 0 0 / 0.1);
+  color: oklch(1 0 0 / 0.92);
+  flex-shrink: 0;
+}
+
+.bbi-lb-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--bbi-radius-pill);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background var(--bbi-dur) var(--bbi-ease);
+}
+
+.bbi-lb-nav-btn:hover:not(:disabled) {
+  background: oklch(1 0 0 / 0.16);
+}
+
+.bbi-lb-nav-btn:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+
+.bbi-lb-nav-icon.is-prev {
+  transform: rotate(90deg);
+}
+
+.bbi-lb-nav-icon.is-next {
+  transform: rotate(-90deg);
+}
+
+.bbi-lb-counter {
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: oklch(1 0 0 / 0.88);
+  user-select: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .bbi-lightbox {
+    padding: 12px;
+  }
+  .bbi-lightbox__actions {
+    gap: 6px;
+  }
+  .bbi-lb-btn {
+    width: 35px;
+    height: 35px;
+  }
+  .bbi-lb-nav {
+    height: 35px;
+    padding: 0 3px;
+    gap: 1px;
+  }
+  .bbi-lb-nav-btn {
+    width: 27px;
+    height: 27px;
+  }
+  .bbi-lb-counter {
+    font-size: 12px;
+    padding: 0 3px;
+  }
 }
 
 .bbi-lb-btn {

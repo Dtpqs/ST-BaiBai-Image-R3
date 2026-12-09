@@ -5,6 +5,7 @@ import { bindFloorHydration } from '@/floor/hydrate';
 import { bindSelectionDraw } from '@/floor/selectionDraw';
 import { injectMenuButton } from '@/menu';
 import { registerPublicInterface } from '@/public/register';
+import { registerWinterSnowBonusBridge } from '@/public/stampAlbumBridge';
 import { bindCharTagSync } from '@/state/charTags';
 import { initGlobalCharTags } from '@/state/globalCharTags';
 import { hydrateSettings } from '@/state/settings';
@@ -109,6 +110,7 @@ async function hydrateWhenReady(attempt = 0) {
       // 默认值,会把配好的用户报成「未配置」。排在 bindCharTagSync 之后则是为了让
       // ready 事件里的 revision 已经对应真实角色库。
       registerPublicInterface();
+      registerWinterSnowBonusBridge();
       void checkForUpdate();
       console.log(`[柏宝绘·二创冬雪版] 已加载 v${__BBI_VERSION__},设置已同步`);
     } catch (e) {

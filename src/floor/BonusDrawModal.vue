@@ -23,6 +23,7 @@ const props = defineProps<{
   floorText: string;
   busy?: boolean;
   closing?: boolean;
+  initialPresetId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -230,6 +231,14 @@ onMounted(() => {
   selectedNames.value = initial.selectedNames;
   customCast.value = initial.customCast;
   castFromMemory.value = initial.fromMemory;
+  if (props.initialPresetId) {
+    const matched = allPresets.value.find(p => p.id === props.initialPresetId);
+    if (matched) {
+      drawMode.value = 'pick';
+      pickedIds.value = [matched.id];
+      expandedPickCats.value = new Set([matched.category]);
+    }
+  }
   requestAnimationFrame(() => {
     open.value = true;
   });
@@ -584,6 +593,9 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .bbi-bm-tab {
   border: 1px solid var(--bbi-line);
@@ -722,7 +734,6 @@ onMounted(() => {
   background: var(--bbi-surface-2);
   max-height: 196px;
   overflow-y: auto;
-  overscroll-behavior: contain;
 }
 .bbi-bm-preset {
   display: flex;

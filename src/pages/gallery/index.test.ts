@@ -435,4 +435,55 @@ describe('gallery multi-select delete', () => {
     const box = find(root, '.gal-group-check')[0].children[0];
     expect(String(box.props.class ?? '')).toContain('bbi-checkbox');
   });
+
+  it('passes the whole group queue, clicked index, and lazy prompt resolver to openLightbox for swipe navigation', async () => {
+    const root = await mount();
+    await click(find(root, '.gal-fold-trigger')[0]);
+    const thumbs = find(root, '.gal-thumb');
+    expect(thumbs.length).toBeGreaterThanOrEqual(2);
+    await click(thumbs[1]);
+    await flush();
+
+    expect(vi.mocked(openLightbox)).toHaveBeenCalledTimes(1);
+    const call = vi.mocked(openLightbox).mock.calls[0][0];
+    expect(call.initialIndex).toBe(1);
+    // 列表首屏只懒渲染 24 张，但灯箱滑图队列应包含本组全部 53 张，无需退出再点「显示更多」
+    expect(thumbs).toHaveLength(24);
+    expect(call.items?.length).toBe(53);
+    expect(call.items?.[1]?.src).toBe(call.src);
+    expect(typeof call.resolvePrompt).toBe('function');
+    expect(typeof call.onDeleteItem).toBe('function');
+  });
+
+  it('supports deleting the active image directly from the lightbox and updates the gallery in place', async () => {
+    vi.mocked(confirmDialog).mockResolvedValueOnce(true);
+    const root = await mount();
+    await click(find(root, '.gal-fold-trigger')[0]);
+    const thumbs = find(root, '.gal-thumb');
+    await click(thumbs[0]);
+    await flush();
+
+    const call = vi.mocked(openLightbox).mock.calls[0][0];
+    const target = call.items![0];
+    const ok = await call.onDeleteItem!(target, 0);
+    await flush();
+
+    expect(ok).toBe(true);
+    expect(vi.mocked(confirmDialog)).toHaveBeenCalledWith(expect.objectContaining({ tone: 'danger' }));
+    expect(vi.mocked(deleteImageFileOnly)).toHaveBeenCalledWith(target.favoritePath);
+    expect(isImageMissing(target.favoritePath!)).toBe(true);
+  });
+
+  it('reveals ZIP and per-file download options in management mode when multiple images are picked', async () => {
+    const root = await selectMode();
+    const thumbs = find(root, '.gal-thumb');
+    await click(thumbs[0]);
+    await click(thumbs[1]);
+    await flush();
+
+    expect(find(root, '.gal-export-strip')).toHaveLength(0);
+    await click(find(root, '.gal-download-btn')[0]);
+    await flush();
+    expect(find(root, '.gal-export-strip')).toHaveLength(1);
+  });
 });
