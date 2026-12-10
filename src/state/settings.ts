@@ -704,7 +704,7 @@ export interface AutoTagSettings {
   directorPresets?: DirectorPresetsConfig;
   /** 划线精准生图与划线 AI 修改配置。可选键以便兼容直接构造 AutoTagSettings 的调用方。 */
   selectDraw?: SelectDrawSettings;
-  /** 画集特典盲盒设置（关闭/随机/常驻、1~3 张、同轮/单独副 API、自动收藏、内置+自定义词库）。 */
+  /** 画集特典盲盒设置（关闭/随机/常驻、自定义张数、同轮/单独副 API、自动收藏、内置+自定义词库）。 */
   bonus?: BonusSettings;
 }
 

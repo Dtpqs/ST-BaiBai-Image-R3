@@ -866,6 +866,11 @@ function normalizeBonusProb(): void {
   bonusSettings.value.probability = Math.min(100, Math.max(5, n));
 }
 
+function normalizeBonusCount(): void {
+  const n = Number(bonusSettings.value.countPerFloor);
+  bonusSettings.value.countPerFloor = Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1;
+}
+
 function toggleBonusPresetEnabled(preset: BonusPreset): void {
   setBonusPresetEnabled(bonusSettings.value, preset, !preset.enabled);
 }
@@ -1431,10 +1436,10 @@ async function confirmUpdate() {
         </p>
       </Collapsible>
 
-      <!-- 画集特典盲盒:紧跟划线生图下方，关闭/随机/常驻、1~3张、同轮或单独副API、自动进收藏池、32套内置+自定义词库 -->
+      <!-- 画集特典盲盒:紧跟划线生图下方，关闭/随机/常驻、自定义张数、同轮或单独副API、自动进收藏池、32套内置+自定义词库 -->
       <Collapsible title="画集特典盲盒" :open="false">
         <p class="bbi-field-hint">
-          独立于正文的盲盒特典画片（内置 32 套画报媒介 / 趣味日常 / AU 变身 / 私密限定词库，可自由增删改）。触发时由前端随机抽签并自动避重，只把抽中的 1～3 套发给副 API，省额度兼容快速模型；也可随时在任意楼层点礼盒按钮手动生成盲盒。
+          独立于正文的盲盒特典画片（内置 32 套画报媒介 / 趣味日常 / AU 变身 / 私密限定词库，可自由增删改）。触发时由前端随机抽签并自动避重，只把抽中的对应套数发给副 API；也可随时在任意楼层点礼盒按钮手动生成盲盒。
         </p>
 
         <!-- 仅当独立「特典集邮册」插件已安装并完成握手后显现，未安装时完全隐藏 -->
@@ -1481,20 +1486,21 @@ async function confirmUpdate() {
           />
         </div>
 
-        <div class="bbi-select-row">
+        <label class="bbi-num-row">
           <span class="bbi-field-label">每次生成特典张数</span>
-          <div class="bbi-bonus-count-seg">
-            <button
-              v-for="n in ([1, 2, 3] as const)"
-              :key="n"
-              type="button"
-              :class="{ 'is-active': bonusSettings.countPerFloor === n }"
-              @click="bonusSettings.countPerFloor = n"
-            >
-              {{ n }} 张
-            </button>
-          </div>
-        </div>
+          <input
+            v-model.number="bonusSettings.countPerFloor"
+            class="bbi-input bbi-num"
+            type="number"
+            min="1"
+            step="1"
+            @change="normalizeBonusCount"
+            @blur="normalizeBonusCount"
+          />
+        </label>
+        <p class="bbi-field-hint">
+          张数过多时，尤其混抽换装与保留常服、使用快速/弱模型或开启「同轮并出」时，可能导致提示词细节缩水、串装、JSON 截断或影响正文图片质量。建议适量填写，兼容质量与体验。
+        </p>
 
         <div class="bbi-select-row">
           <span class="bbi-field-label">副 API 调度方式</span>
@@ -2410,26 +2416,6 @@ async function confirmUpdate() {
 .bbi-bonus-prob-input {
   width: 92px;
   text-align: center;
-}
-.bbi-bonus-count-seg {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--bbi-line);
-  background: var(--bbi-surface-2);
-}
-.bbi-bonus-count-seg button {
-  border: 0;
-  background: transparent;
-  color: var(--bbi-ink-soft);
-  font-size: 12px;
-  padding: 4px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.bbi-bonus-count-seg button.is-active {
-  background: var(--bbi-accent);
-  color: var(--bbi-accent-ink);
 }
 .bbi-bonus-headbar {
   display: flex;

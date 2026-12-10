@@ -31,7 +31,7 @@ const emit = defineEmits<{
     e: 'submit',
     payload: {
       drawMode: 'random' | 'pick';
-      count: 1 | 2 | 3;
+      count: number;
       category: BonusCategory | 'all';
       pickedPresets: BonusPreset[];
       castMembers: BonusCastMember[];
@@ -46,7 +46,16 @@ const open = ref(false);
 const bonusCfg = ensureBonusSettings();
 
 const drawMode = ref<'random' | 'pick'>('random');
-const count = ref<1 | 2 | 3>(bonusCfg.countPerFloor);
+const count = ref<number>(
+  Number.isFinite(Number(bonusCfg.countPerFloor))
+    ? Math.max(1, Math.floor(Number(bonusCfg.countPerFloor)))
+    : 1,
+);
+
+function normalizeCount(): void {
+  const n = Number(count.value);
+  count.value = Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1;
+}
 const category = ref<BonusCategory | 'all'>('all');
 const pickedIds = ref<string[]>([]);
 const pickSearchQuery = ref('');
@@ -201,14 +210,12 @@ function togglePickPreset(id: string): void {
     pickedIds.value.splice(idx, 1);
     return;
   }
-  if (pickedIds.value.length >= 3) {
-    pickedIds.value.shift();
-  }
   pickedIds.value.push(id);
 }
 
 function submit(): void {
   if (!canSubmit.value) return;
+  normalizeCount();
   // 记住本次选中的人物与临时加人，下一次同聊天打开直接沿用
   saveBonusCastMemory(props.chatKey || 'default', selectedNames.value, customCast.value);
   emit('submit', {
@@ -361,19 +368,21 @@ onMounted(() => {
             </div>
 
             <div class="bbi-bm-random-row">
-              <span class="bbi-bm-sub">抽取张数（先抽签再写词，省额度）：</span>
-              <div class="bbi-bm-seg">
-                <button
-                  v-for="n in ([1, 2, 3] as const)"
-                  :key="n"
-                  type="button"
-                  :class="{ 'is-active': count === n }"
-                  @click="count = n"
-                >
-                  {{ n }} 张
-                </button>
-              </div>
+              <span class="bbi-bm-sub">抽取张数：</span>
+              <input
+                v-model.number="count"
+                class="bbi-input bbi-bm-count-input"
+                type="number"
+                min="1"
+                step="1"
+                aria-label="抽取张数"
+                @change="normalizeCount"
+                @blur="normalizeCount"
+              />
             </div>
+            <p class="bbi-bm-hint">
+              张数过多时，尤其混抽换装与保留常服或使用快速/弱模型时，可能导致提示词细节缩水、串装或 JSON 截断。建议适量填写，兼容质量与体验。
+            </p>
           </template>
 
           <template v-else>
@@ -433,7 +442,7 @@ onMounted(() => {
               </div>
             </div>
             <p class="bbi-bm-hint">
-              已选 {{ pickedIds.length }} / 3 套（最多同时选 3 套一轮出完）
+              已选 {{ pickedIds.length }} 套。张数过多时，尤其混抽换装与保留常服或使用快速/弱模型时，可能导致提示词细节缩水、串装或 JSON 截断。建议适量填写，兼容质量与体验。
             </p>
           </template>
         </section>
@@ -627,6 +636,10 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
 }
+.bbi-bm-count-input {
+  width: 84px;
+  text-align: center;
+}
 .bbi-bm-search-wrap {
   position: relative;
 }
@@ -647,6 +660,8 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  max-height: 84px;
+  overflow-y: auto;
 }
 .bbi-bm-picked-chip {
   display: inline-flex;

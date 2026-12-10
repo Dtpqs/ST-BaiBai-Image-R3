@@ -817,4 +817,38 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(instr).toContain('正文 "images" 必须 100% 严格遵守上方全部主系统指令与当前导演模式');
     expect(instr).toContain('作用域隔离提醒');
   });
+
+  it('每次生成特典张数同步正文机制：支持任意正整数输入、非法值回落 1、不超词库上限且解析层硬截断', () => {
+    expect(normalizeBonusSettings({ countPerFloor: 5 }).countPerFloor).toBe(5);
+    expect(normalizeBonusSettings({ countPerFloor: 12 }).countPerFloor).toBe(12);
+    expect(normalizeBonusSettings({ countPerFloor: 4.9 }).countPerFloor).toBe(4);
+    expect(normalizeBonusSettings({ countPerFloor: 0 }).countPerFloor).toBe(1);
+    expect(normalizeBonusSettings({ countPerFloor: -3 }).countPerFloor).toBe(1);
+    expect(normalizeBonusSettings({ countPerFloor: Number.NaN }).countPerFloor).toBe(1);
+
+    const cfg = normalizeBonusSettings({ countPerFloor: 5, allowNsfwInRandom: false });
+    const five = rollBonusPresets(cfg, cfg.countPerFloor, { remember: false });
+    expect(five).toHaveLength(5);
+    expect(new Set(five.map(p => p.id)).size).toBe(5);
+
+    // 填写数量超过当前可用词库总数时，安全收口为所有非 NSFW 启用款式且不重复
+    const nonNsfwCount = BUILTIN_BONUS_PRESETS.filter(p => p.category !== 'nsfw').length;
+    const capped = rollBonusPresets(cfg, 999, { remember: false });
+    expect(capped).toHaveLength(nonNsfwCount);
+    expect(new Set(capped.map(p => p.id)).size).toBe(nonNsfwCount);
+
+    // 解析层按抽中套数硬截断：AI 多返回 7 张时只保留 5 张
+    const raw = JSON.stringify({
+      bonus: Array.from({ length: 7 }, (_, i) => ({
+        presetId: five[i]?.id ?? `extra_${i}`,
+        title: five[i]?.name ?? `额外 ${i}`,
+        note: `第${i + 1}张画册题记`,
+        size: 'portrait',
+        tag: `1girl, solo, bonus artwork ${i + 1}`,
+      })),
+    });
+    const parsed = parseBonusCards(raw, five, { strict: true });
+    expect(parsed).toHaveLength(5);
+    expect(parsed.map(c => c.bonus.presetId)).toEqual(five.map(p => p.id));
+  });
 });

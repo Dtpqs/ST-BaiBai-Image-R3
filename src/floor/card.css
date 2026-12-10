@@ -1845,6 +1845,8 @@
   flex-wrap: wrap;
   gap: 5px;
   margin-top: 8px;
+  max-height: 78px;
+  overflow-y: auto;
 }
 
 .bbi-bonus-tab {
@@ -1875,13 +1877,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 15px;
+  min-width: 15px;
   height: 15px;
-  border-radius: 50%;
+  padding: 0 3px;
+  border-radius: 999px;
   background: color-mix(in srgb, var(--bbi-bonus-gold) 24%, transparent);
   color: var(--bbi-bonus-gold);
   font-size: 10px;
   font-weight: 700;
+  box-sizing: border-box;
 }
 
 .bbi-bonus-tab__name {

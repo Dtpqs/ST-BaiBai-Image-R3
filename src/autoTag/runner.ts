@@ -375,7 +375,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     const profile = autoTagProfile();
     const comicDirectorSnapshot = isNaiComicDirectorActive();
 
-  // 画集特典盲盒自动判定（仅非单槽重写路径）：前端先抽签 1~3 套，自动避开近期已抽与近 2 楼已出现的特典，防重不卡顿
+    // 画集特典盲盒自动判定（仅非单槽重写路径）：前端先按设定张数抽签，自动避开近期已抽与近 2 楼已出现的特典，防重不卡顿
     const bonusCfg = ensureBonusSettings();
     const triggerAutoBonus = !slot && shouldTriggerAutoBonus(bonusCfg);
     const recentBonusIds = new Set<string>();
@@ -1191,9 +1191,9 @@ export function cancelFloorTags(floor: number): void {
 }
 
 export interface BonusRequestOptions {
-  /** 指定要生成的特典样式列表（1~3 套）；未传时按 count + category 前端真随机抽签。 */
+  /** 指定要生成的特典样式列表；未传时按 count + category 前端真随机抽签。 */
   presets?: BonusPreset[];
-  count?: 1 | 2 | 3;
+  count?: number;
   category?: BonusCategory | 'all';
   /** 手动勾选/增删后的人物阵容；未传时自动提取本楼角色库当前形象。 */
   castMembers?: BonusCastMember[];
@@ -1227,7 +1227,7 @@ export async function requestFloorBonus(
     if (bid) floorExistingBonusIds.add(bid);
   }
   const presets = opts.presets?.length
-    ? opts.presets.slice(0, 3)
+    ? opts.presets
     : rollBonusPresets(bonusCfg, opts.count ?? bonusCfg.countPerFloor, {
         category: opts.category ?? 'all',
         excludeIds: floorExistingBonusIds,

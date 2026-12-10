@@ -10,11 +10,11 @@ import { CHAR_TAG_FIELDS, type CharTagEntry } from '@/state/charTags';
  * 1. 内置 32 套精雕细琢的特典盲盒词（画报媒介 8 套 + 趣味日常 9 套 + AU 变身 8 套 + 私密限定 7 套），
  *    全部遵循精细长短句 + NAI 权重写法，按题材自然搭配层次配饰（避免无脑全员扣帽）；
  *    严禁易偏黄的宽泛 warm colors、严禁生硬 split screen / white border、严禁商业商标。
- * 2. 永远先由前端代码做防重复随机抽签（1~3 套，带 CSPRNG + 本楼/近期冷却避重），
- *    只把抽中的那 1~3 套发给副 API，防止词库扩大撑爆副 API 上下文；
+ * 2. 永远先由前端代码做防重复随机抽签（按设定张数抽取，带 CSPRNG + 本楼/近期冷却避重），
+ *    只把抽中的对应套数发给副 API，防止词库扩大撑爆副 API 上下文；
  *    抽到「毛绒变身·超级毛茸茸」时额外由前端随机抽签指定动物物种，避免同对角色永远锁死同一种动物。
  * 3. 支持「同轮并出（跟随生图副 API 一批出 tag）」与「单独再出一轮（分两批，可选专用副 API 渠道）」双模式，
- *    以及楼层随时手动开盒（自动读取角色库当前形象、可手动增删人物、可随机或指定样式、可设 1~3 张）。
+ *    以及楼层随时手动开盒（自动读取角色库当前形象、可手动增删人物、可随机或指定样式、可自由设定张数）。
  */
 
 export type BonusBuiltinCategory = 'editorial' | 'daily' | 'au' | 'nsfw';
@@ -104,8 +104,8 @@ export interface BonusSettings {
   mode: BonusTriggerMode;
   /** 随机模式触发概率：5 ~ 100 */
   probability: number;
-  /** 每次生成张数：1 | 2 | 3 */
-  countPerFloor: 1 | 2 | 3;
+  /** 每次生成张数：≥1 正整数（与正文 maxImages 同口径，前端抽签与解析层硬截断） */
+  countPerFloor: number;
   /** 副 API 调度：同轮并出 / 单独再出一轮 */
   apiMode: BonusApiMode;
   /** 单独一轮模式专用渠道 ID（空串 = 复用生图副 API） */
@@ -593,11 +593,9 @@ function normalizeBonusOrientation(raw: unknown): 'portrait' | 'landscape' | 'au
   return raw === 'portrait' || raw === 'landscape' ? raw : 'auto';
 }
 
-function normalizeCount(raw: unknown): 1 | 2 | 3 {
-  const n = Math.floor(Number(raw) || 1);
-  if (n <= 1) return 1;
-  if (n >= 3) return 3;
-  return 2;
+function normalizeCount(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1;
 }
 
 export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): BonusSettings {
@@ -1231,7 +1229,7 @@ function shuffleInPlace<T>(arr: T[], rng: () => number): T[] {
 }
 
 /**
- * 前端真随机不放回抽签（1~3 套），自带两层防重复避重：
+ * 前端真随机不放回抽签（按设定张数抽取，不超过当前可用词库总数），自带两层防重复避重：
  * 1. 优先彻底避开 `excludeIds`（本楼与近楼已抽过的样式）以及会话近期冷却队列 `recentBonusHistory`；
  * 2. 若剩余未抽池足够，全部从全新未抽池中真随机抽取；不足时再从未在本楼出现过的较旧冷却项中补齐；
  * 3. 抽完后自动记入 `recentBonusHistory`（仅当 `remember !== false`），杜绝单楼连抽出现 AB/AC/AD 反复撞车。
@@ -1447,7 +1445,7 @@ export function stripLeakedDirectorComicTags(tag: string): string {
 
 /**
  * 轨道 A（同轮并出）：附加到正文自动 tag 任务的简短指令。
- * 只发已抽中的 1~3 套特典，零冗余，不干扰正文 images 协议与当前导演模式。
+ * 只发已抽中的对应套数特典，零冗余，不干扰正文 images 协议与当前导演模式。
  */
 export function buildSameRoundBonusInstruction(
   rolledPresets: readonly BonusPreset[],

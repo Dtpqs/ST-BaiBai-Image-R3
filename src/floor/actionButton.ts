@@ -50,7 +50,7 @@ function setBonusRunning(button: HTMLElement, running: boolean): void {
   button.classList.toggle('fa-spin', running);
   button.title = running
     ? '画集特典盲盒正在后台生成中…'
-    : '画集特典盲盒（手动挑人/随机或指定样式生成 1~3 张特典）';
+    : '画集特典盲盒（手动挑人/随机或指定样式生成特典）';
 }
 
 function syncBonusFloorSpinner(floor: number): void {
@@ -116,7 +116,7 @@ function createButton(): HTMLDivElement {
 function createBonusButton(): HTMLDivElement {
   const button = document.createElement('div');
   button.className = `mes_button fa-solid ${BONUS_ICON_CLASS} ${BONUS_BUTTON_CLASS}`;
-  button.title = '画集特典盲盒（手动挑人/随机或指定样式生成 1~3 张特典）';
+  button.title = '画集特典盲盒（手动挑人/随机或指定样式生成特典）';
   button.setAttribute('role', 'button');
   button.setAttribute('tabindex', '0');
 
