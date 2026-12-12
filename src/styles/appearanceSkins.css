@@ -1,0 +1,1261 @@
+/*
+ * 柏宝绘·二创冬雪版 —— 10 套精选实体挂件样式表
+ *
+ * 同步加载于主 ShadowRoot（src/index.ts）与卡片共享样式表（src/floor/cardStyles.ts），
+ * 服务于队列小摆件、楼层纤薄折叠挂件（26~30px，宽度自适应 min(100%, 460px)）与工坊单选预览舞台。
+ */
+
+/* ================= 共用容器与物理动效 ================= */
+
+.bbi-orn-q {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  --bbi-orn-dot-bg: linear-gradient(135deg, #6ba8f2, #3e7bd6);
+  --bbi-orn-dot-fg: #ffffff;
+  --bbi-orn-dot-border: rgba(255, 255, 255, 0.55);
+  --bbi-orn-st-dark: #dce8ff;
+  --bbi-orn-st-light: #2b4c7a;
+  --bbi-orn-st-color: var(--bbi-orn-st-dark);
+  --bbi-orn-st-shadow: 0 1px 3px rgba(0, 0, 0, 0.72), 0 0 8px rgba(8, 12, 22, 0.62);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 浅色面板主题、跟随浅色酒馆自动探测（data-tone='light'）与预览工坊浅底自动切换沉稳浅底配色 */
+.bbi-root[data-tone='light'] .bbi-orn-q,
+.bbi-root[data-theme='day'] .bbi-orn-q,
+.bbi-root[data-theme='pastel'] .bbi-orn-q,
+.bbi-root[data-theme='green'] .bbi-orn-q,
+.is-light .bbi-orn-q {
+  --bbi-orn-st-color: var(--bbi-orn-st-light);
+  --bbi-orn-st-shadow: 0 1px 2px rgba(255, 255, 255, 0.94), 0 0 6px rgba(255, 255, 255, 0.84);
+}
+
+/* 预览工坊切换深底时始终还原高亮深底配色（不受面板当前浅色主题覆盖） */
+.is-dark .bbi-orn-q {
+  --bbi-orn-st-color: var(--bbi-orn-st-dark);
+  --bbi-orn-st-shadow: 0 1px 3px rgba(0, 0, 0, 0.72), 0 0 8px rgba(8, 12, 22, 0.62);
+}
+
+.bbi-orn-q__top {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  line-height: 1;
+  white-space: nowrap;
+  z-index: 6;
+  pointer-events: none;
+  user-select: none;
+}
+
+.bbi-orn-q__stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 4px 2px;
+}
+
+.bbi-orn-q:hover {
+  transform: scale(1.06);
+}
+
+.bbi-orn-q__dot {
+  flex: 0 0 auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-orn-dot-border);
+  background: var(--bbi-orn-dot-bg);
+  color: var(--bbi-orn-dot-fg);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1.5px 5px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.bbi-orn-q__dot.is-done {
+  background: linear-gradient(135deg, #34d399, #16a34a) !important;
+  color: #ffffff !important;
+  border-color: rgba(220, 252, 231, 0.85) !important;
+}
+
+.bbi-orn-q__status {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  color: var(--bbi-orn-st-color);
+  text-shadow: var(--bbi-orn-st-shadow);
+  pointer-events: none;
+  user-select: none;
+}
+
+.bbi-orn-q__status.is-done {
+  color: #34d399;
+}
+
+.bbi-root[data-tone='light'] .bbi-orn-q__status.is-done,
+.bbi-root[data-theme='day'] .bbi-orn-q__status.is-done,
+.bbi-root[data-theme='pastel'] .bbi-orn-q__status.is-done,
+.bbi-root[data-theme='green'] .bbi-orn-q__status.is-done,
+.is-light .bbi-orn-q__status.is-done {
+  color: #15803d;
+}
+
+.is-dark .bbi-orn-q__status.is-done {
+  color: #34d399;
+}
+
+/* —— 10 套队列挂件专属顶部角标与状态小字配色 —— */
+
+/* 1. 白金缎带（白金典藏礼盒）：珍珠香槟金 */
+.bbi-orn-q[data-orn='pearl-ribbon'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #fffdf5 0%, #ead098 100%);
+  --bbi-orn-dot-fg: #4a310e;
+  --bbi-orn-dot-border: rgba(255, 255, 255, 0.88);
+  --bbi-orn-st-dark: #f7e4b5;
+  --bbi-orn-st-light: #7c5824;
+}
+
+/* 2. 星月垂铃（星夜金平糖魔盒）：星夜靛蓝 + 鎏金星辉 */
+.bbi-orn-q[data-orn='star-moon'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #2d286e 0%, #5648a8 100%);
+  --bbi-orn-dot-fg: #ffebb0;
+  --bbi-orn-dot-border: rgba(244, 210, 132, 0.78);
+  --bbi-orn-st-dark: #f5da94;
+  --bbi-orn-st-light: #4b4096;
+}
+
+/* 3. 精灵扭蛋（精灵球特典扭蛋）：红白烤漆 */
+.bbi-orn-q[data-orn='gacha-ball'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #ff5464 0%, #d42034 100%);
+  --bbi-orn-dot-fg: #ffffff;
+  --bbi-orn-dot-border: #251c24;
+  --bbi-orn-st-dark: #ff949e;
+  --bbi-orn-st-light: #c42032;
+}
+
+/* 4. 像素吃豆人（像素星光宝箱）：8-bit 霓虹黄黑像素方标 */
+.bbi-orn-q[data-orn='pixel-spirit'] {
+  --bbi-orn-dot-bg: #ffd93d;
+  --bbi-orn-dot-fg: #241908;
+  --bbi-orn-dot-border: #241908;
+  --bbi-orn-st-dark: #ffe36e;
+  --bbi-orn-st-light: #2448ad;
+}
+.bbi-orn-q[data-orn='pixel-spirit'] .bbi-orn-q__status {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: 0.06em;
+}
+
+/* 5. 冬雪霜霁（冬雪水晶球）：霜蓝晶透 */
+.bbi-orn-q[data-orn='snow-frost'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #86c7ff 0%, #3d80dc 100%);
+  --bbi-orn-dot-fg: #ffffff;
+  --bbi-orn-dot-border: rgba(232, 246, 255, 0.86);
+  --bbi-orn-st-dark: #bfe3ff;
+  --bbi-orn-st-light: #2b5fa3;
+}
+
+/* 6. 夏夜暖灯（夏夜萤火瓶）：琥珀流萤暖金 */
+.bbi-orn-q[data-orn='summer-lantern'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #ffe388 0%, #e59028 100%);
+  --bbi-orn-dot-fg: #2a1806;
+  --bbi-orn-dot-border: rgba(255, 246, 206, 0.8);
+  --bbi-orn-st-dark: #ffdc82;
+  --bbi-orn-st-light: #965710;
+}
+
+/* 7. 墨韵折扇（丹青水墨手卷）：朱砂方印 + 青玉黛墨 */
+.bbi-orn-q[data-orn='ink-fan'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #cf4238 0%, #9f2921 100%);
+  --bbi-orn-dot-fg: #fff7ee;
+  --bbi-orn-dot-border: rgba(236, 202, 138, 0.72);
+  --bbi-orn-st-dark: #9ed9ce;
+  --bbi-orn-st-light: #2b5c55;
+}
+.bbi-orn-q[data-orn='ink-fan'] .bbi-orn-q__dot {
+  border-radius: 4px;
+}
+.bbi-orn-q[data-orn='ink-fan'] .bbi-orn-q__status {
+  font-family: 'STKaiti', 'KaiTi', 'Songti SC', serif;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+}
+
+/* 8. 旧日票根（旧日信封）：火漆棕红 + 羊皮暖杏（顶部胶带伸出 6px，额外留呼吸缝） */
+.bbi-orn-q[data-orn='vintage-ticket'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #bd5c3a 0%, #8c3820 100%);
+  --bbi-orn-dot-fg: #fdf4e4;
+  --bbi-orn-dot-border: rgba(247, 229, 198, 0.68);
+  --bbi-orn-st-dark: #edd0a6;
+  --bbi-orn-st-light: #7c4324;
+}
+.bbi-orn-q[data-orn='vintage-ticket'] .bbi-orn-q__stage {
+  padding-top: 9px;
+}
+
+/* 9. 复古磁带（复古磁带盒）：霓虹落日橘 */
+.bbi-orn-q[data-orn='retro-cassette'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #ff9952 0%, #d85a28 100%);
+  --bbi-orn-dot-fg: #1b1314;
+  --bbi-orn-dot-border: rgba(255, 224, 186, 0.66);
+  --bbi-orn-st-dark: #ffb075;
+  --bbi-orn-st-light: #b6471a;
+}
+.bbi-orn-q[data-orn='retro-cassette'] .bbi-orn-q__status {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+/* 10. 手账拍立得（抹茶拍立得机）：清透宇治抹茶 */
+.bbi-orn-q[data-orn='matcha-polaroid'] {
+  --bbi-orn-dot-bg: linear-gradient(135deg, #90c974 0%, #558640 100%);
+  --bbi-orn-dot-fg: #f9fcf6;
+  --bbi-orn-dot-border: rgba(226, 245, 212, 0.8);
+  --bbi-orn-st-dark: #b9e6a1;
+  --bbi-orn-st-light: #3d6b2d;
+}
+
+.bbi-orn-bwrap {
+  position: relative;
+  width: min(100%, 460px);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.bbi-orn-b {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.2s ease, filter 0.2s ease;
+}
+
+.bbi-orn-b:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+}
+
+.bbi-orn-b.is-busy {
+  animation: bbi-orn-busy-pulse 1.8s ease-in-out infinite alternate;
+}
+
+.bbi-orn-b__cnt {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--bbi-ink-muted, #8e98aa);
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.bbi-orn-b__spin {
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 1.6px solid color-mix(in srgb, var(--bbi-accent, #7bb5ff) 30%, transparent);
+  border-top-color: var(--bbi-accent, #7bb5ff);
+  animation: bbi-orn-spin 0.85s linear infinite;
+  pointer-events: none;
+}
+
+.bbi-orn-b__err {
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--bbi-danger, #e55353);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes bbi-orn-busy-pulse {
+  0% { opacity: 0.82; }
+  100% { opacity: 1; }
+}
+@keyframes bbi-orn-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes bbi-orn-sway {
+  0%, 100% { transform: rotate(-3.5deg); }
+  50% { transform: rotate(3.5deg); }
+}
+@keyframes bbi-orn-fan {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(4deg); }
+}
+@keyframes bbi-orn-tassel {
+  0%, 100% { transform: rotate(7deg); }
+  50% { transform: rotate(-7deg); }
+}
+@keyframes bbi-orn-tail-l {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(5deg); }
+}
+@keyframes bbi-orn-tail-r {
+  0%, 100% { transform: rotate(4deg); }
+  50% { transform: rotate(-5deg); }
+}
+@keyframes bbi-orn-gacha {
+  0%, 60%, 100% { transform: rotate(0deg); }
+  70% { transform: rotate(-9deg); }
+  80% { transform: rotate(8deg); }
+  90% { transform: rotate(-4deg); }
+}
+@keyframes bbi-orn-spin { to { transform: rotate(360deg); } }
+@keyframes bbi-orn-snow {
+  0% { transform: translateY(-3px) translateX(0); opacity: 0; }
+  20% { opacity: 0.95; }
+  85% { opacity: 0.85; }
+  100% { transform: translateY(34px) translateX(5px); opacity: 0; }
+}
+@keyframes bbi-orn-snow-thin {
+  0% { transform: translateY(-2px); opacity: 0; }
+  25% { opacity: 0.9; }
+  85% { opacity: 0.75; }
+  100% { transform: translateY(22px) translateX(4px); opacity: 0; }
+}
+@keyframes bbi-orn-ff-drift {
+  0% { transform: translate(0, 0); }
+  100% { transform: translate(6px, -8px); }
+}
+@keyframes bbi-orn-blink {
+  0% { opacity: 0.42; }
+  100% { opacity: 1; }
+}
+@keyframes bbi-orn-bulb {
+  0% { transform: rotate(-4.5deg); opacity: 0.82; }
+  100% { transform: rotate(4.5deg); opacity: 1; }
+}
+@keyframes bbi-orn-hop {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(-5px); }
+}
+
+/* ================= 1. 冬雪霜霁 (snow-frost) ================= */
+
+.bbi-sg {
+  position: relative;
+  width: 64px;
+  height: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: bbi-orn-float 4.2s ease-in-out infinite;
+}
+.bbi-sg__sphere {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 30% 24%,
+    rgba(255, 255, 255, 0.76) 0%,
+    rgba(196, 228, 255, 0.22) 34%,
+    rgba(24, 48, 88, 0.62) 78%,
+    rgba(12, 24, 48, 0.88) 100%
+  );
+  box-shadow:
+    inset 0 0 12px rgba(255, 255, 255, 0.64),
+    inset 6px 8px 16px rgba(154, 218, 255, 0.34),
+    0 8px 20px rgba(42, 96, 178, 0.34);
+  overflow: hidden;
+  z-index: 2;
+}
+.bbi-sg__moon {
+  position: absolute;
+  top: 9px;
+  right: 11px;
+  width: 8.5px;
+  height: 8.5px;
+  border-radius: 50%;
+  background: #fffef4;
+  box-shadow: 0 0 10px 3px rgba(226, 242, 255, 0.72);
+}
+.bbi-sg__scene {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.bbi-sg__shine {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  width: 17px;
+  height: 8px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.08));
+  transform: rotate(-34deg);
+  filter: blur(0.5px);
+}
+.bbi-sg__dot {
+  position: absolute;
+  width: 2.3px;
+  height: 2.3px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 4px #ffffff;
+  animation: bbi-orn-snow 3.2s linear infinite;
+}
+.bbi-sg__dot.d1 { left: 14px; top: 9px; animation-duration: 2.6s; }
+.bbi-sg__dot.d2 { left: 35px; top: 7px; animation-duration: 3.4s; animation-delay: 0.9s; width: 2px; height: 2px; }
+.bbi-sg__dot.d3 { left: 25px; top: 13px; animation-duration: 2.9s; animation-delay: 1.7s; width: 2px; height: 2px; }
+.bbi-sg__base {
+  width: 40px;
+  height: 13px;
+  margin-top: -5px;
+  border-radius: 5px 5px 9px 9px;
+  background: linear-gradient(90deg, #523d2e, #987356 40%, #bd9876 58%, #4d382a);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 214, 0.45), 0 5px 10px rgba(0, 0, 0, 0.36);
+  position: relative;
+  z-index: 1;
+}
+.bbi-sg__base::after {
+  content: '';
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 5px;
+  height: 2.5px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #d8b46e, #fff0c2, #c99c4e);
+}
+
+.bbi-fb-snow {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  overflow: hidden;
+}
+.bbi-fb-snow__bar {
+  flex: 1;
+  height: 1.5px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, #8ec4ff 62%, transparent) 68%, rgba(226, 242, 255, 0.92));
+}
+.bbi-fb-snow__bar.is-r {
+  background: linear-gradient(270deg, transparent, color-mix(in srgb, #8ec4ff 62%, transparent) 68%, rgba(226, 242, 255, 0.92));
+}
+.bbi-fb-snow__core {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(190, 224, 255, 0.2);
+  border: 1px solid rgba(154, 202, 248, 0.48);
+  color: #5ea2eb;
+  font-size: 12px;
+  line-height: 1;
+}
+.bbi-fb-snow__dot {
+  position: absolute;
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 50%;
+  background: rgba(182, 222, 255, 0.95);
+  box-shadow: 0 0 4px rgba(182, 222, 255, 0.9);
+  animation: bbi-orn-snow-thin 3s linear infinite;
+}
+
+/* ================= 2. 夏夜暖灯 (summer-lantern) ================= */
+
+.bbi-ffjar {
+  position: relative;
+  width: 54px;
+  height: 68px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: top center;
+  animation: bbi-orn-sway 4.4s ease-in-out infinite;
+}
+.bbi-ffjar__handle {
+  width: 22px;
+  height: 10px;
+  margin-bottom: -3px;
+  border: 1.8px solid rgba(206, 174, 132, 0.8);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+}
+.bbi-ffjar__cap {
+  width: 22px;
+  height: 6.5px;
+  border-radius: 3px 3px 1px 1px;
+  background: linear-gradient(90deg, #6e4e34, #c08e60, #6b4b32);
+}
+.bbi-ffjar__body {
+  position: relative;
+  width: 46px;
+  height: 50px;
+  border-radius: 14px 14px 19px 19px;
+  background: radial-gradient(circle at 50% 62%, rgba(255, 214, 118, 0.36), rgba(46, 56, 78, 0.44) 72%, rgba(20, 26, 40, 0.72));
+  border: 1px solid rgba(255, 236, 188, 0.52);
+  box-shadow: inset 0 0 12px rgba(255, 212, 116, 0.38), 0 0 20px rgba(255, 198, 92, 0.36);
+  overflow: hidden;
+}
+.bbi-ffjar__body::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 8px;
+  width: 5px;
+  height: 24px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.68), transparent);
+}
+.bbi-ffjar__bug {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #fff9c4;
+  box-shadow: 0 0 6px 2px #ffe066, 0 0 14px 4px rgba(255, 178, 56, 0.85);
+  animation: bbi-orn-ff-drift 3.6s ease-in-out infinite alternate, bbi-orn-blink 1.8s ease-in-out infinite alternate;
+}
+.bbi-ffjar__bug.b1 { left: 12px; top: 19px; }
+.bbi-ffjar__bug.b2 { left: 27px; top: 28px; animation-delay: 0.7s, 0.4s; }
+.bbi-ffjar__bug.b3 { left: 21px; top: 12px; width: 3.2px; height: 3.2px; animation-delay: 1.3s, 0.9s; }
+
+.bbi-fb-fairy {
+  position: relative;
+  width: 100%;
+  height: 30px;
+}
+.bbi-fb-fairy__cord {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.bbi-fb-hang {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: top center;
+  animation: bbi-orn-bulb 2.6s ease-in-out infinite alternate;
+}
+.bbi-fb-hang__line {
+  width: 1px;
+  background: rgba(196, 174, 142, 0.56);
+}
+.bbi-fb-hang__bulb {
+  position: relative;
+  width: 7.5px;
+  height: 10.5px;
+  border-radius: 45% 45% 50% 50%;
+  background: radial-gradient(circle at 45% 38%, #fffef2, #ffd966 65%, #f59f28);
+  box-shadow: 0 0 9px 2px rgba(255, 212, 102, 0.8), 0 0 18px 4px rgba(255, 168, 56, 0.34);
+}
+.bbi-fb-hang__bulb::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: 1.8px;
+  width: 4px;
+  height: 3px;
+  border-radius: 1px;
+  background: #5a4b3c;
+}
+.bbi-fb-hang__bulb.is-peach {
+  width: 8px;
+  height: 11px;
+  background: radial-gradient(circle at 45% 38%, #fff7f2, #ffb88c 65%, #f07b56);
+  box-shadow: 0 0 9px 2px rgba(255, 174, 128, 0.8), 0 0 18px 4px rgba(240, 123, 86, 0.34);
+}
+.bbi-fb-hang__bulb.is-mini {
+  width: 6px;
+  height: 8.5px;
+}
+
+/* ================= 3. 墨韵折扇 (ink-fan) ================= */
+
+.bbi-fan {
+  position: relative;
+  width: 76px;
+  height: 62px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  transform-origin: 50% 88%;
+  animation: bbi-orn-fan 4.2s ease-in-out infinite;
+  filter: drop-shadow(0 8px 14px rgba(30, 48, 44, 0.34));
+}
+.bbi-fan__tassel {
+  transform-origin: 39px 53px;
+  animation: bbi-orn-tassel 3.2s ease-in-out infinite;
+}
+
+.bbi-fb-scroll {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+}
+.bbi-fb-scroll__rod {
+  width: 7px;
+  height: 30px;
+  border-radius: 2.5px;
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+  background: linear-gradient(90deg, #4b2f22, #8e6249 50%, #44291d);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+.bbi-fb-scroll__rod::before,
+.bbi-fb-scroll__rod::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  height: 2.5px;
+  background: #dab878;
+  border-radius: 1px;
+}
+.bbi-fb-scroll__rod::before { top: 2px; }
+.bbi-fb-scroll__rod::after { bottom: 2px; }
+.bbi-fb-scroll__paper {
+  flex: 1;
+  height: 24px;
+  margin: 0 -2px;
+  padding: 0 14px;
+  background:
+    radial-gradient(circle at 20% 72%, rgba(92, 134, 122, 0.18), transparent 46%),
+    radial-gradient(circle at 80% 35%, rgba(74, 114, 106, 0.14), transparent 44%),
+    linear-gradient(180deg, #fbf5e8 0%, #efe3cb 100%);
+  border-top: 1px solid rgba(154, 118, 76, 0.42);
+  border-bottom: 1px solid rgba(154, 118, 76, 0.42);
+  box-shadow:
+    inset 6px 0 8px -6px rgba(74, 48, 24, 0.32),
+    inset -6px 0 8px -6px rgba(74, 48, 24, 0.32),
+    0 3px 8px rgba(48, 32, 18, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.bbi-fb-scroll__seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 2px;
+  background: #b8362e;
+  color: #fff6f0;
+  font-family: 'STKaiti', 'KaiTi', 'Songti SC', serif;
+  font-size: 10px;
+  font-weight: 700;
+}
+.bbi-fb-scroll__num {
+  font-family: 'STKaiti', 'KaiTi', 'Songti SC', serif;
+  font-size: 11px;
+  color: #6b4e38;
+}
+
+/* ================= 4. 像素星灵 (pixel-spirit · 吃豆人 Q3 + 双蓝虚线动态吃豆轨) ================= */
+
+.bbi-px-svg {
+  display: block;
+  shape-rendering: crispEdges;
+  image-rendering: pixelated;
+  overflow: visible;
+}
+
+.bbi-pac-q {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 4px 1px;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.28));
+}
+
+.bbi-orn-q[data-orn='pixel-spirit'] .bbi-orn-q__dot {
+  border-radius: 3px;
+  border: 2px solid #241908;
+  box-shadow: 1.5px 1.5px 0 rgba(0, 0, 0, 0.34);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.bbi-pac-bob {
+  display: inline-flex;
+  animation: bbi-pac-bob 0.96s steps(2, end) infinite;
+}
+
+.bbi-pac-ghost,
+.bbi-fb-px__ghost {
+  display: inline-flex;
+  flex-shrink: 0;
+  animation: bbi-pac-bob 0.9s steps(2, end) infinite;
+}
+
+.bbi-pac-open {
+  animation: bbi-pac-open 0.48s steps(1, end) infinite;
+}
+
+.bbi-pac-shut {
+  animation: bbi-pac-shut 0.48s steps(1, end) infinite;
+}
+
+@keyframes bbi-pac-open {
+  0%, 54% { opacity: 1; }
+  55%, 100% { opacity: 0; }
+}
+
+@keyframes bbi-pac-shut {
+  0%, 54% { opacity: 0; }
+  55%, 100% { opacity: 1; }
+}
+
+@keyframes bbi-pac-bob {
+  0% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+/* 横条：B1 上下双蓝像素虚线外框 + B3 吃豆人与粉萌小幽灵 + 动态吃豆动画 */
+.bbi-fb-px {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 2px dotted rgba(84, 140, 245, 0.72);
+  border-bottom: 2px dotted rgba(84, 140, 245, 0.72);
+}
+
+.bbi-fb-px__pac {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+/* 金豆子源源不断向左滚进吃豆人嘴里（每次左移 14px 与吃豆人张合嘴 0.48s 精准同步） */
+.bbi-fb-px__dots {
+  flex: 1 1 auto;
+  min-width: 36px;
+  height: 4px;
+  background-image: repeating-linear-gradient(90deg, #f5c842 0 4px, transparent 4px 14px);
+  background-size: 14px 4px;
+  background-repeat: repeat-x;
+  animation: bbi-pac-eat-track 0.48s linear infinite;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10px, #000 calc(100% - 6px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 10px, #000 calc(100% - 6px), transparent 100%);
+}
+
+@keyframes bbi-pac-eat-track {
+  from { background-position: 0 0; }
+  to { background-position: -14px 0; }
+}
+
+.bbi-px-num {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--bbi-ink-muted, #9aa6be);
+}
+
+/* ================= 5. 旧日票根 (vintage-ticket) ================= */
+
+.bbi-pstack {
+  position: relative;
+  width: 52px;
+  height: 56px;
+  border-radius: 4px;
+  background: linear-gradient(145deg, #fbf6ea, #f1e6cf);
+  border: 1px solid #d6c7aa;
+  box-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.08),
+    5px 5px 0 -1px #ebe0ca,
+    5px 5px 0 0 #ccbda0,
+    10px 10px 0 -2px #ded1b8,
+    10px 10px 14px rgba(48, 36, 22, 0.28);
+  transform: rotate(-4deg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: bbi-orn-sway 4.8s ease-in-out infinite;
+}
+.bbi-pstack::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  transform: translateX(-50%) rotate(4deg);
+  width: 24px;
+  height: 10px;
+  background: rgba(214, 168, 114, 0.62);
+}
+.bbi-pstack__stamp {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.4px dashed #a86442;
+  color: #9e5432;
+  font-family: Georgia, serif;
+  font-size: 8.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: rotate(-12deg);
+}
+
+.bbi-fb-ticket {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #5c432d;
+  background:
+    radial-gradient(circle at 0 50%, transparent 5.5px, #f7f0e1 6px) left / 51% 100% no-repeat,
+    radial-gradient(circle at 100% 50%, transparent 5.5px, #f1e6d2 6px) right / 51% 100% no-repeat;
+  filter: drop-shadow(0 3px 8px rgba(48, 34, 18, 0.2));
+  font-family: ui-monospace, SFMono-Regular, Georgia, serif;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+}
+.bbi-fb-ticket::after {
+  content: '';
+  position: absolute;
+  right: 58px;
+  top: 4px;
+  bottom: 4px;
+  border-right: 1.2px dashed rgba(138, 104, 72, 0.48);
+}
+.bbi-fb-ticket__no {
+  font-weight: 700;
+  color: #9c462e;
+}
+
+/* ================= 6. 复古磁带 (retro-cassette) ================= */
+
+.bbi-cas {
+  position: relative;
+  width: 72px;
+  height: 46px;
+  border-radius: 6px;
+  background: linear-gradient(155deg, rgba(44, 42, 48, 0.94), rgba(24, 23, 28, 0.96));
+  border: 1.4px solid rgba(226, 174, 112, 0.52);
+  box-shadow: inset 0 1px 0 rgba(255, 240, 210, 0.2), 0 8px 18px rgba(0, 0, 0, 0.38);
+  padding: 5px 7px 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  animation: bbi-orn-float 3.8s ease-in-out infinite;
+}
+.bbi-cas__label {
+  height: 23px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #f5e6cf 0 7px, #e38c48 7px 10px, #2b272a 10px 23px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 14px;
+  padding-bottom: 2px;
+}
+.bbi-cas__spool {
+  width: 10.5px;
+  height: 10.5px;
+  border-radius: 50%;
+  border: 2px dashed #f5d8a8;
+  background: #161417;
+  animation: bbi-orn-spin 2.6s linear infinite;
+}
+.bbi-cas__foot {
+  width: 42px;
+  height: 6.5px;
+  margin: 0 auto;
+  background: rgba(255, 255, 255, 0.08);
+  border-top: 1px solid rgba(226, 174, 112, 0.35);
+  clip-path: polygon(10% 0, 90% 0, 100% 100%, 0 100%);
+}
+
+.bbi-fb-cas {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #272325, #1b181a);
+  border: 1px solid rgba(228, 166, 98, 0.44);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #f6e7d4;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+.bbi-fb-cas::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 3px;
+  height: 1.5px;
+  background: linear-gradient(90deg, #e58e48, #f4c67a 55%, transparent);
+  border-radius: 99px;
+  opacity: 0.85;
+}
+.bbi-fb-cas__spools {
+  display: inline-flex;
+  gap: 6px;
+}
+.bbi-fb-cas__spools span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.6px dashed #f2c47d;
+  animation: bbi-orn-spin 3.6s linear infinite;
+}
+
+/* ================= 7. 手账拍立得 (matcha-polaroid) ================= */
+
+.bbi-pol {
+  position: relative;
+  width: 62px;
+  height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: top center;
+  animation: bbi-orn-sway 4.2s ease-in-out infinite;
+  filter: drop-shadow(0 8px 14px rgba(48, 72, 38, 0.3));
+}
+
+.bbi-fb-matcha {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  padding: 0 16px;
+  border-radius: 7px;
+  background-color: #f6f9f0;
+  background-image:
+    linear-gradient(rgba(122, 158, 102, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(122, 158, 102, 0.12) 1px, transparent 1px);
+  background-size: 10px 10px;
+  border: 1px solid rgba(118, 156, 98, 0.44);
+  box-shadow: 0 3px 9px rgba(62, 96, 48, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #3a5c2e;
+}
+.bbi-fb-matcha::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 20px;
+  width: 38px;
+  height: 9px;
+  background: rgba(146, 194, 118, 0.68);
+  clip-path: polygon(4% 0, 96% 0, 100% 25%, 95% 50%, 100% 75%, 96% 100%, 4% 100%, 0 75%, 5% 50%, 0 25%);
+  transform: rotate(-4deg);
+  pointer-events: none;
+}
+
+/* ================= 8. 珍珠丝结 (pearl-ribbon · 呼应白金礼盒) ================= */
+
+.bbi-prib {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: 50% 24%;
+  animation: bbi-orn-sway 4.6s ease-in-out infinite;
+  filter: drop-shadow(0 8px 14px rgba(132, 114, 80, 0.34));
+}
+.bbi-prib__tl { transform-origin: 35px 34px; animation: bbi-orn-tail-l 3.8s ease-in-out infinite; }
+.bbi-prib__tr { transform-origin: 41px 34px; animation: bbi-orn-tail-r 3.8s ease-in-out infinite; }
+
+.bbi-fb-prib {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bbi-fb-prib__band {
+  flex: 1;
+  height: 4.5px;
+  border-radius: 99px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(232, 212, 168, 0.52) 22%,
+    rgba(255, 250, 238, 0.94) 68%,
+    rgba(226, 198, 138, 0.92) 100%
+  );
+  box-shadow: 0 1px 6px rgba(188, 158, 102, 0.28);
+}
+.bbi-fb-prib__band.is-r {
+  background: linear-gradient(
+    270deg,
+    transparent 0%,
+    rgba(232, 212, 168, 0.52) 22%,
+    rgba(255, 250, 238, 0.94) 68%,
+    rgba(226, 198, 138, 0.92) 100%
+  );
+}
+.bbi-fb-prib__knot {
+  position: relative;
+  z-index: 2;
+  width: 44px;
+  height: 22px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ================= 9. 星月垂铃 (star-moon · 呼应星夜魔盒) ================= */
+
+.bbi-smoon {
+  position: relative;
+  width: 70px;
+  height: 78px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: 50% 6%;
+  animation: bbi-orn-sway 4.4s ease-in-out infinite;
+  filter: drop-shadow(0 6px 16px rgba(128, 154, 248, 0.42));
+}
+.bbi-smoon__ca { transform-origin: 41px 43px; animation: bbi-orn-tail-l 3.1s ease-in-out infinite; }
+.bbi-smoon__cb { transform-origin: 26px 49px; animation: bbi-orn-tail-r 2.7s ease-in-out infinite; }
+.bbi-smoon__tw { animation: bbi-orn-blink 1.8s ease-in-out infinite alternate; }
+
+.bbi-fb-smoon {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.bbi-fb-smoon__chain {
+  flex: 1;
+  height: 1px;
+  position: relative;
+  background: linear-gradient(90deg, transparent 0%, rgba(168, 192, 255, 0.45) 38%, rgba(255, 226, 154, 0.85) 100%);
+}
+.bbi-fb-smoon__chain.is-r {
+  background: linear-gradient(270deg, transparent 0%, rgba(168, 192, 255, 0.45) 38%, rgba(255, 226, 154, 0.85) 100%);
+}
+.bbi-fb-smoon__chain::after {
+  content: '';
+  position: absolute;
+  right: 26%;
+  top: -1.5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #ffe9ad;
+  box-shadow: 0 0 8px rgba(255, 230, 154, 0.9);
+}
+.bbi-fb-smoon__chain.is-r::after {
+  left: 26%;
+  right: auto;
+  background: #bfd8ff;
+  box-shadow: 0 0 8px rgba(176, 206, 255, 0.9);
+}
+.bbi-fb-smoon__center {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 0 8px rgba(255, 224, 148, 0.55));
+}
+
+/* ================= 10. 精灵扭蛋 (gacha-ball · 呼应精灵球扭蛋) ================= */
+
+.bbi-gacha {
+  position: relative;
+  width: 58px;
+  height: 66px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: top center;
+  animation: bbi-orn-gacha 3.2s ease-in-out infinite;
+  filter: drop-shadow(0 8px 14px rgba(204, 46, 58, 0.34));
+}
+.bbi-gacha__ring {
+  width: 12px;
+  height: 10px;
+  margin-bottom: -2px;
+  border: 2px solid #d4dae6;
+  border-radius: 50%;
+}
+.bbi-gacha__ball {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1.8px solid #2b2f3c;
+  background: linear-gradient(180deg, #ee3b49 0 47%, #262934 47% 54%, #f7f9fc 54% 100%);
+  box-shadow: inset -6px -7px 12px rgba(24, 28, 44, 0.35), inset 5px 5px 10px rgba(255, 255, 255, 0.42);
+}
+.bbi-gacha__gloss {
+  position: absolute;
+  top: 6px;
+  left: 9px;
+  width: 15px;
+  height: 8.5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.72);
+  transform: rotate(-30deg);
+  filter: blur(0.4px);
+}
+.bbi-gacha__btn {
+  position: absolute;
+  left: 50%;
+  top: 50.5%;
+  transform: translate(-50%, -50%);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.4px solid #262934;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bbi-gacha__core {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffd2d6, #ff4252);
+  box-shadow: 0 0 8px 2px rgba(255, 66, 82, 0.85);
+  animation: bbi-orn-blink 1.3s ease-in-out infinite alternate;
+}
+
+.bbi-fb-gacha {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bbi-fb-gacha__l {
+  flex: 1;
+  height: 4px;
+  border-radius: 99px 0 0 99px;
+  background: linear-gradient(90deg, transparent 0%, rgba(238, 66, 82, 0.78) 28%, #ee3d4d 100%);
+}
+.bbi-fb-gacha__r {
+  flex: 1;
+  height: 4px;
+  border-radius: 0 99px 99px 0;
+  background: linear-gradient(270deg, transparent 0%, rgba(196, 206, 222, 0.72) 28%, rgba(248, 250, 253, 0.96) 100%);
+}
+.bbi-fb-gacha__node {
+  position: relative;
+  z-index: 2;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: #ffffff;
+  border: 2.3px solid #282c38;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bbi-fb-gacha__node::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffd2d6, #ff4252);
+  box-shadow: 0 0 7px rgba(255, 66, 82, 0.85);
+  animation: bbi-orn-blink 1.5s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bbi-sg,
+  .bbi-sg__dot,
+  .bbi-fb-snow__dot,
+  .bbi-ffjar,
+  .bbi-ffjar__bug,
+  .bbi-fb-hang,
+  .bbi-fan,
+  .bbi-fan__tassel,
+  .bbi-pac-bob,
+  .bbi-pac-ghost,
+  .bbi-fb-px__ghost,
+  .bbi-pac-open,
+  .bbi-pac-shut,
+  .bbi-fb-px__dots,
+  .bbi-pstack,
+  .bbi-cas,
+  .bbi-cas__spool,
+  .bbi-fb-cas__spools span,
+  .bbi-pol,
+  .bbi-prib,
+  .bbi-prib__tl,
+  .bbi-prib__tr,
+  .bbi-smoon,
+  .bbi-smoon__ca,
+  .bbi-smoon__cb,
+  .bbi-smoon__tw,
+  .bbi-gacha,
+  .bbi-gacha__core,
+  .bbi-fb-gacha__node::after {
+    animation: none !important;
+  }
+}

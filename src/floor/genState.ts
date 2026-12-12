@@ -197,3 +197,43 @@ export function activeGenCount(): number {
   }
   return count;
 }
+
+export interface ActiveGenItem {
+  key: string;
+  token: number;
+  messageId: number;
+  seq: number;
+  phase: 'queued' | 'generating';
+  queueAhead: number | null;
+  retry: { attempt: number; max: number } | null;
+}
+
+/** 列出当前全部在途（生成中/排队中）的生图任务，供队列状态浮条展示与单独取消。 */
+export function listActiveGenItems(): ActiveGenItem[] {
+  const out: ActiveGenItem[] = [];
+  for (const [key, record] of records.entries()) {
+    if (record.phase !== 'queued' && record.phase !== 'generating') continue;
+    const parts = key.split('|');
+    const seq = Number(parts[parts.length - 1]);
+    const messageId = Number(parts[parts.length - 3]);
+    out.push({
+      key,
+      token: record.token,
+      messageId: Number.isInteger(messageId) ? messageId : -1,
+      seq: Number.isInteger(seq) ? seq : 0,
+      phase: record.phase,
+      queueAhead: record.queueAhead,
+      retry: record.retry,
+    });
+  }
+  return out;
+}
+
+/** 仅取消当前全部在途（生成中/排队中）任务，保留已有 error 卡片记录。 */
+export function cancelAllActiveGen(): void {
+  for (const [key, record] of [...records.entries()]) {
+    if (record.phase === 'queued' || record.phase === 'generating') {
+      cancelGen(key);
+    }
+  }
+}

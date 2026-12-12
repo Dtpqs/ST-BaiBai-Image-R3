@@ -5,6 +5,26 @@ import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { generateCharTags } from '@/autoTag/charAnchors';
 import { readBookMemory } from '@/autoTag/bookMemory';
+import { naiSupportsCharacterPrompts } from '@/backends/nai';
+import { listAllNaiArtists, resolveTemporaryNaiPlan } from '@/backends/naiOverride';
+import { saveImageFile } from '@/floor/download';
+import { openLightbox } from '@/floor/lightbox';
+import { generationId } from '@/floor/storage';
+import { backendStatus, decideSeed, generateImage } from '@/generate';
+import NaiArtistPicker from '@/pages/backend/panels/NaiArtistPicker.vue';
+import { artistPreviewSrc } from '@/pages/backend/panels/artistPreview';
+import {
+  buildPortraitPrompt,
+  bumpCharPortrait,
+  charPortraitFileName,
+  charPortraitKey,
+  charPortraitSrc,
+  charPortraitTrialFileName,
+  PORTRAIT_PRESETS,
+  type PortraitPresetId,
+} from '@/pages/characters/charPortrait';
+import { makeJpegThumbnail } from '@/st/imageFile';
+import { CHAR_PORTRAIT_FOLDER, deleteUserImage, uploadUserImage } from '@/st/images';
 import {
   CHAR_TAG_FIELDS,
   CHAR_TAG_FIELD_LABELS,
@@ -27,16 +47,22 @@ import {
   removeGlobalCharTag,
   upsertGlobalCharTag,
 } from '@/state/globalCharTags';
+import {
+  activeNaiPlan,
+  appendCharPortraitHistory,
+  clearCharPortraitHistory,
+  getCharPortrait,
+  getCharPortraitHistory,
+  migrateCharPortraitHistory,
+  naiArtistFor,
+  removeCharPortrait,
+  removeCharPortraitHistoryItem,
+  setCharPortrait,
+  settings,
+  type CharPortraitTrialRecord,
+} from '@/state/settings';
 import { getContext } from '@/st/context';
-import { computed, ref } from 'vue';
-
-/**
- * 角色管理 —— 两层固定外貌库:
- * - 全局库:跨所有聊天生效的只读模板,AI 永不修改,仅手动维护(适合玩家角色等固定形象)。
- * - 本聊天库:仅当前聊天,柏宝书自动建档、AI 随剧情变更;同名时优先于全局。
- * 外貌按字段记录(sex/hair/eyes/...),拼接结果即最终 tag;生成 tag 时 AI 照抄库中字段,
- * 残留的 @角色名 占位符由插件兜底替换 —— 外貌稳定不漂移。
- */
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 type Scope = 'chat' | 'global';
 
@@ -47,19 +73,22 @@ interface Draft {
   nl: string;
 }
 
-// editingName:正在编辑的已有条目名;null = 新建。弹窗开关以 draft 是否存在为准。
+interface TransientTrialItem extends CharPortraitTrialRecord {
+  /** 仅针对未填角色名、尚未落盘的临时试画保留本地 blob URL 清理函数 */
+  transient?: boolean;
+  format?: string;
+  revoke?: () => void;
+}
+
 const editingName = ref<string | null>(null);
-// editingScope:被编辑条目所在层;draftScope:草稿保存到哪层(仅新建时可选)。
 const editingScope = ref<Scope>('chat');
 const draftScope = ref<Scope>('chat');
 const draft = ref<Draft | null>(null);
-// 草稿来源:手改内容即转 manual;「从柏宝书重新生成」后转 book。
 const draftSource = ref<CharTagEntry['source']>('manual');
 const draftDesc = ref('');
 const regenerating = ref(false);
-// 弹窗内历史面板开关
 const historyOpen = ref(false);
-// 回滚确认
+const fieldsOpen = ref(false);
 const confirmRollbackOpen = ref(false);
 const pendingRollback = ref<{ name: string; record: CharTagChangeRecord } | null>(null);
 
@@ -74,38 +103,45 @@ const FIELD_PLACEHOLDERS: Record<CharTagField, string> = {
   outfit: '固定着装,可不填',
 };
 
-/** 全局库名字集(响应式),用于分区与「覆盖」徽标。 */
 const globalNameSet = computed(() => new Set(globalCharTagLib.entries.map(entry => entry.name)));
 
-/**
- * 本聊天分区 = 派生库里「属于本聊天」的条目:
- * 本聊天基线里的(含覆盖全局的同名条目)+ 非全局的(AI 楼层建档等)。
- * 纯全局条目只出现在全局分区。
- */
 const chatEntries = computed(() =>
   charTagLib.entries.filter(
     entry => charTagBaseNames.has(entry.name) || !globalNameSet.value.has(entry.name),
   ),
 );
 
-/** 是否整串模式:有 raw 且没有字段。 */
 const draftIsRaw = computed(
   () => !!draft.value && !!draft.value.raw.trim() && CHAR_TAG_FIELDS.every(f => !draft.value!.fields[f].trim()),
 );
 
-const previewTag = computed(() => {
-  const d = draft.value;
-  if (!d) return '';
-  return buildEntryTag({ fields: d.fields, raw: d.raw });
+/** 总外貌 tag：可读可写；直接改总框自动进入整段保存，改下方分项字段则自动同步拼接。 */
+const combinedTagText = computed<string>({
+  get() {
+    const d = draft.value;
+    if (!d) return '';
+    return buildEntryTag({ fields: d.fields, raw: d.raw });
+  },
+  set(nextValue: string) {
+    const d = draft.value;
+    if (!d) return;
+    d.fields = emptyCharFields();
+    d.raw = nextValue;
+    markManual();
+  },
 });
 
-/** 正在编辑的本聊天条目的实时历史(回滚后随之刷新);全局条目不记历史。 */
+const filledFieldCount = computed(() => {
+  const d = draft.value;
+  if (!d) return 0;
+  return CHAR_TAG_FIELDS.filter(f => !!d.fields[f].trim()).length;
+});
+
 const editingHistory = computed<CharTagChangeRecord[]>(() => {
   if (!editingName.value || editingScope.value !== 'chat') return [];
   return findCharTag(editingName.value)?.history ?? [];
 });
 
-/** 卡片上的字段 chips:有字段用字段,整串模式回退 raw 文本(模板里分支)。 */
 function chipsOf(entry: CharTagEntry): { label: string; value: string }[] {
   const chips: { label: string; value: string }[] = [];
   for (const f of CHAR_TAG_FIELDS) {
@@ -115,7 +151,370 @@ function chipsOf(entry: CharTagEntry): { label: string; value: string }[] {
   return chips;
 }
 
+/* —— 试画公式照（按构图类型自动保存历史，与角色封面分离，可左右滑动挑选） —— */
+const portraitOpen = ref(false);
+const portraitPreset = ref<PortraitPresetId>('upper');
+const portraitArtistId = ref('');
+const portraitArtistPickerOpen = ref(false);
+const portraitExtraTags = ref('');
+const portraitBusy = ref(false);
+const portraitStatus = ref('');
+const portraitError = ref('');
+const portraitSaving = ref(false);
+const trialIndex = ref(0);
+let portraitAbort: AbortController | null = null;
+let touchStartX = 0;
+
+/** 仅当新建角色尚未填名时，临时把试画结果放这里，关窗自动释放 blob。 */
+const transientTrials = ref<Record<PortraitPresetId, TransientTrialItem[]>>({
+  upper: [],
+  full: [],
+  closeup: [],
+});
+
+const isNaiBackend = computed(() => settings.defaultBackend === 'nai');
+
+const currentPlanArtist = computed(() => (isNaiBackend.value ? naiArtistFor(activeNaiPlan()) : null));
+const selectedPortraitArtist = computed(() => {
+  if (!portraitArtistId.value) return null;
+  return listAllNaiArtists().find(a => a.preset.id === portraitArtistId.value)?.preset ?? null;
+});
+const portraitArtistPreview = computed(() => {
+  const preset = selectedPortraitArtist.value ?? currentPlanArtist.value;
+  return preset ? artistPreviewSrc(preset) : '';
+});
+const portraitArtistLabel = computed(() => {
+  if (selectedPortraitArtist.value) return selectedPortraitArtist.value.name || selectedPortraitArtist.value.id;
+  if (currentPlanArtist.value) return `当前 · ${currentPlanArtist.value.name || currentPlanArtist.value.id}`;
+  return '当前方案（无画师串）';
+});
+
+function currentChatId(): string {
+  return getContext()?.getCurrentChatId?.() ?? '';
+}
+
+function entryPortraitPath(entryName: string, scope: Scope): string {
+  const key = charPortraitKey(scope, entryName, currentChatId());
+  return key ? getCharPortrait(key) : '';
+}
+
+const activeDraftPortraitKey = computed(() => {
+  // 编辑已有角色时固定锚定原名，避免输入框改名途中原封面与试画历史闪烁消失或产生孤儿 key；点击「完成」保存时再原子迁移
+  const name = editingName.value ?? (draft.value?.name.trim() || '');
+  const scope: Scope = editingName.value ? editingScope.value : draftScope.value;
+  return charPortraitKey(scope, name, currentChatId());
+});
+
+const savedPortraitPath = computed(() => {
+  const key = activeDraftPortraitKey.value;
+  return key ? getCharPortrait(key) : '';
+});
+
+function trialsForPreset(preset: PortraitPresetId): TransientTrialItem[] {
+  const key = activeDraftPortraitKey.value;
+  const persisted = key ? getCharPortraitHistory(key, preset) : [];
+  const temp = transientTrials.value[preset] ?? [];
+  return [...persisted, ...temp];
+}
+
+const activeTrials = computed<TransientTrialItem[]>(() => trialsForPreset(portraitPreset.value));
+
+const shownTrial = computed<TransientTrialItem | null>(() => {
+  const list = activeTrials.value;
+  if (!list.length) return null;
+  const idx = Math.max(0, Math.min(list.length - 1, trialIndex.value));
+  return list[idx] ?? null;
+});
+
+watch(
+  [portraitPreset, () => activeTrials.value.length],
+  ([, len]) => {
+    trialIndex.value = len > 0 ? len - 1 : 0;
+  },
+  { immediate: true },
+);
+
+function trialDisplaySrc(item: TransientTrialItem): string {
+  return item.transient ? item.path : charPortraitSrc(item.path);
+}
+
+function clearTransientTrials(): void {
+  for (const preset of ['upper', 'full', 'closeup'] as const) {
+    for (const item of transientTrials.value[preset]) {
+      item.revoke?.();
+    }
+    transientTrials.value[preset] = [];
+  }
+}
+
+function cancelPortraitTrial(): void {
+  portraitAbort?.abort();
+  portraitAbort = null;
+  portraitBusy.value = false;
+  portraitStatus.value = '';
+}
+
+async function blobUrlToBase64(url: string): Promise<string> {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`读取图片失败 (${resp.status})`);
+  const blob = await resp.blob();
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? '');
+      resolve(text.includes(',') ? text.split(',')[1] : text);
+    };
+    reader.onerror = () => reject(new Error('编码图片失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function runPortraitTrial(): Promise<void> {
+  if (portraitBusy.value) return;
+  const d = draft.value;
+  if (!d) return;
+  const activeTag = combinedTagText.value.trim();
+  if (!activeTag) {
+    toastr.warning('先填写外貌总 tag 或分项字段，再试画公式照', '柏宝绘');
+    return;
+  }
+  const status = backendStatus();
+  if (!status.configured) {
+    toastr.warning(status.reason || '请先在「渠道」页完成出图配置', '柏宝绘');
+    return;
+  }
+
+  const preset = portraitPreset.value;
+  portraitOpen.value = true;
+  portraitError.value = '';
+  portraitStatus.value = isNaiBackend.value ? '排队中…' : '正在试画公式照…';
+  portraitBusy.value = true;
+  portraitAbort?.abort();
+  const controller = new AbortController();
+  portraitAbort = controller;
+
+  try {
+    const resolved =
+      isNaiBackend.value && portraitArtistId.value
+        ? resolveTemporaryNaiPlan(`artist:${portraitArtistId.value}`)
+        : { plan: undefined, label: '' };
+    const effectivePlan = isNaiBackend.value ? (resolved.plan ?? activeNaiPlan()) : null;
+    const supportsChars = effectivePlan
+      ? naiSupportsCharacterPrompts(effectivePlan.model)
+      : status.supportsCharacters;
+
+    const built = buildPortraitPrompt({
+      name: d.name.trim() || 'Character',
+      sexField: d.fields.sex,
+      tag: activeTag,
+      nl: d.nl,
+      preset,
+      extraTags: portraitExtraTags.value,
+      supportsCharacters: supportsChars,
+    });
+
+    const seed = decideSeed(settings.defaultBackend, undefined, effectivePlan ?? undefined);
+    const out = await generateImage(
+      {
+        prompt: built.prompt,
+        nl: built.nl,
+        characters: built.characters,
+        size: 'portrait',
+        seed,
+        ignoreComicDirector: true,
+        ...(built.extraNegative ? { extraNegative: built.extraNegative } : {}),
+        ...(resolved.plan ? { naiPlanOverride: resolved.plan } : {}),
+      },
+      controller.signal,
+      {
+        onStart: () => {
+          portraitStatus.value = '正在试画公式照…';
+        },
+        onRetry: retry => {
+          portraitStatus.value = retry ? `请求受限，稍后第 ${retry.attempt}/${retry.max} 次重试…` : '正在试画公式照…';
+        },
+      },
+    );
+
+    if (controller.signal.aborted) {
+      out.result.revoke();
+      return;
+    }
+
+    const artistLabel =
+      out.meta.artist?.name ||
+      selectedPortraitArtist.value?.name ||
+      (isNaiBackend.value ? activeNaiPlan().name : out.meta.model) ||
+      '当前方案';
+    const promptSummary = built.characters.length
+      ? `${built.prompt}\n\n角色(${built.characters[0].name}): ${built.characters[0].tag}`
+      : built.prompt;
+    const trialId = generationId();
+    const key = activeDraftPortraitKey.value;
+
+    // 已有角色名：自动持久化保存进该构图类型的试画历史（独立目录，不污染正文图库）
+    if (key) {
+      try {
+        const format = out.result.format === 'jpg' || out.result.format === 'jpeg' ? 'jpg' : 'png';
+        const base64 = await blobUrlToBase64(out.result.url);
+        const uploadedPath = await uploadUserImage(
+          CHAR_PORTRAIT_FOLDER,
+          charPortraitTrialFileName(key, preset, trialId),
+          base64,
+          format,
+        );
+        out.result.revoke();
+        const evicted = appendCharPortraitHistory(key, preset, {
+          id: trialId,
+          path: uploadedPath,
+          seed: out.seed,
+          artistLabel,
+          createdAt: Date.now(),
+          promptSummary,
+        });
+        for (const oldPath of evicted) {
+          void deleteUserImage(oldPath).catch(() => {});
+        }
+        trialIndex.value = Math.max(0, trialsForPreset(preset).length - 1);
+      } catch (saveErr) {
+        // 落盘失败降级为本次会话内临时预览，绝不白丢刚画好的图
+        console.warn('[柏宝绘] 公式照试画历史落盘失败，暂存本次会话', saveErr);
+        transientTrials.value[preset].push({
+          id: trialId,
+          path: out.result.url,
+          seed: out.seed,
+          artistLabel,
+          createdAt: Date.now(),
+          promptSummary,
+          transient: true,
+          format: out.result.format,
+          revoke: out.result.revoke,
+        });
+        trialIndex.value = Math.max(0, trialsForPreset(preset).length - 1);
+      }
+    } else {
+      transientTrials.value[preset].push({
+        id: trialId,
+        path: out.result.url,
+        seed: out.seed,
+        artistLabel,
+        createdAt: Date.now(),
+        promptSummary,
+        transient: true,
+        format: out.result.format,
+        revoke: out.result.revoke,
+      });
+      trialIndex.value = Math.max(0, trialsForPreset(preset).length - 1);
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return;
+    portraitError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (portraitAbort === controller) portraitAbort = null;
+    portraitBusy.value = false;
+    portraitStatus.value = '';
+  }
+}
+
+async function applyTrialAsCover(item: TransientTrialItem): Promise<void> {
+  if (portraitSaving.value) return;
+  const key = activeDraftPortraitKey.value;
+  if (!key) {
+    toastr.warning('请先填写角色名，再设为角色封面', '柏宝绘');
+    return;
+  }
+  portraitSaving.value = true;
+  try {
+    const thumbDataUrl = await makeJpegThumbnail(trialDisplaySrc(item), 512, 0.85);
+    const base64 = thumbDataUrl.split(',')[1] ?? '';
+    if (!base64) throw new Error('生成封面缩略图失败');
+    const uploadedPath = await uploadUserImage(
+      CHAR_PORTRAIT_FOLDER,
+      charPortraitFileName(key),
+      base64,
+      'jpg',
+    );
+    setCharPortrait(key, uploadedPath);
+    bumpCharPortrait(uploadedPath);
+    toastr.success('已设为角色封面公式照', '柏宝绘');
+  } catch (error) {
+    toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
+  } finally {
+    portraitSaving.value = false;
+  }
+}
+
+async function deleteTrialItem(item: TransientTrialItem): Promise<void> {
+  const preset = portraitPreset.value;
+  if (item.transient) {
+    item.revoke?.();
+    transientTrials.value[preset] = transientTrials.value[preset].filter(t => t.id !== item.id);
+    return;
+  }
+  const key = activeDraftPortraitKey.value;
+  if (!key) return;
+  const removedPath = removeCharPortraitHistoryItem(key, preset, item.id);
+  if (removedPath) {
+    try {
+      await deleteUserImage(removedPath);
+    } catch {
+      /* 忽略已缺失文件 */
+    }
+  }
+  toastr.success('已移除这张试画记录', '柏宝绘');
+}
+
+async function clearSavedPortrait(): Promise<void> {
+  const key = activeDraftPortraitKey.value;
+  if (!key) return;
+  const oldPath = removeCharPortrait(key);
+  if (oldPath) {
+    try {
+      await deleteUserImage(oldPath);
+    } catch {
+      /* 忽略已不存在的封面文件 */
+    }
+  }
+  toastr.success('已移除角色封面', '柏宝绘');
+}
+
+function downloadTrialItem(item: TransientTrialItem): void {
+  const safeName = (draft.value?.name.trim() || 'character').replace(/[\\/:*?"<>|]/g, '_');
+  const ext = item.format || (item.path.toLowerCase().endsWith('.jpg') ? 'jpg' : 'png');
+  saveImageFile(trialDisplaySrc(item), `${safeName}_公式照_${portraitPreset.value}_${item.seed}.${ext}`);
+}
+
+function previewPortraitLightbox(src: string, prompt = ''): void {
+  if (!src) return;
+  openLightbox({ src, prompt });
+}
+
+function stepTrial(delta: number): void {
+  const len = activeTrials.value.length;
+  if (len <= 1) return;
+  trialIndex.value = (trialIndex.value + delta + len) % len;
+}
+
+function onTrialTouchStart(e: TouchEvent): void {
+  if (e.touches.length === 1) touchStartX = e.touches[0].clientX;
+}
+function onTrialTouchEnd(e: TouchEvent): void {
+  if (!e.changedTouches.length) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  if (Math.abs(dx) >= 40) {
+    stepTrial(dx < 0 ? 1 : -1);
+  }
+}
+
+onBeforeUnmount(() => {
+  cancelPortraitTrial();
+  clearTransientTrials();
+});
+
+/* —— 弹窗打开 / 关闭 / 保存 —— */
 function openEntry(entry: CharTagEntry, scope: Scope) {
+  cancelPortraitTrial();
+  clearTransientTrials();
   editingName.value = entry.name;
   editingScope.value = scope;
   draftScope.value = scope;
@@ -128,9 +527,14 @@ function openEntry(entry: CharTagEntry, scope: Scope) {
   draftSource.value = entry.source;
   draftDesc.value = entry.desc;
   historyOpen.value = false;
+  fieldsOpen.value = false;
+  portraitOpen.value = false;
+  portraitError.value = '';
 }
 
 function addEntry(scope: Scope = 'chat') {
+  cancelPortraitTrial();
+  clearTransientTrials();
   editingName.value = null;
   editingScope.value = scope;
   draftScope.value = scope;
@@ -138,10 +542,12 @@ function addEntry(scope: Scope = 'chat') {
   draftSource.value = 'manual';
   draftDesc.value = '';
   historyOpen.value = false;
+  fieldsOpen.value = true;
+  portraitOpen.value = false;
+  portraitError.value = '';
 }
 
-/* —— 分区折叠(参照柏宝书「计划/悬念」)——
- * 标题行兼作折叠开关;折叠态是本机视图偏好,走 localStorage、不进设置(跨设备同步没意义)。 */
+/* —— 分区折叠 —— */
 const COLLAPSE_KEYS: Record<Scope, string> = {
   global: 'bbi.ui.charGlobalCollapsed.v1',
   chat: 'bbi.ui.charChatCollapsed.v1',
@@ -167,23 +573,32 @@ function toggleFold(scope: Scope) {
   target.value = !target.value;
   persistCollapsed(COLLAPSE_KEYS[scope], target.value);
 }
-// 无条目即无可折叠:不显示箭头与计数,也强制展开(避免删空后卡在收拢的空态)
 const globalFoldable = computed(() => globalCharTagLib.entries.length > 0);
 const globalShown = computed(() => !globalCollapsed.value || !globalFoldable.value);
 const chatFoldable = computed(() => chatEntries.value.length > 0);
 const chatShown = computed(() => !chatCollapsed.value || !chatFoldable.value);
 
 function closeEntry() {
+  cancelPortraitTrial();
+  clearTransientTrials();
   editingName.value = null;
   draft.value = null;
   regenerating.value = false;
   historyOpen.value = false;
+  fieldsOpen.value = false;
+  portraitOpen.value = false;
 }
 
-/** 手动编辑过的字段 → 条目归手动(但仍可被 AI 变更接管) */
 function markManual() {
   draftSource.value = 'manual';
   draftDesc.value = '';
+}
+
+function onFieldInput() {
+  if (draft.value && CHAR_TAG_FIELDS.some(f => draft.value!.fields[f].trim())) {
+    draft.value.raw = '';
+  }
+  markManual();
 }
 
 function confirmEntry() {
@@ -194,8 +609,8 @@ function confirmEntry() {
     toastr.warning('角色名不能为空', '柏宝绘');
     return;
   }
-  if (!previewTag.value) {
-    toastr.warning('至少填一个外貌字段(或整串 tag)', '柏宝绘');
+  if (!combinedTagText.value.trim()) {
+    toastr.warning('至少填一个外貌字段或整段外貌 tag', '柏宝绘');
     return;
   }
   const entryData: CharTagEntry = {
@@ -211,7 +626,16 @@ function confirmEntry() {
     draftScope.value === 'global'
       ? upsertGlobalCharTag(entryData, editingName.value ?? undefined)
       : upsertCharTag(entryData, editingName.value ?? undefined, { recordChanges: true });
-  if (ok) closeEntry();
+  if (ok) {
+    if (editingName.value && editingName.value !== name) {
+      const oldKey = charPortraitKey(draftScope.value, editingName.value, currentChatId());
+      const newKey = charPortraitKey(draftScope.value, name, currentChatId());
+      const prevPath = oldKey ? removeCharPortrait(oldKey) : '';
+      if (prevPath && newKey) setCharPortrait(newKey, prevPath);
+      if (oldKey && newKey) migrateCharPortraitHistory(oldKey, newKey);
+    }
+    closeEntry();
+  }
 }
 
 /* —— 删除:二次确认 —— */
@@ -222,8 +646,16 @@ function askRemove() {
 function confirmRemove() {
   confirmDeleteOpen.value = false;
   if (!editingName.value) return;
+  const oldKey = charPortraitKey(editingScope.value, editingName.value, currentChatId());
   if (editingScope.value === 'global') removeGlobalCharTag(editingName.value);
   else removeCharTag(editingName.value);
+  if (oldKey) {
+    const oldPath = removeCharPortrait(oldKey);
+    if (oldPath) void deleteUserImage(oldPath).catch(() => {});
+    for (const histPath of clearCharPortraitHistory(oldKey)) {
+      void deleteUserImage(histPath).catch(() => {});
+    }
+  }
   closeEntry();
 }
 
@@ -236,6 +668,13 @@ function confirmPromote() {
   confirmPromoteOpen.value = false;
   if (!editingName.value) return;
   if (promoteCharTagToGlobal(editingName.value)) {
+    const chatKey = charPortraitKey('chat', editingName.value, currentChatId());
+    const globalKey = charPortraitKey('global', editingName.value, currentChatId());
+    const chatPath = chatKey ? removeCharPortrait(chatKey) : '';
+    if (chatPath && globalKey && !getCharPortrait(globalKey)) {
+      setCharPortrait(globalKey, chatPath);
+    }
+    if (chatKey && globalKey) migrateCharPortraitHistory(chatKey, globalKey);
     toastr.success(`「${editingName.value}」已提升为全局角色,所有聊天生效`, '柏宝绘');
   }
   closeEntry();
@@ -250,7 +689,6 @@ function copyToChat() {
   closeEntry();
 }
 
-/* —— 从柏宝书最新状态建档:取最新楼的角色参考,找到同名角色的外貌记录,批量转换接口转字段 —— */
 async function regenerateFromBook() {
   const d = draft.value;
   if (!d) return;
@@ -291,7 +729,6 @@ async function regenerateFromBook() {
   }
 }
 
-/* —— 历史展示与回滚(仅本聊天条目) —— */
 function fieldLabel(field: CharTagChangeRecord['field']): string {
   if (field === 'new') return '建档';
   if (field === 'raw') return '整串';
@@ -311,6 +748,17 @@ function confirmRollback() {
   pendingRollback.value = null;
   if (!p) return;
   if (rollbackCharTag(p.name, p.record)) {
+    const latest = findCharTag(p.name);
+    if (latest && draft.value && editingName.value === p.name) {
+      draft.value = {
+        name: draft.value.name,
+        fields: { ...emptyCharFields(), ...latest.fields },
+        raw: latest.raw,
+        nl: latest.nl,
+      };
+      draftSource.value = latest.source;
+      draftDesc.value = latest.desc;
+    }
     toastr.success(`已回滚「${p.name}」的${fieldLabel(p.record.field)}变更`, '柏宝绘');
   } else {
     toastr.warning('回滚失败:条目可能已删除', '柏宝绘');
@@ -353,32 +801,42 @@ function sourceLabel(entry: CharTagEntry): string {
           <Icon name="plus" />
         </button>
       </div>
-      <!-- grid 1fr↔0fr 收展:高度自适应、无需写死 max-height -->
       <div class="bbi-fold-wrap" :class="{ 'is-collapsed': !globalShown }">
         <div class="bbi-fold-inner">
           <p class="bbi-field-hint">
             所有聊天生效,仅手动维护——AI 不会修改全局角色,适合玩家角色等固定形象。本聊天有同名角色时以本聊天为准。
           </p>
           <ul v-if="globalCharTagLib.entries.length" class="bbi-char-grid">
-          <li v-for="entry in globalCharTagLib.entries" :key="entry.name" class="bbi-char-card">
-            <button class="bbi-char-card-btn" type="button" @click="openEntry(entry, 'global')">
-              <span class="bbi-char-card-head">
-                <span class="bbi-char-name">{{ entry.name }}</span>
-                <span class="bbi-char-pills">
-                  <span class="bbi-char-pill is-global">全局</span>
-                  <span v-if="charTagBaseNames.has(entry.name)" class="bbi-char-pill is-override" title="本聊天有同名角色,当前聊天以本聊天的为准">
-                    本聊天已覆盖
+            <li v-for="entry in globalCharTagLib.entries" :key="entry.name" class="bbi-char-card">
+              <button class="bbi-char-card-btn" type="button" @click="openEntry(entry, 'global')">
+                <span class="bbi-char-card-body">
+                  <img
+                    v-if="entryPortraitPath(entry.name, 'global')"
+                    class="bbi-char-avatar"
+                    :src="charPortraitSrc(entryPortraitPath(entry.name, 'global'))"
+                    :alt="entry.name"
+                    loading="lazy"
+                  />
+                  <span class="bbi-char-card-info">
+                    <span class="bbi-char-card-head">
+                      <span class="bbi-char-name">{{ entry.name }}</span>
+                      <span class="bbi-char-pills">
+                        <span class="bbi-char-pill is-global">全局</span>
+                        <span v-if="charTagBaseNames.has(entry.name)" class="bbi-char-pill is-override" title="本聊天有同名角色,当前聊天以本聊天的为准">
+                          本聊天已覆盖
+                        </span>
+                      </span>
+                    </span>
+                    <span v-if="chipsOf(entry).length" class="bbi-char-chips">
+                      <span v-for="chip in chipsOf(entry)" :key="chip.label" class="bbi-chip" :title="chip.label">
+                        {{ chip.value }}
+                      </span>
+                    </span>
+                    <span v-else class="bbi-char-raw">{{ entry.raw }}</span>
                   </span>
                 </span>
-              </span>
-              <span v-if="chipsOf(entry).length" class="bbi-char-chips">
-                <span v-for="chip in chipsOf(entry)" :key="chip.label" class="bbi-chip" :title="chip.label">
-                  {{ chip.value }}
-                </span>
-              </span>
-              <span v-else class="bbi-char-raw">{{ entry.raw }}</span>
-            </button>
-          </li>
+              </button>
+            </li>
           </ul>
           <p v-else class="bbi-char-empty">
             还没有全局角色。在本聊天角色的编辑弹窗里点「提升为全局」,或点右上角「+」添加。
@@ -413,37 +871,48 @@ function sourceLabel(entry: CharTagEntry): string {
             仅当前聊天生效:柏宝书角色自动建档,AI 随剧情报告永久变化;可查看历史并回滚。
           </p>
           <ul v-if="chatEntries.length" class="bbi-char-grid">
-          <li v-for="entry in chatEntries" :key="entry.name" class="bbi-char-card">
-            <button class="bbi-char-card-btn" type="button" @click="openEntry(entry, 'chat')">
-              <span class="bbi-char-card-head">
-                <span class="bbi-char-name">{{ entry.name }}</span>
-                <span class="bbi-char-pills">
-                  <span
-                    class="bbi-char-pill"
-                    :class="{ 'is-book': entry.source === 'book', 'is-ai': entry.source === 'ai' }"
-                  >
-                    {{ sourceLabel(entry) }}
-                  </span>
-                  <span v-if="globalNameSet.has(entry.name)" class="bbi-char-pill is-override" title="与全局库同名,当前聊天以本条为准">
-                    覆盖全局
-                  </span>
-                  <span
-                    v-if="entry.history.length"
-                    class="bbi-char-history-badge"
-                    :title="`${entry.history.length} 条变更记录,点卡片查看`"
-                  >
-                    <Icon name="history" />{{ entry.history.length }}
+            <li v-for="entry in chatEntries" :key="entry.name" class="bbi-char-card">
+              <button class="bbi-char-card-btn" type="button" @click="openEntry(entry, 'chat')">
+                <span class="bbi-char-card-body">
+                  <img
+                    v-if="entryPortraitPath(entry.name, 'chat')"
+                    class="bbi-char-avatar"
+                    :src="charPortraitSrc(entryPortraitPath(entry.name, 'chat'))"
+                    :alt="entry.name"
+                    loading="lazy"
+                  />
+                  <span class="bbi-char-card-info">
+                    <span class="bbi-char-card-head">
+                      <span class="bbi-char-name">{{ entry.name }}</span>
+                      <span class="bbi-char-pills">
+                        <span
+                          class="bbi-char-pill"
+                          :class="{ 'is-book': entry.source === 'book', 'is-ai': entry.source === 'ai' }"
+                        >
+                          {{ sourceLabel(entry) }}
+                        </span>
+                        <span v-if="globalNameSet.has(entry.name)" class="bbi-char-pill is-override" title="与全局库同名,当前聊天以本条为准">
+                          覆盖全局
+                        </span>
+                        <span
+                          v-if="entry.history.length"
+                          class="bbi-char-history-badge"
+                          :title="`${entry.history.length} 条变更记录,点卡片查看`"
+                        >
+                          <Icon name="history" />{{ entry.history.length }}
+                        </span>
+                      </span>
+                    </span>
+                    <span v-if="chipsOf(entry).length" class="bbi-char-chips">
+                      <span v-for="chip in chipsOf(entry)" :key="chip.label" class="bbi-chip" :title="chip.label">
+                        {{ chip.value }}
+                      </span>
+                    </span>
+                    <span v-else class="bbi-char-raw">{{ entry.raw }}</span>
                   </span>
                 </span>
-              </span>
-              <span v-if="chipsOf(entry).length" class="bbi-char-chips">
-                <span v-for="chip in chipsOf(entry)" :key="chip.label" class="bbi-chip" :title="chip.label">
-                  {{ chip.value }}
-                </span>
-              </span>
-              <span v-else class="bbi-char-raw">{{ entry.raw }}</span>
-            </button>
-          </li>
+              </button>
+            </li>
           </ul>
           <p v-else class="bbi-char-empty">
             本聊天还没有角色。生成 tag 时柏宝书角色会自动建档,也可点右上角「+」手动补。
@@ -452,7 +921,7 @@ function sourceLabel(entry: CharTagEntry): string {
       </div>
     </div>
 
-    <!-- ===== 角色编辑弹窗 ===== -->
+    <!-- ===== 角色编辑弹窗（顺序：角色名 → 角色公式照封面与可展开试画 → 整段总 tag → 可折叠分项字段） ===== -->
     <ModalMask :open="!!draft" @close="closeEntry">
       <div v-if="draft" class="bbi-modal bbi-char-modal" role="dialog" aria-modal="true" aria-label="编辑角色">
         <header class="bbi-modal-head">
@@ -462,27 +931,19 @@ function sourceLabel(entry: CharTagEntry): string {
               {{ editingScope === 'global' ? '全局' : '本聊天' }}
             </span>
           </span>
-          <button class="bbi-icon-mini" type="button" title="关闭" @click="closeEntry"><Icon name="close" /></button>
+          <button class="bbi-icon-mini" type="button" title="关闭" aria-label="关闭" @click="closeEntry">
+            <Icon name="close" />
+          </button>
         </header>
 
-        <!-- 作用域:仅新建时可选;已有条目换层用底部「提升为全局 / 复制到本聊天」 -->
+        <!-- 作用域:仅新建时可选 -->
         <div v-if="!editingName" class="bbi-modal-field">
           <span class="bbi-modal-label">保存到</span>
           <div class="bbi-segmented">
-            <button
-              class="bbi-seg"
-              :class="{ 'is-on': draftScope === 'chat' }"
-              type="button"
-              @click="draftScope = 'chat'"
-            >
+            <button class="bbi-seg" :class="{ 'is-on': draftScope === 'chat' }" type="button" @click="draftScope = 'chat'">
               本聊天
             </button>
-            <button
-              class="bbi-seg"
-              :class="{ 'is-on': draftScope === 'global' }"
-              type="button"
-              @click="draftScope = 'global'"
-            >
+            <button class="bbi-seg" :class="{ 'is-on': draftScope === 'global' }" type="button" @click="draftScope = 'global'">
               全局
             </button>
           </div>
@@ -491,64 +952,276 @@ function sourceLabel(entry: CharTagEntry): string {
           </span>
         </div>
 
+        <!-- 1. 角色名 -->
         <label class="bbi-modal-field">
           <span class="bbi-modal-label">角色名</span>
           <input v-model="draft.name" class="bbi-input" placeholder="与正文/柏宝书中的名字一致" @input="markManual" />
         </label>
-        <span class="bbi-field-hint">按这个名字去正文和柏宝书角色参考里匹配;AI 引用时也用它(@角色名)。改名不会自动跟随。</span>
 
-        <div class="bbi-modal-field">
-          <span class="bbi-modal-label">外貌字段</span>
-          <div class="bbi-char-form">
-            <label
-              v-for="f in CHAR_TAG_FIELDS"
-              :key="f"
-              class="bbi-char-form-row"
-              :class="{ 'is-wide': f === 'outfit' }"
+        <!-- 2. 角色公式照封面 + 可展开试画修改区（紧跟角色名下方） -->
+        <section class="bbi-char-portrait">
+          <!-- 顶部封面名片条 -->
+          <div class="bbi-char-cover-bar">
+            <div
+              class="bbi-char-cover-thumb"
+              :class="{ 'is-empty': !savedPortraitPath }"
+              :title="savedPortraitPath ? '点击 1:1 放大查看角色封面' : '尚未设置角色封面'"
+              @click="savedPortraitPath && previewPortraitLightbox(charPortraitSrc(savedPortraitPath), combinedTagText)"
             >
-              <span class="bbi-char-form-label">{{ CHAR_TAG_FIELD_LABELS[f] }}</span>
+              <img
+                v-if="savedPortraitPath"
+                class="bbi-char-cover-img"
+                :src="charPortraitSrc(savedPortraitPath)"
+                alt="角色封面公式照"
+              />
+              <Icon v-else name="characters" :size="20" />
+            </div>
+
+            <div class="bbi-char-cover-info">
+              <div class="bbi-char-cover-title">
+                <span>角色公式照</span>
+                <span v-if="savedPortraitPath" class="bbi-char-cover-pill">已设封面</span>
+              </div>
+              <p class="bbi-char-cover-desc">
+                {{ savedPortraitPath ? '点击左侧照片可 1:1 放大；试画历史与封面分开保存。' : '展开试画公式照，直观验收外貌词与画师串配合并挑选封面。' }}
+              </p>
+              <div class="bbi-char-cover-acts">
+                <button
+                  class="bbi-btn bbi-btn-sm"
+                  :class="{ 'bbi-btn-primary': !portraitOpen }"
+                  type="button"
+                  @click="portraitOpen = !portraitOpen"
+                >
+                  <Icon name="sparkles" :size="12" />
+                  {{ portraitOpen ? '收起试画' : '试画公式照' }}
+                </button>
+                <button
+                  v-if="savedPortraitPath"
+                  class="bbi-btn bbi-btn-sm bbi-btn-danger"
+                  type="button"
+                  @click="clearSavedPortrait"
+                >
+                  移除封面
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 展开态：试画参数 + 按构图类型保存的可滑动历史画廊 -->
+          <div v-if="portraitOpen" class="bbi-char-portrait-body">
+            <div class="bbi-char-portrait-controls">
+              <div class="bbi-segmented bbi-char-portrait-seg" role="tablist" aria-label="公式照构图">
+                <button
+                  v-for="p in PORTRAIT_PRESETS"
+                  :key="p.id"
+                  class="bbi-seg"
+                  :class="{ 'is-on': portraitPreset === p.id }"
+                  type="button"
+                  role="tab"
+                  :aria-selected="portraitPreset === p.id"
+                  @click="portraitPreset = p.id"
+                >
+                  {{ p.label }}
+                  <span v-if="trialsForPreset(p.id).length" class="bbi-char-seg-count">
+                    {{ trialsForPreset(p.id).length }}
+                  </span>
+                </button>
+              </div>
+
+              <!-- 联动「挑选画师串」画廊弹窗（零原生 WebView 下拉） -->
+              <div v-if="isNaiBackend" class="bbi-char-artist-box">
+                <button
+                  class="bbi-char-artist-trigger"
+                  :class="{ 'is-active': !!portraitArtistId }"
+                  type="button"
+                  title="打开挑选画师串画廊，临时换串试画公式照（不动全局方案）"
+                  @click="portraitArtistPickerOpen = true"
+                >
+                  <img v-if="portraitArtistPreview" class="bbi-char-artist-thumb" :src="portraitArtistPreview" alt="" />
+                  <Icon v-else name="palette" :size="13" />
+                  <span class="bbi-char-artist-name">{{ portraitArtistLabel }}</span>
+                  <span class="bbi-char-artist-action">换串</span>
+                </button>
+                <button
+                  v-if="portraitArtistId"
+                  class="bbi-icon-mini bbi-char-xs-icon"
+                  type="button"
+                  title="恢复跟随当前方案画师串"
+                  @click="portraitArtistId = ''"
+                >
+                  <Icon name="close" :size="12" />
+                </button>
+              </div>
+            </div>
+
+            <div class="bbi-char-portrait-row">
               <input
-                v-model="draft.fields[f]"
-                class="bbi-input"
-                :placeholder="FIELD_PLACEHOLDERS[f]"
+                v-model="portraitExtraTags"
+                class="bbi-input bbi-char-portrait-extra"
+                type="text"
+                placeholder="可选临时附词（如：smile, white shirt；不影响角色档案）"
+                @keydown.enter.prevent="runPortraitTrial"
+              />
+              <button
+                v-if="!portraitBusy"
+                class="bbi-btn bbi-btn-sm bbi-btn-primary"
+                type="button"
+                :disabled="!combinedTagText.trim()"
+                @click="runPortraitTrial"
+              >
+                <Icon name="sparkles" :size="12" /> {{ activeTrials.length ? '再试一张' : '开始试画' }}
+              </button>
+              <button v-else class="bbi-btn bbi-btn-sm" type="button" @click="cancelPortraitTrial">
+                取消
+              </button>
+            </div>
+
+            <p v-if="portraitBusy" class="bbi-char-portrait-status">
+              <span class="bbi-char-portrait-spin" />
+              {{ portraitStatus || '正在试画公式照…' }}
+            </p>
+            <p v-if="portraitError" class="bbi-char-portrait-error">{{ portraitError }}</p>
+
+            <!-- 按构图类型保存的试画结果画廊（支持左右滑动挑选，与封面完全分开） -->
+            <div v-if="shownTrial" class="bbi-char-trial-gallery">
+              <div class="bbi-char-trial-stage">
+                <div
+                  class="bbi-char-trial-frame"
+                  title="点击 1:1 放大"
+                  @click="previewPortraitLightbox(trialDisplaySrc(shownTrial), shownTrial.promptSummary || combinedTagText)"
+                  @touchstart.passive="onTrialTouchStart"
+                  @touchend.passive="onTrialTouchEnd"
+                >
+                  <img class="bbi-char-trial-img" :src="trialDisplaySrc(shownTrial)" alt="公式照试画结果" />
+                </div>
+
+                <div class="bbi-char-trial-meta">
+                  <div class="bbi-char-trial-info">
+                    <span class="bbi-char-trial-artist">{{ shownTrial.artistLabel || '当前方案' }}</span>
+                    <span class="bbi-char-trial-seed">Seed #{{ shownTrial.seed }}</span>
+                    <span v-if="activeTrials.length > 1" class="bbi-char-trial-seed">
+                      {{ trialIndex + 1 }} / {{ activeTrials.length }}
+                    </span>
+                  </div>
+                  <p class="bbi-char-trial-tip">
+                    点击图片可 1:1 放大；各构图类型的试画自动分开留存，可左右滑动或点下方缩略条挑选。
+                  </p>
+                  <div class="bbi-char-trial-acts">
+                    <button
+                      class="bbi-btn bbi-btn-sm bbi-btn-primary"
+                      type="button"
+                      :disabled="portraitSaving"
+                      @click="applyTrialAsCover(shownTrial)"
+                    >
+                      <Icon name="check" :size="12" /> {{ portraitSaving ? '保存中…' : '设为角色封面' }}
+                    </button>
+                    <button class="bbi-btn bbi-btn-sm" type="button" @click="downloadTrialItem(shownTrial)">
+                      <Icon name="download" :size="12" /> 下载
+                    </button>
+                    <button
+                      class="bbi-btn bbi-btn-sm bbi-btn-danger"
+                      type="button"
+                      title="删除这条试画记录（不影响已设的角色封面）"
+                      @click="deleteTrialItem(shownTrial)"
+                    >
+                      <Icon name="trash" :size="12" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 底部缩略图胶片条（多于 1 张时可直接点选） -->
+              <div v-if="activeTrials.length > 1" class="bbi-char-trial-strip">
+                <button
+                  v-for="(item, idx) in activeTrials"
+                  :key="item.id"
+                  class="bbi-char-strip-item"
+                  :class="{ 'is-on': idx === trialIndex }"
+                  type="button"
+                  @click="trialIndex = idx"
+                >
+                  <img :src="trialDisplaySrc(item)" alt="" loading="lazy" />
+                </button>
+              </div>
+            </div>
+            <p v-else-if="!portraitBusy" class="bbi-char-trial-empty">
+              当前构图类型还没有试画记录，点上方「开始试画」生成第一张公式照。
+            </p>
+            <p class="bbi-char-portrait-disclaimer">
+              绘图模型的单人公式照效果不完全等同于文生图效果，同时人物形象依然会有随机浮动，请以实际效果为准。
+            </p>
+          </div>
+        </section>
+
+        <!-- 3. 整段外貌总 tag（直接可编辑保存，无需展开分项字段） -->
+        <div class="bbi-modal-field">
+          <div class="bbi-char-total-head">
+            <span class="bbi-modal-label">外貌总 tag（可直接编辑保存）</span>
+            <span v-if="draftIsRaw" class="bbi-char-preview-mode">整段编辑</span>
+            <span v-else-if="filledFieldCount" class="bbi-char-preview-mode">来自 {{ filledFieldCount }} 项字段</span>
+          </div>
+          <BbiTextarea
+            v-model="combinedTagText"
+            :rows="2"
+            :max-rows="6"
+            mono
+            placeholder="1girl, long black hair, red eyes, pale skin, petite"
+          />
+          <span class="bbi-field-hint">直接改总串即可点「完成」保存；也可展开下方分项字段按类别填写。</span>
+        </div>
+
+        <!-- 4. 可折叠单项外貌字段与自然语言（默认收起，面板简洁且功能零丢失） -->
+        <section class="bbi-char-fields-fold">
+          <button
+            class="bbi-char-fields-toggle"
+            type="button"
+            :aria-expanded="fieldsOpen"
+            @click="fieldsOpen = !fieldsOpen"
+          >
+            <Icon name="chevron" :size="13" class="bbi-char-fields-caret" :class="{ 'is-open': fieldsOpen }" />
+            <span>分项外貌字段 & 自然语言</span>
+            <span class="bbi-char-fields-sub">
+              {{ fieldsOpen ? '收起' : filledFieldCount ? `已填 ${filledFieldCount} 项` : '按性别/头发/眼睛等分项填写' }}
+            </span>
+          </button>
+
+          <div v-if="fieldsOpen" class="bbi-char-fields-body">
+            <span v-if="draftIsRaw" class="bbi-field-hint">
+              当前处于整段编辑模式；若在下方填写分项字段，总 tag 将改按分项字段重新拼接。
+            </span>
+            <div class="bbi-char-form">
+              <label
+                v-for="f in CHAR_TAG_FIELDS"
+                :key="f"
+                class="bbi-char-form-row"
+                :class="{ 'is-wide': f === 'outfit' }"
+              >
+                <span class="bbi-char-form-label">{{ CHAR_TAG_FIELD_LABELS[f] }}</span>
+                <input
+                  v-model="draft.fields[f]"
+                  class="bbi-input"
+                  :placeholder="FIELD_PLACEHOLDERS[f]"
+                  @input="onFieldInput"
+                />
+              </label>
+            </div>
+            <span class="bbi-field-hint">只写固定基础特征;服装、表情、动作不入库,每次按剧情生成。</span>
+
+            <label class="bbi-modal-field">
+              <span class="bbi-modal-label">自然语言外貌(可选)</span>
+              <BbiTextarea
+                v-model="draft.nl"
+                :rows="2"
+                :max-rows="4"
+                mono
+                placeholder="一句连贯英文外貌描述,自然语言模式下替换 nl 里的 @角色名 用;留空则用 tag 串替换"
                 @input="markManual"
               />
             </label>
           </div>
-        </div>
-        <span class="bbi-field-hint">只写固定基础特征;服装、表情、动作不入库,每次按剧情生成。</span>
+        </section>
 
-        <label class="bbi-modal-field">
-          <span class="bbi-modal-label">整串模式(可选)</span>
-          <BbiTextarea
-            v-model="draft.raw"
-            :rows="2"
-            :max-rows="6"
-            mono
-            placeholder="留空则用上面的字段拼接;填了整串且字段全空时,以整串为准(旧数据格式)"
-            @input="markManual"
-          />
-        </label>
-
-        <label class="bbi-modal-field">
-          <span class="bbi-modal-label">自然语言外貌(可选)</span>
-          <BbiTextarea
-            v-model="draft.nl"
-            :rows="2"
-            :max-rows="4"
-            mono
-            placeholder="一句连贯英文外貌描述,自然语言模式下替换 nl 里的 @角色名 用;留空则用 tag 串替换"
-            @input="markManual"
-          />
-        </label>
-
-        <div class="bbi-char-preview">
-          <span class="bbi-field-label">最终 tag 预览</span>
-          <code class="bbi-char-preview-tag">{{ previewTag || '(空)' }}</code>
-          <span v-if="draftIsRaw" class="bbi-char-preview-mode">整串模式</span>
-        </div>
-
-        <!-- 变更历史:仅本聊天条目;全局条目无历史(AI 不可改,手动编辑不留痕) -->
+        <!-- 变更历史:仅本聊天条目 -->
         <div v-if="editingHistory.length" class="bbi-char-history">
           <button class="bbi-char-history-toggle" type="button" @click="historyOpen = !historyOpen">
             <span class="bbi-char-history-caret" :class="{ 'is-open': historyOpen }"><Icon name="chevron" /></span>
@@ -630,6 +1303,16 @@ function sourceLabel(entry: CharTagEntry): string {
           把「{{ editingName }}」的当前外貌快照进全局库?之后所有聊天(包括本聊天)都以全局值为准,
           AI 不能再修改它;本聊天的副本与变更记录将被清除。
         </ConfirmDialog>
+
+        <!-- 联动挑选画师串画廊弹窗（试画公式照临时选串，绝不改全局方案） -->
+        <NaiArtistPicker
+          v-if="isNaiBackend"
+          v-model:open="portraitArtistPickerOpen"
+          pick-only
+          :selected-artist-id="portraitArtistId"
+          title="挑选公式照试画画师串（不改全局方案）"
+          @select="id => { portraitArtistId = id; }"
+        />
       </div>
     </ModalMask>
 
@@ -653,7 +1336,6 @@ function sourceLabel(entry: CharTagEntry): string {
 </template>
 
 <style scoped>
-/* —— 计数药丸:与设置页版本号同款观感 —— */
 .bbi-count {
   border: 0;
   padding: 7px 12px;
@@ -666,7 +1348,6 @@ function sourceLabel(entry: CharTagEntry): string {
   line-height: 1;
 }
 
-/* —— 分区 —— */
 .bbi-char-section {
   display: flex;
   flex-direction: column;
@@ -680,8 +1361,6 @@ function sourceLabel(entry: CharTagEntry): string {
   gap: 12px;
 }
 
-/* —— 折叠开关(参照柏宝书「计划/悬念」)——
- * 标题行整体可点:左箭头 + 标题 + 计数标。无框透明,折叠是辅助操作,标题仍是主体。 */
 .bbi-fold-head {
   flex: 1 1 auto;
   min-width: 0;
@@ -698,7 +1377,6 @@ function sourceLabel(entry: CharTagEntry): string {
 .bbi-fold-head.is-static {
   cursor: default;
 }
-/* 折叠箭头:展开朝下,收拢转 -90° 朝右。描边继承 currentColor(muted),hover 整行点亮强调色。 */
 .bbi-fold-caret {
   flex: 0 0 auto;
   color: var(--bbi-ink-muted);
@@ -712,7 +1390,6 @@ function sourceLabel(entry: CharTagEntry): string {
   color: var(--bbi-accent);
 }
 
-/* 可收展容器:grid 1fr↔0fr,高度随内容自适应,无需写死 max-height */
 .bbi-fold-wrap {
   display: grid;
   grid-template-rows: 1fr;
@@ -729,7 +1406,6 @@ function sourceLabel(entry: CharTagEntry): string {
   gap: 8px;
 }
 
-/* 区头右侧小「+」:透明底,hover 才点亮,不喷宾夺主 */
 .bbi-add-mini {
   flex: 0 0 auto;
   display: inline-flex;
@@ -801,6 +1477,29 @@ function sourceLabel(entry: CharTagEntry): string {
   gap: 10px;
   min-width: 0;
 }
+.bbi-char-card-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  width: 100%;
+  min-width: 0;
+}
+.bbi-char-avatar {
+  flex: 0 0 auto;
+  width: 50px;
+  height: 66px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+}
+.bbi-char-card-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
 .bbi-char-name {
   font-size: 15px;
   font-weight: 600;
@@ -813,8 +1512,6 @@ function sourceLabel(entry: CharTagEntry): string {
   align-items: center;
   gap: 6px;
 }
-
-/* —— 徽标药丸:全局=实心强调;柏宝书/AI=强调浅底;手动=弱化;覆盖=警示色 —— */
 .bbi-char-pill {
   font-size: 11px;
   font-weight: 600;
@@ -845,7 +1542,6 @@ function sourceLabel(entry: CharTagEntry): string {
   border-color: transparent;
 }
 
-/* —— 字段 chips:两行封顶,超出裁切 —— */
 .bbi-char-chips {
   display: flex;
   flex-wrap: wrap;
@@ -863,7 +1559,6 @@ function sourceLabel(entry: CharTagEntry): string {
   border: 1px solid var(--bbi-line);
   white-space: nowrap;
 }
-/* 整串模式:mono 小字两行截断 */
 .bbi-char-raw {
   font-family: var(--bbi-font-mono);
   font-size: 12px;
@@ -883,12 +1578,415 @@ function sourceLabel(entry: CharTagEntry): string {
   color: var(--bbi-ink-muted);
 }
 
-/* —— 弹窗加宽,容纳两列字段表单 —— */
 .bbi-char-modal {
-  max-width: 600px;
+  max-width: min(calc(100vw - 16px), 620px);
 }
 
-/* —— 字段表单:两列网格,固定着装独占一行 —— */
+/* —— 角色公式照名片条 + 展开试画 —— */
+.bbi-char-portrait {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface-2);
+}
+
+.bbi-char-cover-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bbi-char-cover-thumb {
+  flex: 0 0 auto;
+  width: 60px;
+  height: 80px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bbi-ink-muted);
+  cursor: zoom-in;
+}
+.bbi-char-cover-thumb.is-empty {
+  border-style: dashed;
+  cursor: default;
+}
+.bbi-char-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bbi-char-cover-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bbi-char-cover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bbi-ink);
+}
+
+.bbi-char-cover-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--bbi-accent);
+  background: var(--bbi-accent-soft);
+}
+
+.bbi-char-cover-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-char-cover-acts {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.bbi-char-portrait-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--bbi-line);
+}
+
+.bbi-char-portrait-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bbi-char-portrait-seg {
+  height: 30px;
+}
+
+.bbi-char-seg-count {
+  margin-left: 3px;
+  font-size: 10px;
+  opacity: 0.78;
+}
+
+.bbi-char-artist-box {
+  flex: 1 1 170px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bbi-char-artist-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px 0 6px;
+  border: 1px solid var(--bbi-line-strong);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface);
+  color: var(--bbi-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.bbi-char-artist-trigger:hover,
+.bbi-char-artist-trigger.is-active {
+  border-color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 7%, var(--bbi-surface));
+}
+
+.bbi-char-artist-thumb {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid var(--bbi-line);
+}
+
+.bbi-char-artist-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bbi-char-artist-action {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bbi-accent);
+}
+
+.bbi-char-xs-icon {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.bbi-char-portrait-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.bbi-char-portrait-extra {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.bbi-char-portrait-status {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--bbi-ink-soft);
+}
+
+.bbi-char-portrait-spin {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--bbi-line-strong);
+  border-top-color: var(--bbi-accent);
+  border-radius: 50%;
+  animation: bbi-portrait-spin 0.7s linear infinite;
+}
+@keyframes bbi-portrait-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bbi-char-portrait-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--bbi-danger);
+}
+
+/* 试画历史可滑动画廊 */
+.bbi-char-trial-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border-radius: var(--bbi-radius-sm);
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
+}
+
+.bbi-char-trial-stage {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.bbi-char-trial-frame {
+  position: relative;
+  flex: 0 0 auto;
+  width: 122px;
+  aspect-ratio: 3 / 4;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+  cursor: zoom-in;
+}
+
+.bbi-char-trial-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bbi-char-trial-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bbi-char-trial-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.bbi-char-trial-artist {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--bbi-ink);
+}
+
+.bbi-char-trial-seed {
+  font-size: 11px;
+  font-family: var(--bbi-font-mono);
+  color: var(--bbi-ink-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bbi-surface-2);
+  border: 1px solid var(--bbi-line);
+}
+
+.bbi-char-trial-tip {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-char-trial-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bbi-char-trial-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-top: 4px;
+  border-top: 1px solid var(--bbi-line);
+}
+
+.bbi-char-strip-item {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 50px;
+  padding: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: var(--bbi-surface-2);
+  cursor: pointer;
+}
+.bbi-char-strip-item.is-on {
+  border-color: var(--bbi-accent);
+}
+.bbi-char-strip-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bbi-char-trial-empty {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-char-portrait-disclaimer {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--bbi-ink-muted);
+  opacity: 0.85;
+}
+
+/* —— 总 tag 头与可折叠分项字段 —— */
+.bbi-char-total-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bbi-char-preview-mode {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--bbi-radius-pill);
+  color: var(--bbi-ink-muted);
+  background: var(--bbi-surface-2);
+  border: 1px solid var(--bbi-line);
+}
+
+.bbi-char-fields-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface-2);
+}
+
+.bbi-char-fields-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bbi-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.bbi-char-fields-toggle:hover {
+  color: var(--bbi-accent);
+}
+
+.bbi-char-fields-caret {
+  color: var(--bbi-ink-muted);
+  transform: rotate(-90deg);
+  transition: transform 0.16s;
+}
+.bbi-char-fields-caret.is-open {
+  transform: rotate(0deg);
+}
+
+.bbi-char-fields-sub {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-char-fields-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--bbi-line);
+}
+
 .bbi-char-form {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -909,7 +2007,7 @@ function sourceLabel(entry: CharTagEntry): string {
   color: var(--bbi-ink-soft);
 }
 
-/* —— 弹窗内历史面板 —— */
+/* —— 变更历史 —— */
 .bbi-char-history {
   display: flex;
   flex-direction: column;
@@ -985,42 +2083,13 @@ function sourceLabel(entry: CharTagEntry): string {
   color: var(--bbi-ink-muted);
 }
 
-/* —— 最终 tag 预览 —— */
-.bbi-char-preview {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border: 1px solid var(--bbi-line);
-  border-radius: var(--bbi-radius-sm);
-  background: var(--bbi-surface-2);
-}
-.bbi-char-preview-tag {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: var(--bbi-font-mono);
-  font-size: 12px;
-  color: var(--bbi-ink);
-  word-break: break-word;
-}
-.bbi-char-preview-mode {
-  flex: 0 0 auto;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: var(--bbi-radius-pill);
-  color: var(--bbi-ink-muted);
-  background: var(--bbi-surface);
-  border: 1px solid var(--bbi-line);
-}
-
 .bbi-icon-mini {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border: 1px solid var(--bbi-line-strong);
   border-radius: var(--bbi-radius-sm);
   background: var(--bbi-surface);
@@ -1058,6 +2127,14 @@ function sourceLabel(entry: CharTagEntry): string {
   }
   .bbi-char-name {
     font-size: 14px;
+  }
+  .bbi-char-trial-stage {
+    flex-direction: column;
+  }
+  .bbi-char-trial-frame {
+    width: 100%;
+    max-width: 220px;
+    align-self: center;
   }
 }
 </style>

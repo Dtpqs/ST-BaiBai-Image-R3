@@ -22,6 +22,9 @@ const props = defineProps<{
   options: { value: string; label: string; icon?: string }[];
   /** 无障碍名称(行标题是纯文本 span,与控件无 label 关联,靠它补上) */
   ariaLabel?: string;
+  disabled?: boolean;
+  compact?: boolean;
+  active?: boolean;
 }>();
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>();
 
@@ -78,6 +81,7 @@ function updateMenuPosition() {
 }
 
 function openMenu() {
+  if (props.disabled) return;
   const el = trigger.value;
   if (!el || open.value) return;
   updateMenuPosition();
@@ -173,11 +177,13 @@ onBeforeUnmount(() => closeMenu());
 
 <template>
   <!-- 根类名不能叫 bbi-select:base.css 里那个类是给美化原生 <select> 用的 -->
-  <div class="bbi-select-box">
+  <div class="bbi-select-box" :class="{ 'is-compact': compact }">
     <button
       ref="trigger"
       class="bbi-select-trigger"
+      :class="{ 'is-compact': compact, 'is-active': active }"
       type="button"
+      :disabled="disabled"
       aria-haspopup="listbox"
       :aria-expanded="open"
       :aria-label="ariaLabel"
@@ -229,6 +235,10 @@ onBeforeUnmount(() => closeMenu());
 .bbi-select-box {
   width: 180px;
   flex: none;
+  min-width: 0;
+}
+.bbi-select-box.is-compact {
+  width: auto;
 }
 .bbi-select-trigger {
   display: flex;
@@ -248,6 +258,21 @@ onBeforeUnmount(() => closeMenu());
   transition:
     border-color var(--bbi-dur) var(--bbi-ease),
     background var(--bbi-dur) var(--bbi-ease);
+}
+.bbi-select-trigger.is-compact {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+.bbi-select-trigger.is-active {
+  border-color: var(--bbi-accent);
+  color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 7%, var(--bbi-surface));
+}
+.bbi-select-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .bbi-select-trigger:hover {
   background: var(--bbi-surface-2);

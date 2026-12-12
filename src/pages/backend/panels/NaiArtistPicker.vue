@@ -24,8 +24,21 @@ import {
  * 同步支持按名称、标签或画师串内容搜索，并带最多两行自适应折叠的标签胶囊筛选栏。
  */
 
-const props = defineProps<{ open: boolean; planId: string }>();
-const emit = defineEmits<{ (e: 'update:open', v: boolean): void }>();
+const props = defineProps<{
+  open: boolean;
+  /** 绑定写入模式下的目标方案 id；pickOnly=true 时可省略。 */
+  planId?: string;
+  /** 仅挑选并回传画师串 id（绝不修改任何全局方案或导演模式，供提示词编辑弹窗与角色公式照试画共用）。 */
+  pickOnly?: boolean;
+  /** pickOnly 模式下当前选中的画师串 id（空串 = 跟随当前方案）。 */
+  selectedArtistId?: string;
+  /** 自定义弹窗标题。 */
+  title?: string;
+}>();
+const emit = defineEmits<{
+  (e: 'update:open', v: boolean): void;
+  (e: 'select', artistId: string): void;
+}>();
 
 function close() {
   emit('update:open', false);
@@ -106,7 +119,9 @@ const targetPlan = computed<NaiPlan>(
     activeNaiPlan(),
 );
 /** 按解析后的引用判定选中:悬空 id 视同「不使用」,与出图实际取值同口径。 */
-const currentId = computed(() => naiArtistFor(targetPlan.value)?.id ?? '');
+const currentId = computed(() =>
+  props.pickOnly ? (props.selectedArtistId ?? '') : (naiArtistFor(targetPlan.value)?.id ?? ''),
+);
 
 interface PickItem {
   preset: NaiArtistPreset;
@@ -122,6 +137,11 @@ const filtered = computed(() =>
 );
 
 function pick(id: string) {
+  if (props.pickOnly) {
+    emit('select', id);
+    close();
+    return;
+  }
   selectNaiArtist(targetPlan.value, id, { syncDirectorMode: !isQuickRerollTarget.value });
   close();
 }
@@ -138,7 +158,7 @@ function createAndPick() {
   <ModalMask :open="open" top-layer @close="close">
     <div class="bbi-modal pk-modal" role="dialog" aria-modal="true" aria-label="挑选画师串">
       <header class="bbi-modal-head">
-        <span class="bbi-modal-title">挑选画师串</span>
+        <span class="bbi-modal-title">{{ title || '挑选画师串' }}</span>
         <button class="bbi-icon-mini" type="button" title="关闭" aria-label="关闭" @click="close">
           <Icon name="close" />
         </button>
@@ -153,7 +173,13 @@ function createAndPick() {
           spellcheck="false"
           aria-label="搜索画师串"
         />
-        <button class="bbi-btn bbi-btn-sm" type="button" title="新建一条空白画师串并用在本方案" @click="createAndPick">
+        <button
+          v-if="!pickOnly"
+          class="bbi-btn bbi-btn-sm"
+          type="button"
+          title="新建一条空白画师串并用在本方案"
+          @click="createAndPick"
+        >
           <Icon name="plus" :size="12" /> 新建
         </button>
       </div>
@@ -189,7 +215,7 @@ function createAndPick() {
 
       <div class="pk-scroll">
         <div class="pk-grid" role="listbox" aria-label="画师串">
-          <!-- 「不使用」常驻第一格,搜索时也不藏:它是一个有意义的选择,不是筛选结果 -->
+          <!-- 「不使用 / 跟随当前」常驻第一格,搜索时也不藏 -->
           <button
             class="pk-card"
             :class="{ 'is-on': !currentId }"
@@ -199,9 +225,9 @@ function createAndPick() {
             @click="pick('')"
           >
             <span class="pk-art">
-              <Icon name="close" :size="20" />
+              <Icon :name="pickOnly ? 'refresh' : 'close'" :size="20" />
             </span>
-            <span class="pk-name">不使用</span>
+            <span class="pk-name">{{ pickOnly ? '跟随当前方案' : '不使用' }}</span>
           </button>
 
           <ArtistTile

@@ -4,11 +4,12 @@ import DirectorModeEditorModal from '@/components/DirectorModeEditorModal.vue';
 import FloatingOrb from '@/components/FloatingOrb.vue';
 import Icon from '@/components/Icon.vue';
 import NavBar from '@/components/NavBar.vue';
+import QueueFloatBar from '@/components/QueueFloatBar.vue';
 import SelectionPreviewOrb from '@/components/SelectionPreviewOrb.vue';
 import { getPage } from '@/pages/registry';
 import { ensureSelectDrawSettings } from '@/state/settings';
 import { closePanel, cycleTheme, lastOpenedAt, modalHost, THEMES, ui } from '@/state/ui';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
 const showSelectionOrb = computed(() => ensureSelectDrawSettings().showOrb);
 
@@ -28,8 +29,78 @@ const nextTheme = computed(() => {
 const isNarrow = window.matchMedia('(max-width: 640px)');
 const narrowFlag = ref(isNarrow.matches);
 const onMq = (e: MediaQueryListEvent) => (narrowFlag.value = e.matches);
-onMounted(() => isNarrow.addEventListener('change', onMq));
-onUnmounted(() => isNarrow.removeEventListener('change', onMq));
+
+// 真实底色明暗探测（用于「跟随酒馆」模式下自动区分深色/浅色酒馆皮肤，驱动无底框挂件状态字配色）
+const rootRef = ref<HTMLElement | null>(null);
+const detectedStTone = ref<'dark' | 'light'>('dark');
+
+function parseCssLuminance(raw: string): { lum: number; alpha: number } | null {
+  const m = raw.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)/i);
+  if (!m) return null;
+  const r = Number(m[1]);
+  const g = Number(m[2]);
+  const b = Number(m[3]);
+  let alpha = 1;
+  if (m[4]) {
+    alpha = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+  }
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
+  return { lum: 0.299 * r + 0.587 * g + 0.114 * b, alpha: Number.isFinite(alpha) ? alpha : 1 };
+}
+
+function refreshStTone(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  try {
+    // 1. 优先读插件根节点或酒馆 body 的实算文字色（浅色酒馆主文字为暗色，深色酒馆主文字为亮色）
+    const rootEl = rootRef.value;
+    const inkSample = rootEl ? getComputedStyle(rootEl).color : getComputedStyle(document.body).color;
+    const inkParsed = parseCssLuminance(inkSample);
+    if (inkParsed && inkParsed.alpha > 0.2) {
+      detectedStTone.value = inkParsed.lum < 135 ? 'light' : 'dark';
+      return;
+    }
+    // 2. 兜底读酒馆聊天区或 body 的不透明背景色
+    const bgEl = document.getElementById('chat') || document.body;
+    const bgParsed = parseCssLuminance(getComputedStyle(bgEl).backgroundColor);
+    if (bgParsed && bgParsed.alpha > 0.2) {
+      detectedStTone.value = bgParsed.lum >= 145 ? 'light' : 'dark';
+    }
+  } catch {
+    detectedStTone.value = 'dark';
+  }
+}
+
+const surfaceTone = computed<'dark' | 'light'>(() => {
+  if (ui.theme === 'day' || ui.theme === 'pastel' || ui.theme === 'green') return 'light';
+  if (ui.theme === 'night') return 'dark';
+  return detectedStTone.value;
+});
+
+let stToneObserver: MutationObserver | null = null;
+
+watch(
+  () => ui.theme,
+  () => {
+    void nextTick(() => refreshStTone());
+  },
+);
+
+onMounted(() => {
+  isNarrow.addEventListener('change', onMq);
+  void nextTick(() => refreshStTone());
+  if (typeof MutationObserver !== 'undefined') {
+    stToneObserver = new MutationObserver(() => refreshStTone());
+    stToneObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
+    if (document.body) {
+      stToneObserver.observe(document.body, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
+    }
+  }
+});
+onUnmounted(() => {
+  isNarrow.removeEventListener('change', onMq);
+  stToneObserver?.disconnect();
+  stToneObserver = null;
+});
 
 const navPlacement = computed<'top' | 'bottom'>(() => {
   if (ui.navPosition === 'top') return 'top';
@@ -95,11 +166,13 @@ const windowStyle = computed(() => {
 </script>
 
 <template>
-  <div class="bbi-root" :data-theme="ui.theme">
+  <div ref="rootRef" class="bbi-root" :data-theme="ui.theme" :data-tone="surfaceTone">
     <!-- 弹窗 Teleport 宿主:.bbi-root 直接子级,在 .bbi-body 滚动容器之外。
          各页弹窗 Teleport 到此,避开 iOS「可滚动祖先内 fixed 后代定位错乱」(详见 state/ui.ts)。 -->
     <div ref="modalHost"></div>
     <SelectionPreviewOrb v-if="showSelectionOrb" />
+    <!-- 队列状态浮条:空闲零占位,有任务时柔和浮现,支持成套换皮与自定义皮肤 -->
+    <QueueFloatBar />
     <!-- 悬浮球:留在 shadow 内才能用 --bbi-* 主题变量;自身 position:fixed 贴边,不受 host 影响 -->
     <FloatingOrb v-if="ui.showOrb" />
     <Transition name="bbi-fade">

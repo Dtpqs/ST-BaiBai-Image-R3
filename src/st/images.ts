@@ -24,6 +24,9 @@ export class ImageStoreError extends Error {
  */
 export const ARTIST_PREVIEW_FOLDER = '柏宝绘_画师串';
 
+/** 角色定妆照预览图的固定子目录(user/images 下)，与画师串预览图同理在图库中排除，不污染正文图库。 */
+export const CHAR_PORTRAIT_FOLDER = '柏宝绘_角色定妆';
+
 async function postImage(
   endpoint: string,
   body: Record<string, unknown>,

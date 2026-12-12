@@ -37,6 +37,11 @@ export function isTagPlanning(key: string): boolean {
   return planning.has(key);
 }
 
+/** 当前在途 AI 重写提示词数量（供队列状态浮条汇总）。 */
+export function activeTagPlanCount(): number {
+  return planning.size;
+}
+
 /**
  * 跑一次重写并全程登记运行态。同 key 重复开始以新票据为准(旧任务的收尾不得清掉新任务)。
  *

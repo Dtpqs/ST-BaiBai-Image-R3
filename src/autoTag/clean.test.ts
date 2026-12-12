@@ -6,6 +6,8 @@ import {
   prepareTargetText,
   stripCustomTags,
 } from '@/autoTag/clean';
+import { injectImageTags } from '@/autoTag/protocol';
+import { rebaseImagePositions } from '@/autoTag/rebase';
 
 describe('stripCustomTags', () => {
   it('配对块整删(含内部内容)', () => {
@@ -144,5 +146,150 @@ second useful line \u27e6P2\u27e7`,
       promptText: '正文 ⟦P1⟧',
       segments: [{ id: 'P1', sourceLine: 2, text: '正文' }],
     });
+  });
+
+  it('supports square-bracket BBCode customStripTags like [备注]...[/备注] without touching prefix siblings', () => {
+    const text = [
+      '第一段正文',
+      '',
+      '第二段正文',
+      '',
+      '[备注]',
+      '这是折叠模块里的尾部总结。',
+      '[/备注]',
+      '[备注2]保留这行[/备注2]',
+      '<StatusPlaceHolderImpl/>',
+    ].join('\n');
+
+    const prepared = prepareTargetText(text, ['备注']);
+    expect(prepared.segments.map(s => s.text)).toEqual([
+      '第一段正文',
+      '第二段正文',
+      '[备注2]保留这行[/备注2]',
+    ]);
+    expect(stripCustomTags(text, ['备注'])).not.toContain('尾部总结');
+    expect(stripCustomTags(text, ['备注'])).toContain('[备注2]保留这行[/备注2]');
+  });
+
+  it('never assigns P-segments to standalone closing/paired bracket tags, bare XML tags, or dividers', () => {
+    const text = [
+      '第一段正文',
+      '---',
+      '<details>',
+      '第二段正文',
+      '</details>',
+      '[备注]',
+      '折叠尾部说明',
+      '[/备注]',
+      '<StatusPlaceHolderImpl/>',
+    ].join('\n');
+
+    // 未配置剔除标签时，闭合/成对标签行、裸 HTML 标签与状态栏占位标签均不得分配 P 位置，
+    // 防止生图 tag 掉到闭合标签后面紧贴楼底盲盒。
+    const prepared = prepareTargetText(text, []);
+    expect(prepared.segments.map(s => s.text)).toEqual([
+      '第一段正文',
+      '第二段正文',
+      '折叠尾部说明',
+    ]);
+    expect(prepared.segments.some(s => s.text.includes('[/备注]'))).toBe(false);
+    expect(prepared.segments.some(s => s.text.includes('StatusPlaceHolderImpl'))).toBe(false);
+  });
+
+  it('does not swallow prose when <Think> mentions bare customStripTags opening tags like [小冰块] or <branches>', () => {
+    const text = [
+      '## Start:',
+      '<Think>',
+      '## Step 格式确认：',
+      '1. 已开启附加内容：顶栏、时间锚点（`<bbs_start>`与`<bbs_end>`）、剧情选项（`<branches>`）、`[小冰块]`工作日志。',
+      '2. 顺序：顶栏 -> `<bbs_start>` -> 正文 -> `<bbs_end>` -> `<branches>` -> `[小冰块]`日志。',
+      '</Think>',
+      '<!-- End of The ECoT -->',
+      '【顶栏状态行】',
+      '<bbs_start>2026-12-12 08:00</bbs_start>',
+      '红毯铺满商场中庭，花篮排成两列。',
+      '剪彩仪式开始，金色剪刀咔嚓剪断红绸。',
+      '<bbs_end>2026-12-12 09:00</bbs_end>',
+      '<branches>',
+      'A. 继续逛商场',
+      '</branches>',
+      '[小冰块]',
+      '工作日志内容',
+      '[/小冰块]',
+    ].join('\n');
+
+    const prepared = prepareTargetText(text, ['branches', '小冰块']);
+    expect(prepared.segments).toEqual([
+      { id: 'P1', sourceLine: 9, text: '红毯铺满商场中庭，花篮排成两列。' },
+      { id: 'P2', sourceLine: 10, text: '剪彩仪式开始，金色剪刀咔嚓剪断红绸。' },
+    ]);
+  });
+
+  it('uses nearest-open-tag stack matching so an earlier stray [小冰块] outside <Think> cannot swallow prose before the real block', () => {
+    const text = [
+      '## Start:',
+      '顶栏提示：本楼启用 `[小冰块]` 日志与 `<branches>` 选项。',
+      '正文第一段。',
+      '正文第二段。',
+      '[小冰块]',
+      '底部工作日志',
+      '[/小冰块]',
+      '<branches>',
+      '选项 A',
+      '</branches>',
+    ].join('\n');
+
+    const prepared = prepareTargetText(text, ['小冰块', 'branches']);
+    expect(prepared.segments.map(s => s.text)).toEqual([
+      '## Start:',
+      '顶栏提示：本楼启用 ` ` 日志与 ` ` 选项。',
+      '正文第一段。',
+      '正文第二段。',
+    ]);
+    expect(stripCustomTags(text, ['小冰块', 'branches'])).toContain('正文第一段。');
+    expect(stripCustomTags(text, ['小冰块', 'branches'])).toContain('正文第二段。');
+    expect(stripCustomTags(text, ['小冰块', 'branches'])).not.toContain('底部工作日志');
+    expect(stripCustomTags(text, ['小冰块', 'branches'])).not.toContain('选项 A');
+  });
+
+  it('keeps image tags anchored in prose during rebase when trailing [小冰块] / <bbs_items> blocks are appended after analysis', () => {
+    const before = [
+      '## Start:',
+      '<Think>',
+      '1. 已开启 `<bbs_start>`、`<bbs_end>`、`[小冰块]` 工作日志。',
+      '</Think>',
+      '<!-- End of The ECoT -->',
+      '【顶栏】',
+      '<bbs_start>10:00</bbs_start>',
+      '第一幕：红毯迎宾。',
+      '第二幕：登台剪彩。',
+      '<bbs_end>10:30</bbs_end>',
+    ].join('\n');
+
+    const after = [
+      before,
+      '[小冰块]',
+      '后置追加的日志',
+      '[/小冰块]',
+      '<bbs_items>',
+      '物品记录',
+      '</bbs_items>',
+    ].join('\n');
+
+    const planned = prepareTargetText(before, ['小冰块']);
+    const images = [
+      { position: 'P1', sourceLine: planned.segments[0].sourceLine, tag: 'scene1', nl: '', negative: '', characters: [], size: 'portrait' as const },
+      { position: 'P2', sourceLine: planned.segments[1].sourceLine, tag: 'scene2', nl: '', negative: '', characters: [], size: 'landscape' as const },
+    ];
+    const rebased = rebaseImagePositions(after, planned.segments, images, ['小冰块']);
+    expect(rebased).not.toBeNull();
+    expect(rebased!.images.map(i => i.sourceLine)).toEqual([7, 8]);
+
+    const injected = injectImageTags(after, rebased!.images);
+    const lines = injected.split('\n');
+    expect(lines[0]).toBe('## Start:');
+    expect(lines[1]).toBe('<Think>');
+    expect(lines[lines.indexOf('第一幕：红毯迎宾。') + 1]).toContain('scene1');
+    expect(lines[lines.indexOf('第二幕：登台剪彩。') + 1]).toContain('scene2');
   });
 });

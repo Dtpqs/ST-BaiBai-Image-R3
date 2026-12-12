@@ -1,11 +1,24 @@
 import { h, render } from 'vue';
 
 import PromptEditor from '@/floor/PromptEditor.vue';
-import { cancelFloorTags, requestSlotTag } from '@/autoTag/runner';
-import { markForAutoGenerate, consumeAutoGenerate, consumeAutoGenerateSeed } from '@/floor/autoGenerate';
-import { hydrateMessage } from '@/floor/hydrate';
-import { awaitTagPlan, isTagPlanning, runTagPlan } from '@/floor/tagPlanState';
+import { rewriteSlotTagDraft } from '@/autoTag/runner';
+import {
+  clearAutoGenerateSlot,
+  markForAutoGenerate,
+  notifyAutoGenerateReady,
+  type AutoGenerateOverrides,
+} from '@/floor/autoGenerate';
 import { slotKey } from '@/floor/genState';
+import { hydrateMessage } from '@/floor/hydrate';
+import {
+  cancelSlotRewriteDraft,
+  clearPendingRewriteDraft,
+  getInFlightRewriteDirectorMode,
+  getPendingRewriteDraft,
+  isSlotRewriting,
+  startSlotRewriteDraft,
+  subscribeSlotRewrite,
+} from '@/floor/promptRewriteStore';
 import { confirmDialog } from '@/components/confirm';
 import { getContext } from '@/st/context';
 import {
@@ -16,6 +29,7 @@ import {
   type ImageTagContent,
 } from '@/st/imageTagRegex';
 import { applyMessageText, type ApplyMessageResult } from '@/st/messageEdit';
+import type { NaiPlan } from '@/state/settings';
 
 /**
  * 命令式打开「编辑提示词」弹窗(供楼层卡片调用)。
@@ -94,7 +108,7 @@ async function writeBack(
   at: PromptEditorAt,
   content: ImageTagContent,
   regenerate: boolean,
-  seedOverride?: number,
+  overrides?: AutoGenerateOverrides,
 ): Promise<boolean> {
   const context = getContext();
   if (!context) {
@@ -108,10 +122,31 @@ async function writeBack(
   }
 
   const nextTag = serializeImageTag(content);
-  // 标记必须挂在写回**之前**:写回即触发重水合、卡片挂载时消费标记(同 autoTag/runner.ts)。
+
+  // 未改动正文 tag 原文但点了「应用并重新生成」（如仅临时切换导演模式 / 画师串 / 锁种子 / 调参）：
+  // 无需空写正文，但同样执行聊天 / swipe / 槽位原文 CAS 核验，确认槽位未漂移后再登记一次性覆写标记唤醒出图！
+  if (regenerate && nextTag === at.rawTag) {
+    if (context.getCurrentChatId() !== at.chatId) {
+      toastr.warning(failureReason('chat-changed'), '柏宝绘');
+      return false;
+    }
+    if ((message.swipe_id ?? 0) !== at.swipeId) {
+      toastr.warning(failureReason('swipe-changed'), '柏宝绘');
+      return false;
+    }
+    if (parseImageTags(message.mes ?? '')[at.seq] !== at.rawTag) {
+      toastr.warning(failureReason('build-failed'), '柏宝绘');
+      return false;
+    }
+    markForAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq, 'force', overrides);
+    notifyAutoGenerateReady();
+    return true;
+  }
+
+  // 标记必须挂在写回**之前**:写回即触发重水合或由 autoGenerateTick 立即唤醒卡片消费标记。
   // force 模式无条件开跑 —— 用户点的就是「重新生成」,即便这条提示词以前出过图。
   if (regenerate) {
-    markForAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq, 'force', seedOverride);
+    markForAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq, 'force', overrides);
   }
 
   let result: Awaited<ReturnType<typeof applyMessageText>>;
@@ -132,8 +167,7 @@ async function writeBack(
   } catch (error) {
     // 撤销标记:只取回自己这一枚,不能用 clearAutoGenerateForFloor(会连累同楼兄弟槽位)
     if (regenerate) {
-      consumeAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq);
-      consumeAutoGenerateSeed(at.chatId, at.messageId, at.swipeId, at.seq);
+      clearAutoGenerateSlot(at.chatId, at.messageId, at.swipeId, at.seq);
     }
     toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
     return false;
@@ -141,8 +175,7 @@ async function writeBack(
 
   if (result !== 'saved') {
     if (regenerate) {
-      consumeAutoGenerate(at.chatId, at.messageId, at.swipeId, at.seq);
-      consumeAutoGenerateSeed(at.chatId, at.messageId, at.swipeId, at.seq);
+      clearAutoGenerateSlot(at.chatId, at.messageId, at.swipeId, at.seq);
     }
     toastr.warning(failureReason(result), '柏宝绘');
     return false;
@@ -153,10 +186,13 @@ async function writeBack(
   // 故这里自己补。补两次的理由同 hydrate.ts 的 scheduleHydration:别的 ST 监听器可能在这之后
   // 才替换 .mes_text,晚班那次若锚点没变只是一次廉价 props patch(零重建、零重复消费标记)。
   hydrateMessage(at.messageId, context);
+  // 必须在 hydrateMessage 把新 props.tag patch 进卡片之后再唤醒，防止旧卡片拿着旧 tag 抢跑消费标记
+  if (regenerate) notifyAutoGenerateReady();
   setTimeout(() => {
     const later = getContext();
     if (!later || later.getCurrentChatId() !== at.chatId) return;
     hydrateMessage(at.messageId, later);
+    if (regenerate) notifyAutoGenerateReady();
   }, LATE_HYDRATION_MS);
   return true;
 }
@@ -196,43 +232,47 @@ export function openPromptEditor(options: PromptEditorOptions): void {
   /** 正在问「放弃修改?」:ConfirmDialog 自己不处理 Esc,而本弹窗的捕获监听还活着,
    *  不挡住的话连按 Esc 会叠出好几个确认框。 */
   let asking = false;
-  /**
-   * 弹窗当前展示的内容。AI 重写落盘后换成正文里的新版本,组件 watch 到即回填输入框。
-   * 与 options.content 分开:那是开窗时的快照,不该被改。
-   */
-  let content: ImageTagContent = options.content;
-  /**
-   * 写回 CAS 用的 tag 原文。**重写落盘后必须换成新的** ——
-   * 否则用户接着点「应用」会撞上「这条 tag 已被改动」,而改动它的正是我们自己。
-   */
-  let rawTag = options.at.rawTag;
-  /**
-   * 本窗内 AI 重写已经落过盘。弹窗不自动关,用户回头看到的是一份「已经存进正文」的提示词,
-   * 与他自己手打、还没点应用的草稿长得一样 —— 不明说一句,没法分辨哪份已经生效。
-   */
-  let rewritten = false;
-  /** 本槽位的运行态 key,与 genState / tagPlanState 同构。 */
   const planKey = slotKey(options.at.chatId, options.at.messageId, options.at.swipeId, options.at.seq);
-  /**
-   * 本窗已经关了(含被后来者顶掉)。**迟到的回调一律不准再渲染** ——
-   * 重写跑在 tagPlanState 里、活得比弹窗长,它的收尾回调会在关窗之后才到。
-   *
-   * 这道闸门不是洁癖:容器虽已 remove,但 ModalMask 是 <Teleport> 到 modalHost 的,
-   * **容器脱离文档并不等于看不见** —— 往脱档容器里 render 一次,弹窗会原地复活到屏幕上,
-   * 而且复活的是全新实例(closing 的 watch 没有 immediate,顶着 closing=true 挂载也不会自行隐藏),
-   * 随后 requestClose / onApply 又都在 closing 上早退 → 叉、取消、应用全部点不动,窗关不掉。
-   */
+  const content: ImageTagContent = options.content;
+  const rawTag = options.at.rawTag;
+
+  // 若本槽位有上次后台跑完但尚未应用的暂存草稿，开窗时自动无缝恢复！
+  const existingDraft = getPendingRewriteDraft(planKey, rawTag);
+  let draftSeq = existingDraft ? 1 : 0;
+  let rewrittenDraft: { seq: number; content: ImageTagContent } | null = existingDraft
+    ? { seq: draftSeq, content: existingDraft.content }
+    : null;
+  let restoredDraft = Boolean(existingDraft);
+  let rewritten = false;
+  const initialDirectorModeId = existingDraft?.directorModeId || getInFlightRewriteDirectorMode(planKey);
   let closed = false;
 
+  // 订阅后台重写进度：弹窗开着时跑完直接回填，关窗只退订绝不中止后台请求
+  const unsubscribe = subscribeSlotRewrite(planKey, event => {
+    if (closed) return;
+    if (event.kind === 'done') {
+      if (event.draft.rawTag === rawTag) {
+        rewrittenDraft = { seq: ++draftSeq, content: event.draft.content };
+        rewritten = true;
+        restoredDraft = false;
+      }
+      paint();
+    } else if (event.kind === 'error') {
+      toastr.error(event.message, '柏宝绘');
+      paint();
+    } else if (event.kind === 'cancelled') {
+      paint();
+    }
+  });
+
   const close = () => {
-    if (closeCurrent !== close) return; // 已被后来者替换,不重复清理
+    if (closeCurrent !== close) return;
     closeCurrent = null;
-    // 先让组件播离场动画(ModalMask 的 Transition 要求容器仍挂着),再真卸载
+    unsubscribe();
+    // 刻意不中止在途重写：主动关窗去看正文时后台继续跑完并自动暂存草稿，绝不白花额度
     closing = true;
     paint();
     setTimeout(() => {
-      // 置 closed 必须在 render(null) **之前**:两者之间若插进一次迟到的 paint,
-      // 卸载的就是刚被它重新挂上的那个实例,等于白关。
       closed = true;
       render(null, container);
       container.remove();
@@ -240,98 +280,80 @@ export function openPromptEditor(options: PromptEditorOptions): void {
   };
   closeCurrent = close;
 
-  /**
-   * 重写收尾后:从**当前正文**把这一槽的 tag 重新读一份,回填输入框。
-   * 判定在 nextEditorState(纯函数,有单测),这里只负责取正文与赋值。
-   * 返回 true = 确实换了新提示词(据此给一行「已保存」的说明)。
-   */
-  const refreshFromMessage = (): boolean => {
-    const next = nextEditorState(
-      getContext()?.chat?.[options.at.messageId]?.mes,
-      options.at.seq,
+  const startRewrite = (
+    instruction = '',
+    directorModeId = '',
+    currentDraft?: ImageTagContent,
+  ): void => {
+    if (busy || closing || isSlotRewriting(planKey)) return;
+    rewritten = false;
+    restoredDraft = false;
+    void startSlotRewriteDraft(
+      planKey,
       rawTag,
+      directorModeId,
+      signal =>
+        rewriteSlotTagDraft(
+          options.at.messageId,
+          options.at.seq,
+          instruction,
+          directorModeId,
+          signal,
+          currentDraft,
+        ),
+      () => {
+        toastr.info('AI 重写草稿已完成并暂存，点开「编辑提示词」即可查看与应用', '柏宝绘');
+      },
     );
-    if (!next) return false;
-    rawTag = next.rawTag;
-    content = next.content;
-    rewritten = true;
-    return true;
-  };
-
-  /**
-   * 真正发起重写。
-   *
-   * 跑在 tagPlanState 里而不是本弹窗里:**关掉弹窗不中断重写**(用户的明确要求)。
-   * runner 自己会落盘并 force 出图,所以这里只负责收尾后把新提示词读回来、重绘。
-   * 弹窗**不自动关**——点一下就闪退像是崩了。
-   */
-  const startRewrite = (instruction = ''): void => {
-    if (busy || closing || isTagPlanning(planKey)) return;
-    const task = runTagPlan(planKey, () => requestSlotTag(options.at.messageId, options.at.seq, instruction));
     paint();
-    void task
-      .catch(() => {
-        // 失败原因 runner 已经 toast 过了,这里只负责把转圈停掉
-      })
-      .finally(() => {
-        refreshFromMessage();
-        paint();
-      });
+  };
+
+  const cancelRewrite = (): void => {
+    cancelSlotRewriteDraft(planKey);
+    paint();
   };
 
   /**
-   * 「AI 重写提示词」按钮。
-   *
-   * 草稿改过就先问一句:重写是**真落盘**的,收尾后草稿必然被新提示词顶掉
-   * (不顶掉更糟——用户接着点「应用」会拿旧草稿把刚重写的覆盖回去)。手打了半天被一次
-   * 点击无声吞掉是丢数据,口径同 requestClose;共用 asking 挡住叠出好几个确认框。
+   * 「AI 重写」按钮：直接以当前弹窗草稿（含刚添加的角色与改动）为基准生成新草稿，
+   * 不再弹出互相矛盾的「手改会被顶掉」警告框，也不自动落盘或消耗生图额度。
    */
-  const rewrite = (instruction = ''): void => {
-    if (busy || asking || closing || isTagPlanning(planKey)) return;
-    if (!dirty) {
-      startRewrite(instruction);
-      return;
-    }
-    asking = true;
-    void confirmDialog({
-      title: 'AI 重写提示词',
-      text: '你手改的内容还没有应用。AI 重写完会直接保存，并把这些改动顶掉。',
-      confirmText: '重写',
-    }).then(ok => {
-      asking = false;
-      if (ok) startRewrite(instruction);
-    });
+  const rewrite = (
+    instruction = '',
+    directorModeId = '',
+    currentDraft?: ImageTagContent,
+  ): void => {
+    if (busy || asking || closing || isSlotRewriting(planKey)) return;
+    startRewrite(instruction, directorModeId, currentDraft);
   };
 
-  // 重开弹窗时接上在途的重写:请求属于 store,关窗没有中断它。
-  // 不重复发起,只等它收尾后照样回填(用户要的「续上」)。
-  const rejoin = awaitTagPlan(planKey);
-  if (rejoin) {
-    void rejoin
-      .catch(() => {})
-      .finally(() => {
-        refreshFromMessage();
-        paint();
-      });
-  }
-
-  /** 关窗请求:草稿改过就先问一句,免得手打半天被一下 Esc 吞掉。 */
+  /** 关窗请求:
+   *  - 若正在 AI 重写：主动点 × / 取消直接关闭弹窗，后台继续跑完并暂存，不打断也不烦人；
+   *  - 若草稿改过且有未保存改动（非后台暂存自动保存态）：问一句确认，选放弃则清暂存。 */
   const requestClose = () => {
     if (busy || asking || closing) return;
+    if (isSlotRewriting(planKey)) {
+      close();
+      return;
+    }
     if (!dirty) {
       close();
       return;
     }
     asking = true;
     void confirmDialog({
-      title: '放弃修改',
-      text: '提示词的改动还没有应用,关闭后会丢失。',
-      confirmText: '放弃',
+      title: '关闭编辑弹窗',
+      text: getPendingRewriteDraft(planKey, rawTag)
+        ? '当前输入框里有尚未应用的提示词改动。若直接放弃将清空本次重写草稿。'
+        : '提示词的改动还没有应用，关闭后会丢失。',
+      confirmText: '放弃并关闭',
       cancelText: '继续编辑',
       tone: 'danger',
     }).then(ok => {
       asking = false;
-      if (ok) close();
+      if (ok) {
+        clearPendingRewriteDraft(planKey);
+        close();
+      }
     });
   };
 
@@ -350,31 +372,60 @@ export function openPromptEditor(options: PromptEditorOptions): void {
     render(
       h(PromptEditor, {
         content,
+        rewrittenDraft,
+        initialDirectorModeId,
+        restoredDraft,
         historyCount: options.historyCount,
         configured: options.configured,
         blockedReason: options.blockedReason ?? '',
         currentSeed: options.currentSeed ?? null,
         busy,
-        rewriting: isTagPlanning(planKey),
+        rewriting: isSlotRewriting(planKey),
         rewritten,
         closing,
         onDirty: (value: boolean) => {
           dirty = value;
         },
         onRewrite: rewrite,
-        onCancelRewrite: () => cancelFloorTags(options.at.messageId),
-        onApply: (value: ImageTagContent, regenerate: boolean, lockSeed = false) => {
+        onCancelRewrite: cancelRewrite,
+        onDiscardDraft: () => {
+          clearPendingRewriteDraft(planKey);
+          rewritten = false;
+          restoredDraft = false;
+          paint();
+        },
+        onApply: (
+          value: ImageTagContent,
+          regenerate: boolean,
+          applyOpts?: { lockSeed?: boolean; naiPlanOverride?: NaiPlan; directorModeOverride?: string },
+        ) => {
           if (busy || closing) return;
           busy = true;
           paint();
           const seedOverride =
-            regenerate && lockSeed && typeof options.currentSeed === 'number'
+            regenerate && applyOpts?.lockSeed && typeof options.currentSeed === 'number'
               ? options.currentSeed
               : undefined;
-          void writeBack({ ...options.at, rawTag }, value, regenerate, seedOverride).then(ok => {
+          const directorModeOverride =
+            regenerate && applyOpts?.directorModeOverride?.trim()
+              ? applyOpts.directorModeOverride.trim()
+              : undefined;
+          const overrides: AutoGenerateOverrides | undefined =
+            regenerate && (seedOverride !== undefined || applyOpts?.naiPlanOverride || directorModeOverride)
+              ? {
+                  ...(seedOverride !== undefined ? { seed: seedOverride } : {}),
+                  ...(applyOpts?.naiPlanOverride ? { naiPlan: applyOpts.naiPlanOverride } : {}),
+                  ...(directorModeOverride ? { directorModeId: directorModeOverride } : {}),
+                }
+              : undefined;
+          void writeBack({ ...options.at, rawTag }, value, regenerate, overrides).then(ok => {
             busy = false;
-            if (ok) close();
-            else paint();
+            if (ok) {
+              clearPendingRewriteDraft(planKey);
+              close();
+            } else {
+              paint();
+            }
           });
         },
         onClose: requestClose,

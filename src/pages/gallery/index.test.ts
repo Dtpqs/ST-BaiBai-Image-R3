@@ -23,6 +23,7 @@ vi.mock('@/floor/storage', () => ({
 vi.mock('@/st/context', () => ({ getContext: () => ({ chat: [], name2: 'Alpha' }) }));
 vi.mock('@/st/images', () => ({
   ARTIST_PREVIEW_FOLDER: 'artist-previews',
+  CHAR_PORTRAIT_FOLDER: 'char-portraits',
   listUserImageFolders: vi.fn(),
   listUserImages: vi.fn(),
   probeUserImage: vi.fn(),
@@ -485,5 +486,23 @@ describe('gallery multi-select delete', () => {
     await click(find(root, '.gal-download-btn')[0]);
     await flush();
     expect(find(root, '.gal-export-strip')).toHaveLength(1);
+  });
+
+  it('switches image ordering between newest and oldest without refetching', async () => {
+    const root = await mount();
+    await click(find(root, '.gal-fold-trigger')[0]);
+    const before = find(root, '.gal-thumb').map(t => String(find(t, 'img')[0]?.props.src ?? ''));
+    const sortWrap = find(root, '.gal-sort-seg')[0];
+    expect(sortWrap).toBeDefined();
+    const sortButtons = find(sortWrap, 'button');
+    expect(sortButtons).toHaveLength(2);
+    const listCallsBefore = vi.mocked(listUserImages).mock.calls.length;
+
+    await click(sortButtons[1]); // 切换到「最早」
+    await flush();
+    const after = find(root, '.gal-thumb').map(t => String(find(t, 'img')[0]?.props.src ?? ''));
+    expect(vi.mocked(listUserImages).mock.calls.length).toBe(listCallsBefore);
+    expect(after[0]).toBeTruthy();
+    expect(after[0]).not.toBe(before[0]);
   });
 });

@@ -1,6 +1,32 @@
 import {
+  normalizeCustomAppearancePack,
+  MAX_CUSTOM_PACKS,
+} from '@/state/appearanceSanitizer';
+import {
+  extractWinterSnowPayload,
+  hasLegacyWinterSnowFields,
+  loadWinterSnowStore,
+  mergeWinterSnowIntoRaw,
+  primeLastWinterSnowText,
+  saveWinterSnowStore,
+  stripWinterSnowFromBase,
+  winterSnowFingerprint,
+} from '@/state/winterSnowStore';
+import {
+  appearanceDefaults,
+  appearanceRandomDefaults,
+  findAppearanceSuiteByOrnament,
+  isBuiltinAppearanceTheme,
+  QUEUE_BAR_POSITIONS,
+  type AppearanceSettings,
+  type AppearanceSlot,
+  type CustomAppearancePack,
+  type QueueBarPosition,
+} from '@/state/appearanceThemes';
+import {
   bonusSettingsDefaults,
   normalizeBonusSettings,
+  type BonusBoxTheme,
   type BonusSettings,
 } from '@/autoTag/bonusPresets';
 import {
@@ -1235,7 +1261,25 @@ export interface ImageSettings {
   storage: StoragePrefs;
   /** 图库收藏夹索引（仅保存归一化图片路径，不额外复制存储图片文件）。 */
   favoriteImages: string[];
+  /** 角色公式照封面路径映射（key 为 global:<名> 或 chat:<chatId>:<名>，value 为缩略图路径）。 */
+  charPortraits: Record<string, string>;
+  /** 角色公式照按构图类型保存的试画历史（key 为 global:<名> 或 chat:<chatId>:<名>）。 */
+  charPortraitHistory: Record<string, Partial<Record<CharPortraitPresetKey, CharPortraitTrialRecord[]>>>;
+  /** 独立美化设置：队列浮条开关与定位、队列/折叠条成套联动皮肤、盲盒与自定义美化主题包库。 */
+  appearance: AppearanceSettings;
 }
+
+/** 角色公式照单条试画历史（按角色 + 构图类型独立保存，与角色封面分离）。 */
+export interface CharPortraitTrialRecord {
+  id: string;
+  path: string;
+  seed: number;
+  artistLabel: string;
+  createdAt: number;
+  promptSummary?: string;
+}
+
+export type CharPortraitPresetKey = 'upper' | 'full' | 'closeup';
 
 // extension_settings 里的命名空间键。
 const SETTINGS_KEY = 'baibai_image';
@@ -1578,6 +1622,9 @@ function defaults(): ImageSettings {
     excludes: excludesDefaults(),
     storage: { saveAsJpeg: true, keepJpegExif: false },
     favoriteImages: [],
+    charPortraits: {},
+    charPortraitHistory: {},
+    appearance: appearanceDefaults(),
   };
 }
 
@@ -2706,6 +2753,56 @@ function normalize(raw: unknown): ImageSettings {
       ),
     )
     : [];
+  const rawPortraits = r.charPortraits;
+  const cleanPortraits: Record<string, string> = {};
+  if (rawPortraits && typeof rawPortraits === 'object' && !Array.isArray(rawPortraits)) {
+    for (const [k, v] of Object.entries(rawPortraits as Record<string, unknown>)) {
+      if (typeof v !== 'string') continue;
+      const key = k.trim();
+      const val = normalizeImagePath(v);
+      if (key && val) cleanPortraits[key] = val;
+    }
+  }
+  merged.charPortraits = cleanPortraits;
+  const rawHist = r.charPortraitHistory;
+  const cleanHist: Record<string, Partial<Record<CharPortraitPresetKey, CharPortraitTrialRecord[]>>> = {};
+  if (rawHist && typeof rawHist === 'object' && !Array.isArray(rawHist)) {
+    const validPresets: CharPortraitPresetKey[] = ['upper', 'full', 'closeup'];
+    for (const [key, bucket] of Object.entries(rawHist as Record<string, unknown>)) {
+      if (!key.trim() || !bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+      const outBucket: Partial<Record<CharPortraitPresetKey, CharPortraitTrialRecord[]>> = {};
+      for (const preset of validPresets) {
+        const list = (bucket as Record<string, unknown>)[preset];
+        if (!Array.isArray(list)) continue;
+        const cleaned: CharPortraitTrialRecord[] = [];
+        for (const item of list) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+          const p = typeof rec.path === 'string' ? normalizeImagePath(rec.path) : '';
+          if (!id || !p) continue;
+          cleaned.push({
+            id,
+            path: p,
+            seed: typeof rec.seed === 'number' && Number.isFinite(rec.seed) ? rec.seed : 0,
+            artistLabel: typeof rec.artistLabel === 'string' ? rec.artistLabel : '',
+            createdAt: typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : 0,
+            ...(typeof rec.promptSummary === 'string' && rec.promptSummary ? { promptSummary: rec.promptSummary } : {}),
+          });
+        }
+        if (cleaned.length) outBucket[preset] = cleaned.slice(-10);
+      }
+      if (Object.keys(outBucket).length) cleanHist[key.trim()] = outBucket;
+    }
+  }
+  merged.charPortraitHistory = cleanHist;
+  const legacyBoxTheme = merged.autoTag.bonus?.boxTheme;
+  merged.appearance = normalizeAppearanceSettings(r.appearance, legacyBoxTheme);
+  // 老配置里单独开启过 bonus.boxTheme === 'random' 且尚未写入新 random 字段时，无缝迁移至统一「随机外观样式」
+  if (merged.autoTag.bonus && merged.autoTag.bonus.boxTheme === 'random') {
+    const matched = findAppearanceSuiteByOrnament(merged.appearance.foldBarThemeId);
+    merged.autoTag.bonus.boxTheme = matched?.bonusTheme ?? 'cube';
+  }
   return merged;
 }
 
@@ -2736,6 +2833,9 @@ function applyInto(target: ImageSettings, src: ImageSettings): void {
   target.excludes = src.excludes;
   target.storage = src.storage;
   target.favoriteImages = src.favoriteImages;
+  target.charPortraits = src.charPortraits;
+  target.charPortraitHistory = src.charPortraitHistory;
+  target.appearance = src.appearance;
 }
 
 /* —— 渠道共享存储:与柏宝书等「柏宝」插件共用同一份渠道列表 ——
@@ -3001,10 +3101,80 @@ export function isCurrentChatExcluded(): boolean {
   return name !== null && settings.excludes.excludedChars.includes(name);
 }
 
-/** 写回 extension_settings 并防抖落盘到服务器(跨设备同步的关键)。 */
+const WINTER_SNOW_SAVE_DEBOUNCE_MS = 400;
+let winterSnowFileStoreActive = false;
+let lastBaseFingerprint = '';
+let lastWinterSnowFingerprint = '';
+let winterSnowSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let winterSnowFlushBound = false;
+
+function flushWinterSnowSave(): void {
+  if (winterSnowSaveTimer !== null) {
+    clearTimeout(winterSnowSaveTimer);
+    winterSnowSaveTimer = null;
+  }
+  if (!winterSnowFileStoreActive || !ready) return;
+  const payload = extractWinterSnowPayload(settings);
+  void saveWinterSnowStore(payload).then(ok => {
+    if (!ok) {
+      // 服务端写入失败时重置指纹，确保下次任何修改都会重新尝试同步到服务端
+      lastWinterSnowFingerprint = '';
+    }
+  });
+}
+
+function scheduleWinterSnowSave(): void {
+  if (winterSnowSaveTimer !== null) clearTimeout(winterSnowSaveTimer);
+  winterSnowSaveTimer = setTimeout(() => {
+    winterSnowSaveTimer = null;
+    flushWinterSnowSave();
+  }, WINTER_SNOW_SAVE_DEBOUNCE_MS);
+}
+
+function bindWinterSnowFlushListeners(): void {
+  if (winterSnowFlushBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return;
+  }
+  winterSnowFlushBound = true;
+  const onLeave = () => {
+    if (winterSnowSaveTimer !== null) flushWinterSnowSave();
+  };
+  window.addEventListener('pagehide', onLeave);
+  window.addEventListener('beforeunload', onLeave);
+}
+
+/**
+ * 写回持久化存储：
+ * - 当冬雪版独立文件仓（`user/files/bbi-wintersnow-store.json`）已启用时走双轨分流：
+ *   ① 仅当原版基础字段变化时才写 `extension_settings.baibai_image`（瘦身版）并触发 `saveSettingsDebounced()`；
+ *   ② 仅当冬雪版专属字段（盲盒/导演模式/快捷重Roll/美化/收藏/定妆照等）变化时防抖写独立小文件，
+ *      彻底避免改盲盒或点收藏反复序列化整份十几 MB 的 `settings.json`，也彻底隔离原版洗白风险。
+ * - 若当前环境不支持 `/api/files/upload`（降级模式），保持原有全量写入 `baibai_image` 兜底不丢数据。
+ */
 function persist(): void {
   const ctx = getContext();
   if (!ctx?.extensionSettings) return;
+
+  if (winterSnowFileStoreActive) {
+    const baseSnapshot = stripWinterSnowFromBase(settings);
+    const baseFp = JSON.stringify(baseSnapshot);
+    if (baseFp !== lastBaseFingerprint) {
+      ctx.extensionSettings[SETTINGS_KEY] = baseSnapshot;
+      lastBaseFingerprint = baseFp;
+      const fingerprint = channelFingerprint(settings.channels);
+      if (fingerprint !== sharedChannelsFingerprint) writeSharedChannels();
+      const exFingerprint = excludesFingerprint(settings.excludes);
+      if (exFingerprint !== sharedExcludesFingerprint) writeSharedExcludes();
+      ctx.saveSettingsDebounced?.();
+    }
+    const wsFp = winterSnowFingerprint(settings);
+    if (wsFp !== lastWinterSnowFingerprint) {
+      lastWinterSnowFingerprint = wsFp;
+      scheduleWinterSnowSave();
+    }
+    return;
+  }
+
   ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(settings));
   // 渠道有改动 → 同步写共享存储并广播(指纹比对防回环)
   const fingerprint = channelFingerprint(settings.channels);
@@ -3016,7 +3186,7 @@ function persist(): void {
 }
 
 /**
- * ST 就绪后调用:从 extension_settings 载入真实设置并放行 watch 回写。
+ * ST 就绪后调用:从 extension_settings 与冬雪版独立文件仓载入真实设置并放行 watch 回写。
  * 可安全重复调用(只在首次真正 hydrate)。
  */
 export async function hydrateSettings(): Promise<void> {
@@ -3025,14 +3195,74 @@ export async function hydrateSettings(): Promise<void> {
   if (!ctx?.extensionSettings) return; // ST 未就绪,稍后重试
 
   const stored = ctx.extensionSettings[SETTINGS_KEY];
+  let vibeMigrated = false;
   if (stored && typeof stored === 'object') {
     const migration = await migrateLegacyVibesInPlace(stored);
     if (migration.error) {
       if (migration.migrated) ctx.saveSettingsDebounced?.();
       throw migration.error;
     }
+    vibeMigrated = migration.migrated > 0;
+  }
+
+  const canUseFileStore = typeof ctx.getRequestHeaders === 'function' && typeof fetch === 'function';
+  if (canUseFileStore) {
+    const wsLoaded = await loadWinterSnowStore();
+    if (wsLoaded.payload) {
+      primeLastWinterSnowText(wsLoaded.rawText);
+      const baseRaw =
+        stored && typeof stored === 'object' && !Array.isArray(stored)
+          ? (stored as Record<string, unknown>)
+          : {};
+      const combined = mergeWinterSnowIntoRaw(baseRaw, wsLoaded.payload);
+      applyInto(settings, normalize(combined));
+      winterSnowFileStoreActive = true;
+      bindWinterSnowFlushListeners();
+
+      const loadedFp = JSON.stringify({ ...wsLoaded.payload, savedAt: 0 });
+      const mergedFp = winterSnowFingerprint(settings);
+      const needsSyncToServer = wsLoaded.source !== 'server' || mergedFp !== loadedFp;
+      let syncedOk = true;
+      if (needsSyncToServer) {
+        syncedOk = await saveWinterSnowStore(extractWinterSnowPayload(settings));
+      }
+
+      const stripped = stripWinterSnowFromBase(settings);
+      lastBaseFingerprint = JSON.stringify(stripped);
+      lastWinterSnowFingerprint = syncedOk ? mergedFp : '';
+      if (
+        syncedOk &&
+        (!stored || typeof stored !== 'object' || vibeMigrated || hasLegacyWinterSnowFields(stored))
+      ) {
+        ctx.extensionSettings[SETTINGS_KEY] = stripped;
+        ctx.saveSettingsDebounced?.();
+      }
+    } else {
+      // 首次启用独立文件仓（老用户升级或全新安装）：先完整载入，确认新文件落盘成功后再瘦身 baibai_image
+      if (stored && typeof stored === 'object') {
+        applyInto(settings, normalize(stored));
+      }
+      const migratedOk = await saveWinterSnowStore(extractWinterSnowPayload(settings));
+      if (migratedOk) {
+        winterSnowFileStoreActive = true;
+        bindWinterSnowFlushListeners();
+        const stripped = stripWinterSnowFromBase(settings);
+        lastBaseFingerprint = JSON.stringify(stripped);
+        lastWinterSnowFingerprint = winterSnowFingerprint(settings);
+        ctx.extensionSettings[SETTINGS_KEY] = stripped;
+        ctx.saveSettingsDebounced?.();
+      } else {
+        // 服务端文件仓不可用时优雅降级回 baibai_image 全量保存，绝不删旧数据
+        winterSnowFileStoreActive = false;
+        if (!stored || typeof stored !== 'object' || vibeMigrated) {
+          ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(settings));
+          ctx.saveSettingsDebounced?.();
+        }
+      }
+    }
+  } else if (stored && typeof stored === 'object') {
     applyInto(settings, normalize(stored));
-    if (migration.migrated) {
+    if (vibeMigrated) {
       ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(settings));
       ctx.saveSettingsDebounced?.();
     }
@@ -3047,6 +3277,12 @@ export async function hydrateSettings(): Promise<void> {
 
   // 排除名单同样改由共享存储接管(创建时播种内置默认条目名规则)
   hydrateSharedExcludes();
+
+  // 共享存储水合可能会同步更新 channels / excludes，刷新基线指纹防止误报一次多余写入
+  if (winterSnowFileStoreActive) {
+    lastBaseFingerprint = JSON.stringify(stripWinterSnowFromBase(settings));
+    lastWinterSnowFingerprint = winterSnowFingerprint(settings);
+  }
 
   ready = true;
   for (const cb of readyCbs.splice(0)) {
@@ -3197,6 +3433,109 @@ export function removeFavoriteImages(paths: Iterable<string>): number {
   return before - settings.favoriteImages.length;
 }
 
+/** 角色定妆封面索引读写（仅记录轻量缩略图路径）。 */
+export function getCharPortrait(key: string): string {
+  if (!key) return '';
+  return settings.charPortraits?.[key] ?? '';
+}
+
+export function setCharPortrait(key: string, path: string): void {
+  if (!key) return;
+  if (!settings.charPortraits || typeof settings.charPortraits !== 'object') {
+    settings.charPortraits = {};
+  }
+  const norm = normalizeImagePath(path);
+  if (norm) settings.charPortraits[key] = norm;
+  else delete settings.charPortraits[key];
+}
+
+export function removeCharPortrait(key: string): string {
+  if (!key || !settings.charPortraits) return '';
+  const prev = settings.charPortraits[key] ?? '';
+  delete settings.charPortraits[key];
+  return prev;
+}
+
+const CHAR_PORTRAIT_HISTORY_CAP = 10;
+
+/** 读取指定角色、指定构图类型的公式照试画历史（最新在末尾）。 */
+export function getCharPortraitHistory(
+  key: string,
+  preset: CharPortraitPresetKey,
+): CharPortraitTrialRecord[] {
+  if (!key) return [];
+  const list = settings.charPortraitHistory?.[key]?.[preset];
+  return Array.isArray(list) ? list : [];
+}
+
+/** 追加一条试画历史（超上限时淘汰最早条目并返回被淘汰记录的路径供调用方顺手删文件）。 */
+export function appendCharPortraitHistory(
+  key: string,
+  preset: CharPortraitPresetKey,
+  record: CharPortraitTrialRecord,
+): string[] {
+  if (!key) return [];
+  if (!settings.charPortraitHistory || typeof settings.charPortraitHistory !== 'object') {
+    settings.charPortraitHistory = {};
+  }
+  const bucket = settings.charPortraitHistory[key] ?? {};
+  const list = [...(bucket[preset] ?? []), { ...record, path: normalizeImagePath(record.path) }];
+  const evicted: string[] = [];
+  while (list.length > CHAR_PORTRAIT_HISTORY_CAP) {
+    const removed = list.shift();
+    if (removed?.path) evicted.push(removed.path);
+  }
+  settings.charPortraitHistory[key] = { ...bucket, [preset]: list };
+  return evicted;
+}
+
+/** 从指定角色、指定类型的试画历史中移除单条记录，返回其路径。 */
+export function removeCharPortraitHistoryItem(
+  key: string,
+  preset: CharPortraitPresetKey,
+  id: string,
+): string {
+  if (!key || !id) return '';
+  const bucket = settings.charPortraitHistory?.[key];
+  const list = bucket?.[preset];
+  if (!bucket || !Array.isArray(list)) return '';
+  const found = list.find(item => item.id === id);
+  if (!found) return '';
+  const nextList = list.filter(item => item.id !== id);
+  const nextBucket = { ...bucket };
+  if (nextList.length) nextBucket[preset] = nextList;
+  else delete nextBucket[preset];
+  if (Object.keys(nextBucket).length) settings.charPortraitHistory[key] = nextBucket;
+  else delete settings.charPortraitHistory[key];
+  return found.path;
+}
+
+/** 迁移角色的公式照试画历史（改名或提升为全局时使用）。 */
+export function migrateCharPortraitHistory(oldKey: string, newKey: string): void {
+  if (!oldKey || !newKey || oldKey === newKey) return;
+  const oldBucket = settings.charPortraitHistory?.[oldKey];
+  if (!oldBucket) return;
+  if (!settings.charPortraitHistory[newKey]) {
+    settings.charPortraitHistory[newKey] = oldBucket;
+  }
+  delete settings.charPortraitHistory[oldKey];
+}
+
+/** 清空指定角色的全部试画历史，返回所有关联文件路径供清理。 */
+export function clearCharPortraitHistory(key: string): string[] {
+  if (!key || !settings.charPortraitHistory?.[key]) return [];
+  const bucket = settings.charPortraitHistory[key];
+  const paths: string[] = [];
+  for (const list of Object.values(bucket)) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item.path) paths.push(item.path);
+    }
+  }
+  delete settings.charPortraitHistory[key];
+  return paths;
+}
+
 export function selectNaiArtist(
   p: NaiPlan,
   id: string,
@@ -3229,4 +3568,123 @@ export function activateNaiPlan(planId: string): void {
       dp.activeModeId = artist.boundDirectorMode;
     }
   }
+}
+
+const VALID_QUEUE_POSITIONS = new Set<string>(QUEUE_BAR_POSITIONS.map(p => p.value));
+
+/** 规范化独立美化配置，并确保引用的样式 ID 仍存在（被删的自定义包安全回退；兼容旧版单部位随机迁移）。 */
+export function normalizeAppearanceSettings(
+  raw: unknown,
+  legacyBonusBoxTheme?: BonusBoxTheme,
+): AppearanceSettings {
+  const base = appearanceDefaults();
+  if (!raw || typeof raw !== 'object') {
+    if (legacyBonusBoxTheme === 'random') {
+      return {
+        ...base,
+        random: {
+          enabled: true,
+          mode: 'parts',
+          parts: { queue: false, bar: false, bonus: true },
+        },
+      };
+    }
+    return base;
+  }
+  const r = raw as Record<string, unknown>;
+
+  const customPacks: CustomAppearancePack[] = [];
+  const seenIds = new Set<string>();
+  if (Array.isArray(r.customPacks)) {
+    for (const item of r.customPacks) {
+      if (customPacks.length >= MAX_CUSTOM_PACKS) break;
+      const cleaned = normalizeCustomAppearancePack(item);
+      if (!cleaned || seenIds.has(cleaned.id)) continue;
+      seenIds.add(cleaned.id);
+      customPacks.push(cleaned);
+    }
+  }
+
+  const queueBarEnabled = typeof r.queueBarEnabled === 'boolean' ? r.queueBarEnabled : base.queueBarEnabled;
+  const queueBarPosition: QueueBarPosition =
+    typeof r.queueBarPosition === 'string' && VALID_QUEUE_POSITIONS.has(r.queueBarPosition)
+      ? (r.queueBarPosition as QueueBarPosition)
+      : base.queueBarPosition;
+
+  const validSlotTheme = (id: unknown, slot: AppearanceSlot, fallback: string): string => {
+    if (typeof id !== 'string' || !id.trim()) return fallback;
+    const trimmed = id.trim();
+    if (slot !== 'bonus' && isBuiltinAppearanceTheme(trimmed)) return trimmed;
+    if (customPacks.some(p => p.slot === slot && p.id === trimmed)) return trimmed;
+    return fallback;
+  };
+
+  let random = appearanceRandomDefaults();
+  if (r.random && typeof r.random === 'object') {
+    const rr = r.random as Record<string, unknown>;
+    const rp = (rr.parts && typeof rr.parts === 'object' ? rr.parts : {}) as Record<string, unknown>;
+    const parts = {
+      queue: typeof rp.queue === 'boolean' ? rp.queue : false,
+      bar: typeof rp.bar === 'boolean' ? rp.bar : false,
+      bonus: typeof rp.bonus === 'boolean' ? rp.bonus : false,
+    };
+    const mode = rr.mode === 'parts' && (parts.queue || parts.bar || parts.bonus) ? 'parts' : 'suite';
+    random = {
+      enabled: typeof rr.enabled === 'boolean' ? rr.enabled : false,
+      mode,
+      parts: parts.queue || parts.bar || parts.bonus ? parts : { queue: false, bar: false, bonus: true },
+    };
+  } else {
+    // 兼容旧版 queueThemeRandom 或 bonus.boxTheme === 'random' 自动迁入统一随机开关
+    const legacyQueueRand = r.queueThemeRandom === true;
+    const legacyBonusRand = legacyBonusBoxTheme === 'random';
+    if (legacyQueueRand || legacyBonusRand) {
+      random = {
+        enabled: true,
+        mode: 'parts',
+        parts: {
+          queue: legacyQueueRand,
+          bar: false,
+          bonus: legacyBonusRand,
+        },
+      };
+    }
+  }
+
+  return {
+    queueBarEnabled,
+    queueBarPosition,
+    queueThemeId: validSlotTheme(r.queueThemeId, 'queue', base.queueThemeId),
+    foldBarThemeId: validSlotTheme(r.foldBarThemeId, 'bar', base.foldBarThemeId),
+    bonusCustomPackId: validSlotTheme(r.bonusCustomPackId, 'bonus', ''),
+    random,
+    customPacks,
+  };
+}
+
+/** 获取响应式独立美化配置（惰性补齐旧版本缺失字段）。 */
+export function ensureAppearanceSettings(): AppearanceSettings {
+  if (!settings.appearance || typeof settings.appearance !== 'object') {
+    settings.appearance = appearanceDefaults();
+  }
+  if (!Array.isArray(settings.appearance.customPacks)) {
+    settings.appearance.customPacks = [];
+  }
+  if (!settings.appearance.random || typeof settings.appearance.random !== 'object') {
+    settings.appearance.random = appearanceRandomDefaults();
+  }
+  if (!settings.appearance.random.parts || typeof settings.appearance.random.parts !== 'object') {
+    settings.appearance.random.parts = appearanceRandomDefaults().parts;
+  }
+  return settings.appearance;
+}
+
+/** 按部位与 ID 查找已安装的自定义美化主题包。 */
+export function findCustomAppearancePack(
+  slot: AppearanceSlot,
+  id: string | undefined | null,
+): CustomAppearancePack | null {
+  if (!id) return null;
+  const cfg = ensureAppearanceSettings();
+  return cfg.customPacks.find(p => p.slot === slot && p.id === id) ?? null;
 }

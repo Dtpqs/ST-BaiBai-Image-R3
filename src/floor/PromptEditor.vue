@@ -1,109 +1,365 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import { listDirectorModeOptions } from '@/autoTag/directorModes';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
+import {
+  NAI_NOISE_SCHEDULES,
+  NAI_SAMPLERS,
+  naiSamplers,
+  naiSupportsCharacterPrompts,
+} from '@/backends/nai';
+import {
+  cloneNaiPlan,
+  listAllNaiArtists,
+  normalizeCharTagForPrompt,
+  resolveTemporaryNaiPlan,
+} from '@/backends/naiOverride';
 import type { Orientation } from '@/backends/size';
+import BbiSelect from '@/components/BbiSelect.vue';
 import BbiTextarea from '@/components/BbiTextarea.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { activeOrientationLock } from '@/state/settings';
+import NaiArtistPicker from '@/pages/backend/panels/NaiArtistPicker.vue';
+import { artistPreviewSrc } from '@/pages/backend/panels/artistPreview';
+import {
+  activeNaiPlan,
+  activeOrientationLock,
+  ensureDirectorPresets,
+  naiArtistFor,
+  settings,
+  type NaiPlan,
+} from '@/state/settings';
+import {
+  buildEntryTag,
+  charTagBaseNames,
+  charTagLib,
+  type CharTagEntry,
+} from '@/state/charTags';
+import { globalCharTagLib } from '@/state/globalCharTags';
 import { containsTagMarkup, type ImageTagContent } from '@/st/imageTagRegex';
+import { modalHost } from '@/state/ui';
 
-/**
- * 手动编辑生图提示词的弹窗(楼层卡片 ⋯ 菜单里的铅笔钮)。
- *
- * 【为什么编辑结构化字段而不是一个大文本框】
- * 卡片上那个 promptText(Card.vue)是拼给人看的展示串,带「角色: 小雪」「Negative: 」
- * 前缀,**不可逆解析**。这里按 ImageTagContent 的五个字段分别编辑,保存时由
- * serializeImageTag 统一序列化 —— 没给编辑的字段也原样带回,不会静默吃掉 characters。
- *
- * 【本组件是命令式挂载的(floor/promptEditor.ts),活得比卡片长】
- * 任一兄弟槽位出图都会重水合、销毁卡片,而弹窗还开着。故楼层坐标一律由调用方快照后
- * 传参,组件内绝不去读卡片的 props —— 与 Lightbox 同一条纪律。
- */
+interface EditableCharacter extends ImageCharacterPrompt {
+  uid: number;
+}
+
+export interface PromptEditorApplyOptions {
+  lockSeed?: boolean;
+  naiPlanOverride?: NaiPlan;
+  directorModeOverride?: string;
+}
 
 const props = defineProps<{
-  /** 打开时的原始内容(解析结果);草稿以此为基准比对「有没有真的改」。 */
   content: ImageTagContent;
-  /** 当前提示词下已有几张图(>1 时提示改提示词会收成一张)。 */
+  /** AI 重写返回的新草稿（仅回填输入框，未保存落盘；seq 递增触发回填）。 */
+  rewrittenDraft?: { seq: number; content: ImageTagContent } | null;
+  /** 开窗时若存在后台暂存的 AI 重写草稿，恢复其对应的临时导演模式 ID。 */
+  initialDirectorModeId?: string;
+  /** 是否为重新打开弹窗后自动恢复的后台暂存草稿。 */
+  restoredDraft?: boolean;
   historyCount: number;
-  /** 后端是否已配置好(未配置时「应用并重新生成」不可点)。 */
   configured: boolean;
-  /**
-   * 这条 tag 与当前方案类型对不上(典型:插画 tag 遇上漫画方案)。非空时 AI 重写与
-   * 「应用并重新生成」不可点——重写会按当前方案出一条对不上号的 tag,出图则注定被拒。
-   */
   blockedReason?: string;
-  /** 当前展示历史图的种子（有值时可勾选「锁定原图种子」仅本次微调重绘）。 */
   currentSeed?: number | null;
-  /** 忙碌中(写回正在进行):禁用底部按钮,避免连点写两次。 */
   busy?: boolean;
-  /**
-   * AI 重写提示词在途(运行态在 floor/tagPlanState.ts,**不属于本弹窗**)。
-   * 关窗不中断重写,重开的弹窗照样看到它亮着 —— 故由调用方按 store 传进来。
-   */
   rewriting?: boolean;
-  /** 本窗内已有过一次 AI 重写落盘:下面输入框里的是**已保存**的版本,明说一句。 */
   rewritten?: boolean;
-  /**
-   * 调用方要求关闭:置 true 后本组件播离场动画。
-   * **不能反过来用 ref 拿组件实例**——本组件是 render(h(...)) 命令式挂载的,
-   * 没有父组件实例,`ref` 的 owner 为 null:挂载时 Vue 静默跳过(有 parentComponent 护栏),
-   * 卸载时那道护栏没有,直接读 owner.refs 抛 "Cannot read properties of null"。
-   * 状态一律走 props/emit,别把 ref 当逃生口。
-   */
   closing?: boolean;
 }>();
 
 const emit = defineEmits<{
-  /** 应用;regenerate=true 表示写回后直接开跑出图;lockSeed=true 表示仅本次重绘锁定原图种子。 */
-  (e: 'apply', value: ImageTagContent, regenerate: boolean, lockSeed: boolean): void;
-  /** 请求 AI 重写这一张的提示词(可带用户的指定修改要求;落盘与出图由调用方做,本组件只负责把结果读回草稿)。 */
-  (e: 'rewrite', instruction: string): void;
-  /** 取消在途的 AI 重写。 */
+  (e: 'apply', value: ImageTagContent, regenerate: boolean, applyOpts?: PromptEditorApplyOptions): void;
+  /** 请求 AI 重写这一张的提示词草稿(携带用户修改要求、临时导演模式与当前实时草稿)。 */
+  (e: 'rewrite', instruction: string, directorModeId?: string, currentDraft?: ImageTagContent): void;
   (e: 'cancel-rewrite'): void;
-  /** 草稿是否已改动(调用方据此决定关窗前要不要问「放弃修改?」)。 */
+  (e: 'discard-draft'): void;
   (e: 'dirty', value: boolean): void;
   (e: 'close'): void;
 }>();
 
+let charUidSeq = 1;
+function toEditableCharacters(list: readonly ImageCharacterPrompt[]): EditableCharacter[] {
+  return list.map(character => ({
+    uid: charUidSeq++,
+    name: character.name,
+    tag: character.tag,
+    nl: character.nl,
+  }));
+}
+
 const rewriteInstruction = ref('');
+/** 本次 AI 重写临时切换的导演模式 ID；空串 = 跟随当前全局模式。 */
+const rewriteDirectorModeId = ref(props.initialDirectorModeId ?? '');
+
+/** 本次「应用并重新生成」临时挑选的画师串 ID；空串 = 跟随当前方案画师串。 */
+const tempArtistId = ref('');
+const artistPickerOpen = ref(false);
+/** 本次出图参数微调抽屉（展开后可临时微调 steps / scale / cfgRescale / sampler，绝不动全局方案）。 */
+const tempParamsOpen = ref(false);
+const tempParamsDirty = ref(false);
+const tempSteps = ref(activeNaiPlan().steps);
+const tempScale = ref(activeNaiPlan().scale);
+const tempCfgRescale = ref(activeNaiPlan().cfgRescale);
+const tempSampler = ref(activeNaiPlan().sampler);
+const tempNoiseSchedule = ref(activeNaiPlan().noiseSchedule);
+
 const lockSeed = ref(false);
 const hasCurrentSeed = computed(
   () => typeof props.currentSeed === 'number' && Number.isFinite(props.currentSeed) && props.currentSeed >= 0,
 );
 
-/**
- * 显隐态。**初值必须是 false**:Vue 的 <Transition> 默认不给首次渲染播动画(没有 appear),
- * 挂载时就 true 的话弹窗会硬邦邦地直接出现。挂载后翻成 true 才有入场动画 ——
- * 与设置页那些「open 从 false 翻上来」的弹窗表现一致。
- */
+const isNaiBackend = computed(() => settings.defaultBackend === 'nai');
+const supportsDirectorModes = computed(
+  () => isNaiBackend.value && naiSupportsCharacterPrompts(activeNaiPlan().model),
+);
+const directorModeOptions = computed(() =>
+  supportsDirectorModes.value ? listDirectorModeOptions(ensureDirectorPresets()) : [],
+);
+const activeDirectorModeLabel = computed(() => {
+  const activeId = ensureDirectorPresets().activeModeId;
+  return directorModeOptions.value.find(opt => opt.id === activeId)?.label ?? '默认模式';
+});
+
+const directorSelectOptions = computed(() => {
+  const activeId = ensureDirectorPresets().activeModeId;
+  return [
+    { value: '', label: `模式：${activeDirectorModeLabel.value}` },
+    ...directorModeOptions.value
+      .filter(opt => opt.id !== activeId)
+      .map(opt => ({
+        value: opt.id,
+        label: `临时：${opt.label}`,
+      })),
+  ];
+});
+
+const currentPlanArtist = computed(() => (isNaiBackend.value ? naiArtistFor(activeNaiPlan()) : null));
+
+const selectedTempArtist = computed(() => {
+  if (!tempArtistId.value) return null;
+  return listAllNaiArtists().find(a => a.preset.id === tempArtistId.value)?.preset ?? null;
+});
+
+const tempArtistPreview = computed(() => {
+  const preset = selectedTempArtist.value ?? currentPlanArtist.value;
+  return preset ? artistPreviewSrc(preset) : '';
+});
+
+const tempArtistLabel = computed(() => {
+  if (selectedTempArtist.value) return selectedTempArtist.value.name || selectedTempArtist.value.id;
+  if (currentPlanArtist.value) return `当前 · ${currentPlanArtist.value.name || currentPlanArtist.value.id}`;
+  return '当前方案（无画师串）';
+});
+
+const samplerOptions = computed(() => {
+  const basePlan = tempArtistId.value
+    ? (resolveTemporaryNaiPlan(`artist:${tempArtistId.value}`).plan ?? activeNaiPlan())
+    : activeNaiPlan();
+  const list = naiSamplers(basePlan.model) ?? NAI_SAMPLERS;
+  return list.map(s => ({ value: s.value, label: s.label }));
+});
+
+const noiseScheduleOptions = NAI_NOISE_SCHEDULES;
+
+function syncTempParamsFromPlan(plan: NaiPlan): void {
+  tempSteps.value = plan.steps;
+  tempScale.value = plan.scale;
+  tempCfgRescale.value = plan.cfgRescale;
+  tempSampler.value = plan.sampler;
+  tempNoiseSchedule.value = plan.noiseSchedule;
+  tempParamsDirty.value = false;
+}
+
+function onPickTempArtist(artistId: string): void {
+  tempArtistId.value = artistId;
+  const resolved = artistId
+    ? (resolveTemporaryNaiPlan(`artist:${artistId}`).plan ?? activeNaiPlan())
+    : activeNaiPlan();
+  syncTempParamsFromPlan(resolved);
+}
+
+function resetTempArtist(): void {
+  tempArtistId.value = '';
+  syncTempParamsFromPlan(activeNaiPlan());
+}
+
+function buildEffectiveNaiPlanOverride(): NaiPlan | undefined {
+  if (!isNaiBackend.value) return undefined;
+  if (!tempArtistId.value && !tempParamsDirty.value) return undefined;
+  const base = tempArtistId.value
+    ? (resolveTemporaryNaiPlan(`artist:${tempArtistId.value}`).plan ?? cloneNaiPlan(activeNaiPlan()))
+    : cloneNaiPlan(activeNaiPlan());
+  if (tempParamsDirty.value) {
+    base.steps = Math.max(1, Math.min(50, Math.round(Number(tempSteps.value) || base.steps)));
+    base.scale = Math.max(0, Math.min(20, Number(tempScale.value) || base.scale));
+    base.cfgRescale = Math.max(0, Math.min(1, Number(tempCfgRescale.value) || 0));
+    base.sampler = tempSampler.value || base.sampler;
+    base.noiseSchedule = tempNoiseSchedule.value || base.noiseSchedule;
+  }
+  return base;
+}
+
 const open = ref(false);
 
-const tag = ref(props.content.tag);
-const nl = ref(props.content.nl);
-const negative = ref(props.content.negative);
-const size = ref<Orientation>(props.content.size);
-const characters = ref<ImageCharacterPrompt[]>(
-  props.content.characters.map(character => ({ ...character })),
+const initialDraftSource = props.rewrittenDraft?.content ?? props.content;
+const tag = ref(initialDraftSource.tag);
+const nl = ref(initialDraftSource.nl);
+const negative = ref(initialDraftSource.negative);
+const size = ref<Orientation>(initialDraftSource.size);
+const characters = ref<EditableCharacter[]>(toEditableCharacters(initialDraftSource.characters));
+
+/** 展开中的角色卡片 uid 集合（默认全部收起为紧凑预览条，点击即展开为多行编辑卡片）。 */
+const expandedCharUids = ref<Set<number>>(new Set());
+
+function isCharExpanded(uid: number): boolean {
+  return expandedCharUids.value.has(uid);
+}
+
+function toggleCharExpanded(uid: number): void {
+  const next = new Set(expandedCharUids.value);
+  if (next.has(uid)) next.delete(uid);
+  else next.add(uid);
+  expandedCharUids.value = next;
+}
+
+const allCharsExpanded = computed(
+  () => characters.value.length > 0 && characters.value.every(c => expandedCharUids.value.has(c.uid)),
 );
 
-/**
- * 当前渠道的画幅锁(null = 未锁,见 settings.ts 的 activeOrientationLock)。
- * 锁定时方向按钮显示锁定值并禁用:出图一律按锁走(generate.ts),这里再让人选只是个
- * 不起作用的开关。草稿里的 size 不动——正文里记下的方向原样保留,渠道改回「自动」即恢复。
- */
+function toggleAllCharsExpanded(): void {
+  if (allCharsExpanded.value) {
+    expandedCharUids.value = new Set();
+  } else {
+    expandedCharUids.value = new Set(characters.value.map(c => c.uid));
+  }
+}
+
+/* —— 角色库速选抽屉 —— */
+const charLibOpen = ref(false);
+const charLibSearch = ref('');
+const charLibTargetUid = ref<number | null>(null);
+const charLibEl = ref<HTMLElement | null>(null);
+
+interface CharLibPickerItem {
+  entry: CharTagEntry;
+  scope: 'chat' | 'global';
+  tagText: string;
+}
+
+const globalCharNameSet = computed(() => new Set(globalCharTagLib.entries.map(e => e.name)));
+
+const charLibItems = computed<CharLibPickerItem[]>(() => {
+  const result: CharLibPickerItem[] = [];
+  for (const entry of charTagLib.entries) {
+    const isChat = charTagBaseNames.has(entry.name) || !globalCharNameSet.value.has(entry.name);
+    result.push({
+      entry,
+      scope: isChat ? 'chat' : 'global',
+      tagText: normalizeCharTagForPrompt(buildEntryTag(entry)),
+    });
+  }
+  result.sort((a, b) => Number(a.scope === 'global') - Number(b.scope === 'global'));
+  return result;
+});
+
+const filteredCharLibItems = computed(() => {
+  const q = charLibSearch.value.trim().toLowerCase();
+  if (!q) return charLibItems.value;
+  return charLibItems.value.filter(
+    item =>
+      item.entry.name.toLowerCase().includes(q) ||
+      item.tagText.toLowerCase().includes(q) ||
+      item.entry.nl.toLowerCase().includes(q),
+  );
+});
+
+const existingCharNames = computed(() =>
+  new Set(characters.value.map(c => c.name.trim()).filter(Boolean)),
+);
+
+function openCharLib(targetUid: number | null = null): void {
+  if (charLibOpen.value && charLibTargetUid.value === targetUid) {
+    charLibOpen.value = false;
+    charLibTargetUid.value = null;
+    return;
+  }
+  charLibTargetUid.value = targetUid;
+  charLibSearch.value = '';
+  charLibOpen.value = true;
+  void nextTick(() => {
+    charLibEl.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+}
+
+function closeCharLib(): void {
+  charLibOpen.value = false;
+  charLibTargetUid.value = null;
+}
+
+function applyCharFromLib(item: CharLibPickerItem, mode: 'auto' | 'append' | 'replace' = 'auto'): void {
+  const targetUid = charLibTargetUid.value;
+  if (targetUid !== null) {
+    const target = characters.value.find(c => c.uid === targetUid);
+    if (target) {
+      target.name = item.entry.name;
+      target.tag = item.tagText;
+      if (item.entry.nl.trim()) target.nl = item.entry.nl.trim();
+      const next = new Set(expandedCharUids.value);
+      next.add(target.uid);
+      expandedCharUids.value = next;
+    }
+    closeCharLib();
+    return;
+  }
+
+  const existing = characters.value.find(c => c.name.trim() === item.entry.name.trim());
+  if (existing && mode !== 'append') {
+    existing.tag = item.tagText;
+    if (item.entry.nl.trim()) existing.nl = item.entry.nl.trim();
+    const next = new Set(expandedCharUids.value);
+    next.add(existing.uid);
+    expandedCharUids.value = next;
+    closeCharLib();
+    return;
+  }
+
+  const created: EditableCharacter = {
+    uid: charUidSeq++,
+    name: item.entry.name,
+    tag: item.tagText,
+    nl: item.entry.nl.trim(),
+  };
+  characters.value.push(created);
+  const next = new Set(expandedCharUids.value);
+  next.add(created.uid);
+  expandedCharUids.value = next;
+  closeCharLib();
+}
+
+function syncCharFromLibDirect(character: EditableCharacter): void {
+  const name = character.name.trim();
+  if (name) {
+    const found = charLibItems.value.find(item => item.entry.name.trim() === name);
+    if (found) {
+      character.tag = found.tagText;
+      if (found.entry.nl.trim()) character.nl = found.entry.nl.trim();
+      toastr.success(`已从角色库同步「${name}」的外貌`, '柏宝绘');
+      return;
+    }
+  }
+  openCharLib(character.uid);
+}
+
 const lockedSize = computed<Orientation | null>(() => {
   const lock = activeOrientationLock();
   return lock === 'auto' ? null : lock;
 });
 
-/** 换行折成空格:与 parseImageTagContent 的 oneLine 同口径(提示词里换行没有意义)。 */
 function oneLine(text: string): string {
   return text.trim().replace(/[\r\n]+/g, ' ');
 }
 
-/** 草稿归一后的结果 —— 保存与「有没有改」都以它为准,两处不能各算一次。 */
 const draft = computed<ImageTagContent>(() => ({
   tag: oneLine(tag.value),
   nl: oneLine(nl.value),
@@ -114,7 +370,6 @@ const draft = computed<ImageTagContent>(() => ({
       tag: oneLine(character.tag),
       nl: oneLine(character.nl),
     }))
-    // 与 parseImageTagContent 同口径:name/tag 缺一条即丢弃(空行不落进正文)
     .filter(character => character.name && character.tag),
   size: size.value,
   ...(props.content.bonus ? { bonus: props.content.bonus } : {}),
@@ -128,12 +383,6 @@ function sameCharacters(a: ImageCharacterPrompt[], b: ImageCharacterPrompt[]): b
   );
 }
 
-/**
- * 草稿与原始内容是否一致。**按字段比对,不比对序列化结果**:
- * 解析是容忍式的(裸文本 / 显式 <tag> / 缺子标签都收),序列化是规范式的,
- * 一个手写的非规范 tag 打开再原样保存,序列化出来的原文就变了 → promptHash 变了 →
- * 明明什么都没改,老图却全变成「旧提示词」。
- */
 const dirty = computed(() => {
   const next = draft.value;
   return (
@@ -145,7 +394,6 @@ const dirty = computed(() => {
   );
 });
 
-/** 校验:tag 必填 + 全字段禁含子标签字面量(口径与 AI 侧同一份)。 */
 const error = computed(() => {
   const next = draft.value;
   if (!next.tag) return '画面 tag 不能为空';
@@ -167,62 +415,111 @@ const error = computed(() => {
 
 const canApply = computed(() => !error.value && !props.busy && !props.rewriting);
 
-/** AI 重写与「应用并重新生成」不可用的原因;空 = 可用。 */
 const drawBlocked = computed(
   () => props.blockedReason || (props.configured ? '' : '请先在柏宝绘「渠道」页完成配置'),
 );
 
-/**
- * AI 重写落盘后,把新提示词读回输入框。
- *
- * 重写是**真落盘**的(runner 写正文 + 出图),所以 content 变了就意味着「正文里现在
- * 是这一份」;弹窗里的草稿必须跟着换,否则用户点「应用」会拿旧草稿把刚重写的覆盖掉。
- * 刻意不问「要不要丢弃草稿」:重写是用户自己点的,且草稿内容原样躺在下面的输入框里,
- * 他看得见、随时能再改。
- */
+const overrideNotice = computed(() => {
+  const parts: string[] = [];
+  if (rewriteDirectorModeId.value) {
+    const label = directorModeOptions.value.find(opt => opt.id === rewriteDirectorModeId.value)?.label ?? rewriteDirectorModeId.value;
+    parts.push(`临时模式「${label}」`);
+  }
+  if (lockSeed.value && hasCurrentSeed.value) {
+    parts.push(`锁定种子 #${props.currentSeed}`);
+  }
+  if (selectedTempArtist.value) {
+    parts.push(`临时换串「${selectedTempArtist.value.name || selectedTempArtist.value.id}」`);
+  }
+  if (tempParamsDirty.value) {
+    parts.push(`参数微调(${tempSteps.value}步 / CFG ${tempScale.value})`);
+  }
+  if (!parts.length) return '';
+  return `仅本次「应用并重新生成」生效：${parts.join(' · ')}，不影响全局设置。`;
+});
+
 watch(
-  () => props.content,
-  next => {
+  () => props.rewrittenDraft?.seq,
+  seq => {
+    if (!seq || !props.rewrittenDraft) return;
+    const next = props.rewrittenDraft.content;
     tag.value = next.tag;
     nl.value = next.nl;
     negative.value = next.negative;
     size.value = next.size;
-    characters.value = next.characters.map(character => ({ ...character }));
+    characters.value = toEditableCharacters(next.characters);
+    expandedCharUids.value = new Set();
   },
 );
 
 function addCharacter(): void {
-  characters.value.push({ name: '', tag: '', nl: '' });
+  const created: EditableCharacter = { uid: charUidSeq++, name: '', tag: '', nl: '' };
+  characters.value.push(created);
+  const next = new Set(expandedCharUids.value);
+  next.add(created.uid);
+  expandedCharUids.value = next;
 }
 
 function removeCharacter(index: number): void {
+  const removed = characters.value[index];
   characters.value.splice(index, 1);
+  if (removed && expandedCharUids.value.has(removed.uid)) {
+    const next = new Set(expandedCharUids.value);
+    next.delete(removed.uid);
+    expandedCharUids.value = next;
+  }
+  if (removed && charLibTargetUid.value === removed.uid) {
+    closeCharLib();
+  }
 }
 
 function apply(regenerate: boolean): void {
   if (!canApply.value) return;
-  emit('apply', draft.value, regenerate, regenerate && lockSeed.value && hasCurrentSeed.value);
+  if (!regenerate && !dirty.value && overrideNotice.value) {
+    toastr.info('临时模式 / 画师串 / 锁种子仅在点击「应用并重新生成」时生效', '柏宝绘');
+  }
+  const planOverride = regenerate ? buildEffectiveNaiPlanOverride() : undefined;
+  const modeOverride = regenerate && rewriteDirectorModeId.value.trim() ? rewriteDirectorModeId.value.trim() : undefined;
+  const applyOpts: PromptEditorApplyOptions | undefined = regenerate
+    ? {
+        lockSeed: lockSeed.value && hasCurrentSeed.value,
+        ...(planOverride ? { naiPlanOverride: planOverride } : {}),
+        ...(modeOverride ? { directorModeOverride: modeOverride } : {}),
+      }
+    : undefined;
+  emit('apply', draft.value, regenerate, applyOpts);
 }
 
 function rewrite(): void {
   if (props.busy || props.rewriting || drawBlocked.value) return;
-  emit('rewrite', rewriteInstruction.value.trim());
+  // 只有当草稿相对正文原词有改动时才传入 currentDraft（避免把空白或未改草稿当改动基准）
+  const liveDraft = dirty.value ? draft.value : undefined;
+  emit('rewrite', rewriteInstruction.value.trim(), rewriteDirectorModeId.value, liveDraft);
 }
 
-/**
- * 关闭前的丢弃确认交给调用方(它有 confirmDialog,且要按 dirty 决定问不问)。
- * 重写在途时照常允许关闭:请求属于 tagPlanState 而非本弹窗,关窗不中断它,
- * 重开时还能接上(见 promptEditor.ts 的 rejoin)。
- */
+function restoreOriginalContent(): void {
+  tag.value = props.content.tag;
+  nl.value = props.content.nl;
+  negative.value = props.content.negative;
+  size.value = props.content.size;
+  characters.value = toEditableCharacters(props.content.characters);
+  expandedCharUids.value = new Set();
+  emit('discard-draft');
+}
+
 function requestClose(): void {
   if (props.busy) return;
   emit('close');
 }
 
-// 草稿改动态推给调用方(它没有组件实例可读,见 closing prop 的注释)
+/** 防手滑：AI 重写进行中时点击遮罩外围不直接关窗，需主动点右上角 × 或取消钮才关窗。 */
+function onMaskClose(): void {
+  if (props.rewriting) return;
+  requestClose();
+}
+
 watch(dirty, value => emit('dirty', value), { immediate: true });
 
-// 调用方要求关闭 → 播离场动画;真正的卸载由调用方在动画时长后做
 watch(
   () => props.closing,
   value => {
@@ -232,14 +529,21 @@ watch(
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return;
-  // 捕获阶段:抢在 ST 的全局快捷键之前拿到 Esc(否则会连带关掉别的东西)
+  if (artistPickerOpen.value) return;
+  // 若自绘下拉菜单正展开，放行 Esc 给 BbiSelect 先收起下拉
+  if (modalHost.value?.querySelector('.bbi-select-menu')) return;
   event.stopPropagation();
+  // AI 重写进行中时防误按 Esc 关窗，想关请点右上角 × 或先点取消重写
+  if (props.rewriting) return;
+  if (charLibOpen.value) {
+    closeCharLib();
+    return;
+  }
   requestClose();
 }
 
 onMounted(() => {
   document.addEventListener('keydown', onKeydown, true);
-  // 翻开 open 触发入场动画(见 open 的声明处);同一 tick 内改不算变化,故等一帧
   requestAnimationFrame(() => {
     open.value = true;
   });
@@ -250,190 +554,482 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <ModalMask :open="open" top-layer @close="requestClose">
+  <ModalMask :open="open" top-layer @close="onMaskClose">
     <div
-      class="bbi-modal bbi-modal-wide"
+      class="bbi-modal bbi-pe-modal"
       role="dialog"
       aria-modal="true"
       aria-label="编辑提示词"
     >
-      <header class="bbi-modal-head">
+      <!-- 固定顶栏：关闭键稳钉最右上角 -->
+      <header class="bbi-pe-head">
         <span class="bbi-modal-title">编辑提示词</span>
-        <button class="bbi-icon-mini" type="button" title="关闭" @click="requestClose">
+        <button class="bbi-icon-mini" type="button" title="关闭" aria-label="关闭" @click="requestClose">
           <Icon name="close" />
         </button>
       </header>
 
-      <!-- AI 重写:手改与 AI 改是同一件事的两种手段,故聚在同一个弹窗里。
-           跑完直接落盘并出图(见 promptEditor.ts),结果回填到下面的输入框。 -->
-      <div class="bbi-rewrite-row">
-        <template v-if="!rewriting">
-          <input
-            v-model="rewriteInstruction"
-            class="bbi-input bbi-rewrite-input"
-            type="text"
-            :disabled="busy || !!drawBlocked"
-            placeholder="可选：输入修改要求（如：换成第一人称俯视特写 / 加上 Q 版小人内心戏）"
-            @keydown.enter.prevent="rewrite"
-          />
-          <button
-            class="bbi-btn bbi-btn-sm bbi-btn-primary"
-            type="button"
-            :disabled="busy || !!drawBlocked"
-            :title="drawBlocked || '让 AI 结合修改要求与本楼正文重写这一张的提示词'"
-            @click="rewrite"
-          >
-            <Icon name="sparkles" /> {{ rewriteInstruction.trim() ? '按要求 AI 重写' : 'AI 重写提示词' }}
-          </button>
-        </template>
-        <template v-else>
-          <span class="bbi-rewrite-busy">
-            <span class="bbi-rewrite-spin" />
-            AI 正在重写提示词…
-          </span>
-          <button class="bbi-btn bbi-btn-sm" type="button" @click="emit('cancel-rewrite')">
-            取消重写
-          </button>
-        </template>
-      </div>
-      <p v-if="rewriting" class="bbi-editor-note">
-        重写完成后会直接保存并按新提示词出图，结果填回下面的输入框。
-        现在关掉这个窗口也不会中断，回头再打开还能看到进度。
-      </p>
-      <!-- 已落盘却没关窗:下面的输入框与「用户自己打了一半」长得一样,不说清哪份已生效,
-           用户会以为还得再点一次「应用」(或反过来以为草稿也存了)。 -->
-      <p v-else-if="rewritten" class="bbi-editor-note">
-        AI 重写完成，新提示词已保存并开始出图，下面填的就是它。还想再调整就直接改，改完点「应用」。
-      </p>
+      <!-- 中部独立滚动主体 -->
+      <div class="bbi-pe-body">
+        <!-- AI 重写区：输入框 + 自绘导演模式下拉 + 重写钮 -->
+        <section class="bbi-pe-rewrite">
+          <template v-if="!rewriting">
+            <div class="bbi-pe-rewrite-row">
+              <input
+                v-model="rewriteInstruction"
+                class="bbi-input bbi-pe-rewrite-input"
+                type="text"
+                :disabled="busy || !!drawBlocked"
+                placeholder="可选：输入 AI 修改要求（如：换成俯视特写 / 改雨夜氛围）"
+                @keydown.enter.prevent="rewrite"
+              />
+              <BbiSelect
+                v-if="directorModeOptions.length > 1"
+                v-model="rewriteDirectorModeId"
+                class="bbi-pe-mode-select"
+                :options="directorSelectOptions"
+                :disabled="busy || !!drawBlocked"
+                :active="!!rewriteDirectorModeId"
+                aria-label="本次 AI 重写导演模式"
+                compact
+              />
+              <button
+                class="bbi-btn bbi-btn-sm bbi-btn-primary bbi-pe-rewrite-btn"
+                type="button"
+                :disabled="busy || !!drawBlocked"
+                :title="drawBlocked || '让 AI 结合修改要求与本楼正文重写这一张的提示词'"
+                @click="rewrite"
+              >
+                <Icon name="sparkles" /> {{ rewriteInstruction.trim() ? '按要求重写' : 'AI 重写' }}
+              </button>
+            </div>
+            <p v-if="rewriteDirectorModeId" class="bbi-pe-inline-hint is-accent">
+              所选临时模式将同时用于「AI 重写」与本次「应用并重新生成」，不影响全局导演模式。
+            </p>
+          </template>
+          <div v-else class="bbi-pe-rewrite-row">
+            <span class="bbi-rewrite-busy">
+              <span class="bbi-rewrite-spin" />
+              AI 正在重写提示词草稿…
+            </span>
+            <span class="bbi-modal-foot-spacer" />
+            <button class="bbi-btn bbi-btn-sm" type="button" @click="emit('cancel-rewrite')">
+              取消重写
+            </button>
+          </div>
+        </section>
 
-      <div class="bbi-modal-field">
-        <span class="bbi-modal-label">画面 tag(danbooru 短 tag,逗号分隔)</span>
-        <BbiTextarea
-          v-model="tag"
-          class="bbi-prompt-area"
-          :rows="4"
-          :max-rows="14"
-          mono
-          placeholder="1girl, long black hair, school uniform, classroom"
-        />
-      </div>
-
-      <div class="bbi-modal-field">
-        <span class="bbi-modal-label">自然语言(可留空;部分后端/模型用得到)</span>
-        <BbiTextarea
-          v-model="nl"
-          class="bbi-prompt-area"
-          :rows="2"
-          :max-rows="10"
-          placeholder="A girl standing by the classroom window at sunset."
-        />
-      </div>
-
-      <div class="bbi-modal-field">
-        <span class="bbi-modal-label">本画面负面提示词(可留空;与渠道级负面词叠加)</span>
-        <BbiTextarea
-          v-model="negative"
-          class="bbi-prompt-area"
-          :rows="2"
-          :max-rows="10"
-          mono
-          placeholder="extra people, duplicate"
-        />
-      </div>
-
-      <div class="bbi-modal-field">
-        <span class="bbi-modal-label">画幅方向(具体像素在「渠道」页配置)</span>
-        <div class="bbi-segmented" role="tablist" aria-label="画幅方向">
-          <button
-            class="bbi-seg"
-            :class="{ 'is-on': (lockedSize ?? size) === 'portrait' }"
-            type="button"
-            role="tab"
-            :aria-selected="(lockedSize ?? size) === 'portrait'"
-            :disabled="!!lockedSize"
-            @click="size = 'portrait'"
-          >
-            竖屏
-          </button>
-          <button
-            class="bbi-seg"
-            :class="{ 'is-on': (lockedSize ?? size) === 'landscape' }"
-            type="button"
-            role="tab"
-            :aria-selected="(lockedSize ?? size) === 'landscape'"
-            :disabled="!!lockedSize"
-            @click="size = 'landscape'"
-          >
-            横屏
-          </button>
-        </div>
-        <span v-if="lockedSize" class="bbi-field-hint">
-          当前渠道已锁定{{ lockedSize === 'portrait' ? '竖屏' : '横屏' }},出图一律按此方向;
-          想按每张图各自的方向出,到「渠道」页尺寸旁改回「自动」。
-        </span>
-      </div>
-
-      <div class="bbi-modal-field">
-        <span class="bbi-modal-label">
-          角色提示词(多角色;仅 NAI 后端发送)
-        </span>
-        <div v-for="(character, index) in characters" :key="index" class="bbi-char-row">
-          <input
-            v-model="character.name"
-            class="bbi-input bbi-char-name"
-            type="text"
-            placeholder="角色名"
-          />
-          <input
-            v-model="character.tag"
-            class="bbi-input bbi-char-tag"
-            type="text"
-            placeholder="tag(如 girl, black hair)"
-          />
-          <input
-            v-model="character.nl"
-            class="bbi-input bbi-char-nl"
-            type="text"
-            placeholder="自然语言(可空)"
-          />
-          <button
-            class="bbi-icon-mini"
-            type="button"
-            title="删除这个角色"
-            @click="removeCharacter(index)"
-          >
-            <Icon name="trash" />
-          </button>
-        </div>
-        <button class="bbi-btn bbi-btn-sm bbi-char-add" type="button" @click="addCharacter">
-          <Icon name="plus" /> 添加角色
-        </button>
-        <span class="bbi-field-hint">角色名与 tag 都填了才会生效,留空的行保存时自动丢弃。</span>
-      </div>
-
-      <!-- 改提示词会换 promptHash 桶,而 stale 态只显示最新一张、翻页器不出现。
-           这是既有存储设计,但手动改提示词会让它从边角情况变成日常,故明确告知。 -->
-      <p v-if="historyCount > 1" class="bbi-editor-note">
-        当前提示词下已有 {{ historyCount }} 张图。修改后只显示最新一张(图片没有被删除,
-        把提示词改回原样即可全部找回)。
-      </p>
-
-      <!-- 锁定原图种子（仅本次「应用并重新生成」生效，绝不改动全局方案或影响其他图片） -->
-      <div v-if="hasCurrentSeed" class="bbi-seed-lock">
-        <label class="bbi-seed-lock__row">
-          <input v-model="lockSeed" type="checkbox" class="bbi-checkbox" />
-          <span class="bbi-seed-lock__title">锁定原图种子</span>
-          <span class="bbi-seed-lock__val">#{{ currentSeed }}</span>
-        </label>
-        <p class="bbi-seed-lock__hint">
-          仅对本次「应用并重新生成」生效，便于保持原图构图与画风微调表情、服饰或细节，不影响其他图片与全局设置。
+        <p v-if="rewriting" class="bbi-editor-note">
+          正在生成提示词草稿，关闭窗口不会中断。
         </p>
+        <div v-else-if="rewritten || restoredDraft" class="bbi-editor-note bbi-editor-note-row">
+          <span>
+            {{
+              restoredDraft
+                ? '已恢复上次暂存草稿（尚未保存），确认后点「应用」生效。'
+                : '草稿已填入（尚未保存），确认后点「应用」生效。'
+            }}
+          </span>
+          <button class="bbi-pe-chip-btn" type="button" @click="restoreOriginalContent">
+            还原原词
+          </button>
+        </div>
+
+        <!-- 正文主提示词 -->
+        <div class="bbi-modal-field">
+          <span class="bbi-modal-label">画面 tag <span class="bbi-pe-sublabel">danbooru 短 tag，逗号分隔</span></span>
+          <BbiTextarea
+            v-model="tag"
+            class="bbi-prompt-area"
+            :rows="4"
+            :max-rows="12"
+            mono
+            placeholder="1girl, long black hair, school uniform, classroom"
+          />
+        </div>
+
+        <!-- 自然语言与负面：为空时仅占 1 行 -->
+        <div class="bbi-modal-field">
+          <span class="bbi-modal-label">自然语言 <span class="bbi-pe-sublabel">可留空；部分后端 / 模型使用</span></span>
+          <BbiTextarea
+            v-model="nl"
+            class="bbi-prompt-area"
+            :rows="1"
+            :max-rows="8"
+            placeholder="A girl standing by the classroom window at sunset."
+          />
+        </div>
+
+        <div class="bbi-modal-field">
+          <span class="bbi-modal-label">本画面负面提示词 <span class="bbi-pe-sublabel">可留空；与渠道级负面词叠加</span></span>
+          <BbiTextarea
+            v-model="negative"
+            class="bbi-prompt-area"
+            :rows="1"
+            :max-rows="8"
+            mono
+            placeholder="extra people, duplicate"
+          />
+        </div>
+
+        <!-- 角色提示词区（方案 A 精修 + 一键角色库选人） -->
+        <section class="bbi-pe-chars">
+          <div class="bbi-pe-section-head">
+            <div class="bbi-pe-section-title">
+              <span class="bbi-modal-label">角色提示词</span>
+              <span v-if="characters.length" class="bbi-pe-badge">{{ characters.length }}</span>
+              <span class="bbi-pe-sublabel">仅 NAI 多角色发送</span>
+            </div>
+            <div class="bbi-pe-section-actions">
+              <button
+                class="bbi-pe-chip-btn"
+                :class="{ 'is-on': charLibOpen && charLibTargetUid === null }"
+                type="button"
+                title="从本聊天或全局角色外貌库中一键选择角色插入"
+                @click="openCharLib(null)"
+              >
+                <Icon name="characters" :size="12" /> 角色库
+              </button>
+              <button
+                class="bbi-pe-chip-btn"
+                type="button"
+                title="手动新增一条空白角色提示词"
+                @click="addCharacter"
+              >
+                <Icon name="plus" :size="12" /> 手动添加
+              </button>
+              <button
+                v-if="characters.length >= 2"
+                class="bbi-pe-chip-btn"
+                type="button"
+                @click="toggleAllCharsExpanded"
+              >
+                {{ allCharsExpanded ? '全部收起' : '全部展开' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- 角色库速选抽屉 -->
+          <div v-if="charLibOpen" ref="charLibEl" class="bbi-pe-charlib">
+            <div class="bbi-pe-charlib-head">
+              <span class="bbi-pe-charlib-title">
+                {{ charLibTargetUid !== null ? '选择角色以同步外貌到当前行' : '从角色外貌库插入' }}
+              </span>
+              <input
+                v-if="charLibItems.length > 4"
+                v-model="charLibSearch"
+                class="bbi-input bbi-pe-charlib-search"
+                type="text"
+                placeholder="搜角色名或外貌词…"
+              />
+              <button class="bbi-icon-mini bbi-pe-xs-icon" type="button" title="收起角色库" @click="closeCharLib">
+                <Icon name="close" :size="13" />
+              </button>
+            </div>
+            <div v-if="filteredCharLibItems.length" class="bbi-pe-charlib-list">
+              <div
+                v-for="item in filteredCharLibItems"
+                :key="`${item.scope}:${item.entry.name}`"
+                class="bbi-pe-charlib-item"
+              >
+                <button
+                  class="bbi-pe-charlib-main"
+                  type="button"
+                  :title="item.tagText || '暂无外貌 tag'"
+                  @click="applyCharFromLib(item, 'auto')"
+                >
+                  <span class="bbi-pe-charlib-row1">
+                    <span class="bbi-pe-charlib-name">{{ item.entry.name }}</span>
+                    <span class="bbi-pe-scope-pill" :class="item.scope === 'global' ? 'is-global' : 'is-chat'">
+                      {{ item.scope === 'global' ? '全局' : '本聊天' }}
+                    </span>
+                    <span
+                      v-if="charLibTargetUid === null && existingCharNames.has(item.entry.name.trim())"
+                      class="bbi-pe-exists-pill"
+                    >
+                      已在列表 · 点此更新外貌
+                    </span>
+                  </span>
+                  <span class="bbi-pe-charlib-preview">{{ item.tagText || '（暂无外貌 tag）' }}</span>
+                </button>
+                <button
+                  v-if="charLibTargetUid === null && existingCharNames.has(item.entry.name.trim())"
+                  class="bbi-pe-chip-btn bbi-pe-charlib-append"
+                  type="button"
+                  title="不覆盖已有行，另追加一条"
+                  @click="applyCharFromLib(item, 'append')"
+                >
+                  + 追加
+                </button>
+              </div>
+            </div>
+            <p v-else class="bbi-pe-charlib-empty">
+              {{ charLibItems.length ? '没有匹配的角色。' : '角色库里还没有档案，可以先在「角色」页建档或手动添加。' }}
+            </p>
+          </div>
+
+          <!-- 角色列表：收起态紧凑条 ↔ 展开态舒展卡片 -->
+          <div v-if="characters.length" class="bbi-pe-char-list">
+            <div
+              v-for="(character, index) in characters"
+              :key="character.uid"
+              class="bbi-pe-char-card"
+              :class="{ 'is-open': isCharExpanded(character.uid) }"
+            >
+              <div
+                v-if="!isCharExpanded(character.uid)"
+                class="bbi-pe-char-summary"
+                role="button"
+                tabindex="0"
+                title="点击展开多行编辑"
+                @click="toggleCharExpanded(character.uid)"
+                @keydown.enter.prevent="toggleCharExpanded(character.uid)"
+                @keydown.space.prevent="toggleCharExpanded(character.uid)"
+              >
+                <span class="bbi-pe-char-caret" aria-hidden="true">
+                  <Icon name="chevron" :size="13" />
+                </span>
+                <span class="bbi-pe-char-name-chip" :class="{ 'is-empty': !character.name.trim() }">
+                  {{ character.name.trim() || '未命名角色' }}
+                </span>
+                <span class="bbi-pe-char-tag-preview" :class="{ 'is-empty': !character.tag.trim() }">
+                  {{ character.tag.trim() || '点击展开填写角色外貌、服装与动作 tag…' }}
+                </span>
+                <span v-if="character.nl.trim()" class="bbi-pe-nl-pill" title="已填写自然语言描述">NL</span>
+                <button
+                  class="bbi-icon-mini bbi-pe-xs-icon bbi-pe-char-del"
+                  type="button"
+                  title="删除这个角色"
+                  @click.stop="removeCharacter(index)"
+                >
+                  <Icon name="trash" :size="13" />
+                </button>
+              </div>
+
+              <div v-else class="bbi-pe-char-detail">
+                <div class="bbi-pe-char-detail-head">
+                  <button
+                    class="bbi-icon-mini bbi-pe-xs-icon"
+                    type="button"
+                    title="收起为紧凑单行"
+                    @click="toggleCharExpanded(character.uid)"
+                  >
+                    <Icon name="chevron" :size="13" />
+                  </button>
+                  <input
+                    v-model="character.name"
+                    class="bbi-input bbi-pe-char-name-input"
+                    type="text"
+                    placeholder="角色名（如：小雪）"
+                  />
+                  <button
+                    class="bbi-pe-chip-btn"
+                    type="button"
+                    title="从角色库按名字同步固定外貌，未命中时打开角色库挑选"
+                    @click="syncCharFromLibDirect(character)"
+                  >
+                    <Icon name="refresh" :size="11" /> 同步外貌
+                  </button>
+                  <button
+                    class="bbi-icon-mini bbi-pe-xs-icon bbi-pe-char-del"
+                    type="button"
+                    title="删除这个角色"
+                    @click="removeCharacter(index)"
+                  >
+                    <Icon name="trash" :size="13" />
+                  </button>
+                </div>
+
+                <div class="bbi-pe-char-sub">
+                  <span class="bbi-pe-char-sublabel">角色 tag（外貌、服饰、表情、动作）</span>
+                  <BbiTextarea
+                    v-model="character.tag"
+                    class="bbi-prompt-area"
+                    :rows="2"
+                    :max-rows="8"
+                    mono
+                    placeholder="girl, long black hair, red eyes, school uniform, smile, looking at viewer"
+                  />
+                </div>
+
+                <div class="bbi-pe-char-sub">
+                  <span class="bbi-pe-char-sublabel">角色自然语言（可空）</span>
+                  <BbiTextarea
+                    v-model="character.nl"
+                    class="bbi-prompt-area"
+                    :rows="1"
+                    :max-rows="5"
+                    placeholder="A slender girl with long black hair smiling gently toward the viewer."
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+          <p v-else class="bbi-pe-char-empty">
+            暂无角色提示词。可点右上角「角色库」一键插入，或「手动添加」。
+          </p>
+          <span v-if="characters.length" class="bbi-field-hint">
+            角色名与 tag 都填了才会生效，留空的行保存时自动丢弃。
+          </span>
+        </section>
+
+        <!-- 本次出图参数整合胶囊栏：画幅 + 锁种子 + 联动「挑选画师串」大窗 + 快捷调参 -->
+        <section class="bbi-pe-runbar">
+          <div class="bbi-pe-runbar-row">
+            <div class="bbi-pe-runbar-group">
+              <span class="bbi-pe-runbar-label">画幅</span>
+              <div class="bbi-segmented bbi-pe-seg" role="tablist" aria-label="画幅方向">
+                <button
+                  class="bbi-seg"
+                  :class="{ 'is-on': (lockedSize ?? size) === 'portrait' }"
+                  type="button"
+                  role="tab"
+                  :aria-selected="(lockedSize ?? size) === 'portrait'"
+                  :disabled="!!lockedSize"
+                  @click="size = 'portrait'"
+                >
+                  竖屏
+                </button>
+                <button
+                  class="bbi-seg"
+                  :class="{ 'is-on': (lockedSize ?? size) === 'landscape' }"
+                  type="button"
+                  role="tab"
+                  :aria-selected="(lockedSize ?? size) === 'landscape'"
+                  :disabled="!!lockedSize"
+                  @click="size = 'landscape'"
+                >
+                  横屏
+                </button>
+              </div>
+            </div>
+
+            <label
+              v-if="hasCurrentSeed"
+              class="bbi-pe-seed-pill"
+              :class="{ 'is-on': lockSeed }"
+              title="勾选后仅对本次「应用并重新生成」锁定原图种子，便于微调细节"
+            >
+              <input v-model="lockSeed" type="checkbox" class="bbi-pe-sr-check" />
+              <Icon :name="lockSeed ? 'lock' : 'sparkles'" :size="12" />
+              <span>锁种子</span>
+              <span class="bbi-pe-seed-num">#{{ currentSeed }}</span>
+            </label>
+
+            <!-- 联动「挑选画师串」画廊弹窗 + 本次调参入口 -->
+            <div v-if="isNaiBackend" class="bbi-pe-runbar-group bbi-pe-runbar-grow">
+              <button
+                class="bbi-pe-artist-trigger"
+                :class="{ 'is-active': !!tempArtistId }"
+                type="button"
+                title="打开画师串画廊临时换串（仅本次重绘生效，不影响全局方案）"
+                @click="artistPickerOpen = true"
+              >
+                <img v-if="tempArtistPreview" class="bbi-pe-artist-thumb" :src="tempArtistPreview" alt="" />
+                <Icon v-else name="palette" :size="13" />
+                <span class="bbi-pe-artist-name">{{ tempArtistLabel }}</span>
+                <span class="bbi-pe-artist-action">换串</span>
+              </button>
+              <button
+                v-if="tempArtistId"
+                class="bbi-icon-mini bbi-pe-xs-icon"
+                type="button"
+                title="恢复跟随当前方案画师串"
+                @click="resetTempArtist"
+              >
+                <Icon name="close" :size="12" />
+              </button>
+              <button
+                class="bbi-pe-chip-btn bbi-pe-param-toggle"
+                :class="{ 'is-on': tempParamsOpen || tempParamsDirty }"
+                type="button"
+                title="临时微调本次重绘的步数、CFG 与采样器（不动全局方案）"
+                @click="tempParamsOpen = !tempParamsOpen"
+              >
+                <Icon name="settings" :size="12" /> 参数
+              </button>
+            </div>
+          </div>
+
+          <!-- 临时快速调参面板（展开才出现，平时零占位） -->
+          <div v-if="isNaiBackend && tempParamsOpen" class="bbi-pe-params">
+            <label class="bbi-pe-param-item">
+              <span>步数</span>
+              <input
+                v-model.number="tempSteps"
+                class="bbi-input bbi-pe-param-num"
+                type="number"
+                min="1"
+                max="50"
+                @input="tempParamsDirty = true"
+              />
+            </label>
+            <label class="bbi-pe-param-item">
+              <span>CFG</span>
+              <input
+                v-model.number="tempScale"
+                class="bbi-input bbi-pe-param-num"
+                type="number"
+                min="0"
+                max="20"
+                step="0.5"
+                @input="tempParamsDirty = true"
+              />
+            </label>
+            <label class="bbi-pe-param-item">
+              <span>Rescale</span>
+              <input
+                v-model.number="tempCfgRescale"
+                class="bbi-input bbi-pe-param-num"
+                type="number"
+                min="0"
+                max="1"
+                step="0.05"
+                @input="tempParamsDirty = true"
+              />
+            </label>
+            <div class="bbi-pe-param-item bbi-pe-param-sampler">
+              <span>采样器</span>
+              <BbiSelect
+                :model-value="tempSampler"
+                class="bbi-pe-sampler-select"
+                :options="samplerOptions"
+                aria-label="临时采样器"
+                compact
+                @update:model-value="val => { tempSampler = val; tempParamsDirty = true; }"
+              />
+            </div>
+            <div class="bbi-pe-param-item bbi-pe-param-sampler">
+              <span>噪声表</span>
+              <BbiSelect
+                :model-value="tempNoiseSchedule"
+                class="bbi-pe-sampler-select"
+                :options="noiseScheduleOptions"
+                aria-label="临时噪声表"
+                compact
+                @update:model-value="val => { tempNoiseSchedule = val; tempParamsDirty = true; }"
+              />
+            </div>
+          </div>
+
+          <p v-if="lockedSize" class="bbi-pe-inline-hint">
+            当前渠道已锁定{{ lockedSize === 'portrait' ? '竖屏' : '横屏' }}，出图按锁定方向走；如需按单图切换，可在「渠道」页将尺寸锁改回自动。
+          </p>
+          <p v-if="overrideNotice" class="bbi-pe-inline-hint is-accent">
+            {{ overrideNotice }}
+          </p>
+        </section>
+
+        <p v-if="historyCount > 1" class="bbi-editor-note">
+          当前词下已有 {{ historyCount }} 张图。修改后卡片会切到新版本，旧词图片仍完整保留，可随时在卡片的「挑图与版本对比」里查看与恢复。
+        </p>
+
+        <p v-if="error" class="bbi-editor-error">{{ error }}</p>
       </div>
 
-      <p v-if="error" class="bbi-editor-error">{{ error }}</p>
-
-      <footer class="bbi-modal-foot">
-        <span class="bbi-modal-foot-spacer"></span>
+      <!-- 固定底栏 -->
+      <footer class="bbi-pe-foot">
+        <span class="bbi-modal-foot-spacer" />
         <button class="bbi-btn" type="button" :disabled="busy" @click="requestClose">取消</button>
         <button class="bbi-btn" type="button" :disabled="!canApply" @click="apply(false)">
           应用
@@ -448,15 +1044,64 @@ onBeforeUnmount(() => {
           <Icon name="palette" /> 应用并重新生成
         </button>
       </footer>
+
+      <!-- 联动挑选画师串画廊大窗（临时选串模式，绝不改全局方案） -->
+      <NaiArtistPicker
+        v-if="isNaiBackend"
+        v-model:open="artistPickerOpen"
+        pick-only
+        :selected-artist-id="tempArtistId"
+        title="临时挑选画师串（仅本次重绘生效）"
+        @select="onPickTempArtist"
+      />
     </div>
   </ModalMask>
 </template>
 
 <style scoped>
-/* —— 以下四条在 base.css 里不是全局的,scoped 过不了组件边界,各处各抄一份
-      (同 ConfirmDialog.vue 的做法) —— */
-.bbi-modal-wide {
-  max-width: 680px;
+.bbi-pe-modal {
+  max-width: min(calc(100vw - 16px), 720px);
+  width: min(calc(100vw - 16px), 720px);
+  max-height: min(88dvh, 840px);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+.bbi-pe-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 12px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
+}
+
+.bbi-pe-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.bbi-pe-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
 }
 
 .bbi-icon-mini {
@@ -464,65 +1109,79 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border: 1px solid var(--bbi-line-strong);
   border-radius: var(--bbi-radius-sm);
   background: var(--bbi-surface);
   color: var(--bbi-ink-soft);
   cursor: pointer;
   font-size: 14px;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
 .bbi-icon-mini:hover {
   color: var(--bbi-accent);
   border-color: var(--bbi-accent);
+}
+.bbi-pe-xs-icon {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
 }
 
 .bbi-modal-foot-spacer {
   flex: 1 1 auto;
 }
 
+.bbi-pe-sublabel {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--bbi-ink-muted);
+}
+
 .bbi-prompt-area {
-  line-height: 1.6;
+  line-height: 1.58;
   font-size: 12.5px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 2;
 }
 
-/* —— 角色行:名字窄、tag 与自然语言各占一半,删除钮跟在末尾 —— */
-.bbi-char-row {
+/* —— AI 重写条 —— */
+.bbi-pe-rewrite {
   display: flex;
+  flex-direction: column;
   gap: 6px;
-  align-items: center;
-  margin-top: 6px;
-}
-.bbi-char-name {
-  flex: 0 0 96px;
-  min-width: 0;
-}
-.bbi-char-tag,
-.bbi-char-nl {
-  flex: 1 1 0;
-  min-width: 0;
-}
-.bbi-char-add {
-  align-self: flex-start;
-  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: var(--bbi-radius-sm);
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
 }
 
-/* —— AI 重写行:钉在标题下方,与下面的字段区拉开 —— */
-.bbi-rewrite-row {
+.bbi-pe-rewrite-row {
   display: flex;
-  gap: 8px;
+  gap: 7px;
   align-items: center;
   flex-wrap: wrap;
 }
 
-.bbi-rewrite-input {
-  flex: 1 1 240px;
+.bbi-pe-rewrite-input {
+  flex: 1 1 200px;
   min-width: 0;
   font-size: 12.5px;
+  height: 30px;
+  padding: 0 10px;
+}
+
+.bbi-pe-mode-select {
+  flex: 0 1 165px;
+  min-width: 128px;
+}
+
+.bbi-pe-rewrite-btn {
+  flex: 0 0 auto;
+  height: 30px;
 }
 
 .bbi-rewrite-busy {
@@ -548,75 +1207,542 @@ onBeforeUnmount(() => {
   }
 }
 
-.bbi-editor-note {
+.bbi-pe-inline-hint {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: var(--bbi-radius-sm);
-  background: var(--bbi-surface-2);
-  font-size: 12px;
-  line-height: 1.7;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bbi-ink-muted);
+}
+.bbi-pe-inline-hint.is-accent {
+  color: var(--bbi-accent);
+}
+
+/* —— 角色提示词区（方案 A 精修） —— */
+.bbi-pe-chars {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bbi-pe-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bbi-pe-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bbi-pe-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bbi-accent) 14%, var(--bbi-surface-2));
+  color: var(--bbi-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.bbi-pe-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bbi-pe-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--bbi-line-strong);
+  border-radius: 999px;
+  background: var(--bbi-surface);
   color: var(--bbi-ink-soft);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.bbi-pe-chip-btn:hover,
+.bbi-pe-chip-btn.is-on {
+  color: var(--bbi-accent);
+  border-color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 8%, var(--bbi-surface));
 }
 
-.bbi-editor-error {
-  margin: 0;
+.bbi-pe-charlib {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--bbi-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--bbi-accent) 32%, var(--bbi-line));
+  background: var(--bbi-surface-2);
+}
+
+.bbi-pe-charlib-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bbi-pe-charlib-title {
   font-size: 12px;
-  line-height: 1.7;
-  color: var(--bbi-danger);
+  font-weight: 600;
+  color: var(--bbi-ink);
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-.bbi-seed-lock {
+.bbi-pe-charlib-search {
+  width: 170px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.bbi-pe-charlib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 178px;
+  overflow-y: auto;
+}
+
+.bbi-pe-charlib-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bbi-pe-charlib-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  text-align: left;
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.bbi-pe-charlib-main:hover {
+  border-color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 5%, var(--bbi-surface));
+}
+
+.bbi-pe-charlib-row1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bbi-pe-charlib-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bbi-ink);
+}
+
+.bbi-pe-scope-pill {
+  font-size: 10px;
+  padding: 0 6px;
+  line-height: 17px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-line);
+  color: var(--bbi-ink-muted);
+  background: var(--bbi-surface-2);
+}
+.bbi-pe-scope-pill.is-global {
+  color: var(--bbi-accent);
+  border-color: color-mix(in srgb, var(--bbi-accent) 35%, transparent);
+}
+
+.bbi-pe-exists-pill {
+  font-size: 10.5px;
+  color: var(--bbi-accent);
+}
+
+.bbi-pe-charlib-preview {
+  font-size: 11px;
+  font-family: var(--bbi-font-mono);
+  color: var(--bbi-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bbi-pe-charlib-append {
+  flex: 0 0 auto;
+}
+
+.bbi-pe-charlib-empty {
+  margin: 2px 0;
+  font-size: 12px;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-pe-char-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bbi-pe-char-card {
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface);
+  transition: border-color 0.15s, background 0.15s;
+}
+.bbi-pe-char-card:hover {
+  border-color: var(--bbi-line-strong);
+}
+.bbi-pe-char-card.is-open {
+  border-color: color-mix(in srgb, var(--bbi-accent) 45%, var(--bbi-line));
+  background: var(--bbi-surface-2);
+}
+
+.bbi-pe-char-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 5px 8px 5px 9px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bbi-pe-char-caret {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bbi-ink-muted);
+  transform: rotate(-90deg);
+  transition: transform 0.15s, color 0.15s;
+}
+.bbi-pe-char-summary:hover .bbi-pe-char-caret {
+  color: var(--bbi-accent);
+}
+
+.bbi-pe-char-name-chip {
+  flex: 0 0 auto;
+  max-width: 112px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bbi-surface-2);
+  border: 1px solid var(--bbi-line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bbi-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bbi-pe-char-name-chip.is-empty {
+  font-weight: 400;
+  font-style: italic;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-pe-char-tag-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  font-family: var(--bbi-font-mono);
+  color: var(--bbi-ink-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bbi-pe-char-tag-preview.is-empty {
+  font-family: var(--bbi-font-sans);
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-pe-nl-pill {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 12%, var(--bbi-surface));
+}
+
+.bbi-pe-char-del:hover {
+  color: var(--bbi-danger);
+  border-color: var(--bbi-danger);
+}
+
+.bbi-pe-char-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 11px 11px;
+}
+
+.bbi-pe-char-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.bbi-pe-char-name-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.bbi-pe-char-sub {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.bbi-pe-char-sublabel {
+  font-size: 11px;
+  color: var(--bbi-ink-muted);
+}
+
+.bbi-pe-char-empty {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: var(--bbi-radius-sm);
+  border: 1px dashed var(--bbi-line-strong);
+  font-size: 12px;
+  color: var(--bbi-ink-muted);
+}
+
+/* —— 本次出图参数整合胶囊栏 —— */
+.bbi-pe-runbar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
   padding: 9px 11px;
   border-radius: var(--bbi-radius-sm);
   border: 1px solid var(--bbi-line);
   background: var(--bbi-surface-2);
 }
 
-.bbi-seed-lock__row {
+.bbi-pe-runbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bbi-pe-runbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bbi-pe-runbar-grow {
+  flex: 1 1 200px;
+}
+
+.bbi-pe-runbar-label {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--bbi-ink-soft);
+}
+
+.bbi-pe-seg {
+  height: 30px;
+}
+
+/* 联动「挑选画师串」触发钮 */
+.bbi-pe-artist-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  padding: 0 9px 0 6px;
+  border: 1px solid var(--bbi-line-strong);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface);
+  color: var(--bbi-ink);
+  font-size: 12px;
   cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.bbi-pe-artist-trigger:hover,
+.bbi-pe-artist-trigger.is-active {
+  border-color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 7%, var(--bbi-surface));
 }
 
-.bbi-seed-lock__title {
-  font-size: 12.5px;
+.bbi-pe-artist-thumb {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid var(--bbi-line);
+}
+
+.bbi-pe-artist-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bbi-pe-artist-action {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--bbi-accent);
   font-weight: 600;
+}
+
+.bbi-pe-param-toggle {
+  flex: 0 0 auto;
+  height: 30px;
+  border-radius: var(--bbi-radius-sm);
+}
+
+/* 临时快速调参面板 */
+.bbi-pe-params {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 7px;
+  border-top: 1px dashed var(--bbi-line);
+}
+
+.bbi-pe-param-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-soft);
+}
+
+.bbi-pe-param-num {
+  width: 62px;
+  height: 28px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-family: var(--bbi-font-mono);
+}
+
+.bbi-pe-param-sampler {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+
+.bbi-pe-sampler-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.bbi-pe-seed-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-line-strong);
+  background: var(--bbi-surface);
+  color: var(--bbi-ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.bbi-pe-seed-pill:hover {
+  border-color: var(--bbi-accent);
   color: var(--bbi-ink);
 }
-
-.bbi-seed-lock__val {
-  font-size: 11.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  color: var(--bbi-ink-muted);
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--bbi-line);
-  background: var(--bbi-surface);
+.bbi-pe-seed-pill.is-on {
+  border-color: var(--bbi-accent);
+  color: var(--bbi-accent);
+  background: color-mix(in srgb, var(--bbi-accent) 10%, var(--bbi-surface));
+  font-weight: 600;
 }
 
-.bbi-seed-lock__hint {
+.bbi-pe-sr-check {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.bbi-pe-seed-num {
+  font-size: 11px;
+  font-family: var(--bbi-font-mono);
+  opacity: 0.85;
+}
+
+.bbi-editor-note {
   margin: 0;
-  padding-left: 23px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--bbi-ink-muted);
+  padding: 8px 10px;
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface-2);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--bbi-ink-soft);
 }
 
-/* 窄屏:角色行改竖排,否则三个输入框挤成条 */
+.bbi-editor-note-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bbi-editor-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--bbi-danger);
+}
+
 @media (max-width: 560px) {
-  .bbi-char-row {
-    flex-wrap: wrap;
+  .bbi-pe-head,
+  .bbi-pe-foot {
+    padding: 11px 14px;
   }
-  .bbi-char-name {
-    flex: 1 1 100%;
+  .bbi-pe-body {
+    padding: 12px 14px 14px;
   }
-  .bbi-char-tag,
-  .bbi-char-nl {
-    flex: 1 1 100%;
+  .bbi-pe-mode-select {
+    flex: 1 1 140px;
+  }
+  .bbi-pe-charlib-search {
+    width: 120px;
+  }
+  .bbi-pe-char-name-chip {
+    max-width: 84px;
   }
 }
 </style>

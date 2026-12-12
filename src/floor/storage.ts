@@ -612,6 +612,137 @@ export async function deleteImageFileOnly(path: string): Promise<void> {
   }
 }
 
+export interface SlotVersionEntry {
+  entry: BbiImageEntry;
+  bucketHash: string;
+  isCurrentVersion: boolean;
+}
+
+/**
+ * 收集同槽位（同 swipeId + 同 slotSeq）下**所有提示词版本**的历史图片（按创建时间降序，最新在前）。
+ * 严格隔离正文图与盲盒图（同 latestStaleEntry 口径），供「并排挑图 & 跨版本对比」直接查看旧版本，
+ * 无需先手动还原提示词。
+ */
+export function allSlotEntries(
+  store: BbiImageStore | null,
+  swipeId: number,
+  currentHash: string,
+  seq: number,
+  opts?: { isBonus?: boolean },
+): SlotVersionEntry[] {
+  const bucket = store?.[String(swipeId)];
+  if (!bucket) return [];
+  const wantBonus = !!opts?.isBonus;
+  const result: SlotVersionEntry[] = [];
+  const seenGenIds = new Set<string>();
+
+  for (const [hashKey, list] of Object.entries(bucket)) {
+    if (!Array.isArray(list) || list.length === 0) continue;
+    const isCurrent = hashKey === currentHash;
+    let matched = list.filter(entry => entrySeq(entry) === seq && isBonusEntry(entry) === wantBonus);
+    // 与 historyEntries 同一兜底口径：盲盒发生 seq 位移时仍允许按当前 hash 认领
+    if (matched.length === 0 && isCurrent && wantBonus) {
+      matched = list.filter(isBonusEntry);
+    }
+    for (const entry of matched) {
+      const dedupeKey = `${hashKey}|${entry.generationId}`;
+      if (seenGenIds.has(dedupeKey)) continue;
+      seenGenIds.add(dedupeKey);
+      result.push({
+        entry,
+        bucketHash: hashKey,
+        isCurrentVersion: isCurrent,
+      });
+    }
+  }
+
+  result.sort((a, b) => (b.entry.createdAt || 0) - (a.entry.createdAt || 0));
+  return result;
+}
+
+/**
+ * 批量删除同一楼层/swipe 下的多条结果（供「仅保留当前 / 批量清理废片」使用）：
+ * 一次 CAS 写回 extra 原子摘除全部目标指针，落盘后再并发清理 user/images 文件与侧写，
+ * 避免逐张调用 saveChat 造成卡顿。
+ */
+export async function deleteImageResults(
+  messageId: number,
+  swipeId: number,
+  targets: readonly { hash: string; generationId: string }[],
+): Promise<{ removedCount: number; ok: boolean }> {
+  if (!targets.length) return { removedCount: 0, ok: true };
+  const ctx = getContext();
+  if (!ctx?.saveChat) return { removedCount: 0, ok: false };
+
+  const targetByHash = new Map<string, Set<string>>();
+  for (const t of targets) {
+    if (!t.hash || !t.generationId) continue;
+    let set = targetByHash.get(t.hash);
+    if (!set) {
+      set = new Set<string>();
+      targetByHash.set(t.hash, set);
+    }
+    set.add(t.generationId);
+  }
+  if (!targetByHash.size) return { removedCount: 0, ok: true };
+
+  const pathsToDelete: string[] = [];
+  let removedCount = 0;
+
+  const saved = await mutateStore(ctx, messageId, store => {
+    const swipeKey = String(swipeId);
+    const bucket = store[swipeKey];
+    if (!bucket) return store;
+
+    let changed = false;
+    const nextBucket: Record<string, BbiImageEntry[]> = { ...bucket };
+    for (const [hash, genIds] of targetByHash) {
+      const list = bucket[hash];
+      if (!list || !list.length) continue;
+      const kept: BbiImageEntry[] = [];
+      for (const entry of list) {
+        if (genIds.has(entry.generationId)) {
+          pathsToDelete.push(entry.path);
+          removedCount++;
+          changed = true;
+        } else {
+          kept.push(entry);
+        }
+      }
+      if (kept.length !== list.length) {
+        if (kept.length) nextBucket[hash] = kept;
+        else delete nextBucket[hash];
+      }
+    }
+    if (!changed) return store;
+    return { ...store, [swipeKey]: nextBucket };
+  });
+
+  if (!saved) return { removedCount: 0, ok: false };
+
+  const userImagePaths = pathsToDelete.filter(p => /^\/?user\/images\//.test(p));
+  if (userImagePaths.length) {
+    removeFavoriteImages(userImagePaths);
+    for (const p of userImagePaths) {
+      try {
+        await deleteUserImage(p);
+      } catch (error) {
+        console.warn('[柏宝绘] 批量删除图片文件失败（留作孤儿）', p, error);
+      }
+      const sidecar = sidecarPathFor(p);
+      if (sidecar) {
+        try {
+          await deleteUploadedFile(sidecar);
+        } catch (error) {
+          console.warn('[柏宝绘] 批量删除侧写元数据失败（留作孤儿）', sidecar, error);
+        }
+      }
+    }
+  }
+
+  return { removedCount, ok: true };
+}
+
 /**
  * 删除一条结果：先 extra 删指针并落盘，成功后再删文件（顺序相反会留下
  * 指向已删文件的破指针；文件删除失败则留作孤儿由清理兜底）。

@@ -147,7 +147,9 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
   });
 
   it('白金礼盒 3D 盒盖侧边显式锚定 top:0 / left:0，避免受 button 默认 text-align:center 跑偏', () => {
-    const css = readFileSync(new URL('../floor/card.css', import.meta.url), 'utf8');
+    const css = readFileSync(new URL('../styles/bonusBoxSkins.css', import.meta.url), 'utf8');
+    const stylesTs = readFileSync(new URL('../floor/cardStyles.ts', import.meta.url), 'utf8');
+    expect(stylesTs).toContain('bonusBoxSkins.css');
     expect(css).toMatch(/\.bbi-bbx-lface\s*\{[^}]*top:\s*0;[^}]*left:\s*0;/s);
   });
 

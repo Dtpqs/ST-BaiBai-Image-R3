@@ -1,8 +1,10 @@
+import { reactive } from 'vue';
 import { requestCompletion, requestViaMainApi } from '@/api/client';
 import {
   buildSameRoundBonusInstruction,
   buildSeparateBonusMessages,
   extractBonusCastFromEntries,
+  listAllBonusPresets,
   parseBonusCards,
   rollBonusPresets,
   shouldTriggerAutoBonus,
@@ -20,6 +22,7 @@ import {
 } from '@/autoTag/charAnchors';
 import { prepareTargetText } from '@/autoTag/clean';
 import { ensureComicPanelPositiveAnchor } from '@/autoTag/comicStoryboard';
+import { isValidDirectorModeId, listDirectorModeOptions } from '@/autoTag/directorModes';
 import { beginGeneration, clearGeneration, consumeGeneration } from '@/autoTag/generationGate';
 import { autoTagProfile, buildAutoTagMessages, isNaiComicDirectorActive } from '@/autoTag/prompt';
 import { rebaseImagePositions, type RebaseReport } from '@/autoTag/rebase';
@@ -50,6 +53,7 @@ import { injectImageTags, parseComicPlan, parseImagePlan, type ImagePlan } from 
 import { bakeAppearance, comicAppearance, type ComicLayout } from '@/backends/mossLayout';
 import {
   clearAutoGenerateForFloor,
+  clearAutoGenerateSlot,
   consumeAutoGenerate,
   markForAutoGenerate,
 } from '@/floor/autoGenerate';
@@ -71,6 +75,7 @@ import { remapBonusEntriesSlotSeqs, type BbiImageStore } from '@/floor/storage';
 import {
   DEFAULT_JAILBREAK_PROMPT,
   ensureBonusSettings,
+  ensureDirectorPresets,
   ensureSelectDrawSettings,
   getBonusGenChannel,
   getTagGenChannel,
@@ -80,6 +85,18 @@ import {
 
 const processed = new Set<string>();
 const running = new Map<string, AbortController>();
+export interface ActiveAutoTagTask {
+  id: string;
+  floor: number;
+  kind: 'tag' | 'bonus';
+}
+const activeTasks = reactive(new Map<string, ActiveAutoTagTask>());
+let bonusTaskSeq = 0;
+
+/** 列出当前在途的副 API 规划任务（正文写 tag / 盲盒抽签写词），供队列状态浮条展示。 */
+export function listActiveAutoTagTasks(): ActiveAutoTagTask[] {
+  return [...activeTasks.values()];
+}
 let bound = false;
 const scheduled = new Set<ReturnType<typeof setTimeout>>();
 const DIAGNOSTIC_PREFIX = '[BBI][AutoTagDebug]';
@@ -147,7 +164,7 @@ interface RunOptions {
    * slotPlan.buildSlotTaskNote。分析基底同样剔除全部旧 tag,但强制输出恰好 1 张,
    * 且忽略本次 AI 的 changes(首次全量分析已为整楼建过档)。
    */
-  slot?: { seq: number; instruction?: string };
+  slot?: { seq: number; instruction?: string; directorModeId?: string };
 }
 
 /** 放弃写入的用户可读原因。文本变化已不在其中——那是正常情况,会 rebase 后照常写入。 */
@@ -355,6 +372,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
   running.get(runKey)?.abort();
   const controller = new AbortController();
   running.set(runKey, controller);
+  activeTasks.set(runKey, { id: runKey, floor, kind: 'tag' });
 
   try {
     const memory = readBookMemory(floor, context.chat[floor]?.mes ?? '', context.name1);
@@ -368,12 +386,28 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     // 单槽重写:协议强制「恰好 1 张」,并把该槽位当前提示词与其余槽位摘要带给模型
     // (锚住同一个画面、别抢别人的画面)。min/max 要同时覆盖 build 的规则文案与下面的
     // parse 校验,只改一处会自相矛盾。
+    // 单槽重写支持临时切换导演模式（仅本次请求与随后的单次出图生效，绝不改动全局导演模式）
+    const baseDirectorPresets = ensureDirectorPresets();
+    const requestedDirectorModeId = slot?.directorModeId?.trim() || '';
+    const slotDirectorModeId =
+      requestedDirectorModeId && isValidDirectorModeId(baseDirectorPresets, requestedDirectorModeId)
+        ? requestedDirectorModeId
+        : '';
     const promptOptions = slot
-      ? { ...settings.autoTag, minImages: 1, maxImages: 1 }
+      ? {
+          ...settings.autoTag,
+          minImages: 1,
+          maxImages: 1,
+          ...(slotDirectorModeId
+            ? { directorPresets: { ...baseDirectorPresets, activeModeId: slotDirectorModeId } }
+            : {}),
+        }
       : settings.autoTag;
     // 协议形态开跑时快照一次:写协议、验收与收尾同一份,用户中途拨开关也不会前后不一
     const profile = autoTagProfile();
-    const comicDirectorSnapshot = isNaiComicDirectorActive();
+    const comicDirectorSnapshot = slotDirectorModeId
+      ? profile.naiCharPrompts && slotDirectorModeId === 'comic'
+      : isNaiComicDirectorActive();
 
     // 画集特典盲盒自动判定（仅非单槽重写路径）：前端先按设定张数抽签，自动避开近期已抽与近 2 楼已出现的特典，防重不卡顿
     const bonusCfg = ensureBonusSettings();
@@ -394,7 +428,12 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       triggerAutoBonus && rolledAutoBonus.length > 0 && bonusCfg.apiMode === 'same_round' && !profile.comic;
     const separateRoundBonus = triggerAutoBonus && rolledAutoBonus.length > 0 && !sameRoundBonus;
 
-    const baseTaskNote = slot ? buildSlotTaskNote(rawSource, slot.seq, undefined, slot.instruction ?? '') : '';
+    const slotDirectorModeLabel = slotDirectorModeId
+      ? (listDirectorModeOptions(baseDirectorPresets).find(opt => opt.id === slotDirectorModeId)?.label ?? slotDirectorModeId)
+      : '';
+    const baseTaskNote = slot
+      ? buildSlotTaskNote(rawSource, slot.seq, undefined, slot.instruction ?? '', slotDirectorModeLabel)
+      : '';
     const sameRoundTaskNote = sameRoundBonus
       ? buildSameRoundBonusInstruction(rolledAutoBonus, {
           nlOn: profile.nl,
@@ -625,11 +664,18 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     const applyAutoMarkSeqs = (preservedBonusCount: number) => {
       if (!marked) return;
       for (const prev of markedSeqs) {
-        consumeAutoGenerate(chatId, floor, markSwipeId, prev);
+        clearAutoGenerateSlot(chatId, floor, markSwipeId, prev);
       }
       markedSeqs.length = 0;
       if (slot) {
-        markForAutoGenerate(chatId, floor, markSwipeId, slot.seq, 'force');
+        markForAutoGenerate(
+          chatId,
+          floor,
+          markSwipeId,
+          slot.seq,
+          'force',
+          slotDirectorModeId ? { directorModeId: slotDirectorModeId } : undefined,
+        );
         markedSeqs.push(slot.seq);
         return;
       }
@@ -753,7 +799,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     // 精确只撤销本次挂上的标记，不连累同楼已存在的盲盒待消费标记
     if (marked) {
       for (const seq of markedSeqs) {
-        consumeAutoGenerate(chatId, floor, markSwipeId, seq);
+        clearAutoGenerateSlot(chatId, floor, markSwipeId, seq);
       }
       markedSeqs.length = 0;
     }
@@ -769,14 +815,17 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     processed.delete(identity);
     // 异常发生在挂标记之后时(如保存失败回滚),撤销本楼标记,不留残留。
     // 单槽只撤自己那一枚:clearAutoGenerateForFloor 会连累同楼其它槽位的待消费标记。
-    if (slot) consumeAutoGenerate(chatId, floor, swipeId ?? 0, slot.seq);
+    if (slot) clearAutoGenerateSlot(chatId, floor, swipeId ?? 0, slot.seq);
     else clearAutoGenerateForFloor(chatId, floor);
     if (controller.signal.aborted) return;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[柏宝绘] 第 ${floor} 楼自动生成 tag 失败`, error);
     toastr.error(message, '柏宝绘自动 tag 失败');
   } finally {
-    if (running.get(runKey) === controller) running.delete(runKey);
+    if (running.get(runKey) === controller) {
+      running.delete(runKey);
+      activeTasks.delete(runKey);
+    }
   }
 }
 
@@ -787,6 +836,9 @@ function cancelAll(): void {
   scheduled.clear();
   for (const controller of running.values()) controller.abort();
   running.clear();
+  for (const [k, task] of [...activeTasks.entries()]) {
+    if (task.kind === 'tag') activeTasks.delete(k);
+  }
 }
 
 function scheduleForGeneratedFloor(floor: number, chatId: string): void {
@@ -825,8 +877,167 @@ export async function requestSlotTag(
   floor: number,
   seq: number,
   instruction = '',
+  directorModeId = '',
 ): Promise<void> {
-  await runForFloor(floor, { manual: true, slot: { seq, instruction } });
+  await runForFloor(floor, {
+    manual: true,
+    slot: { seq, instruction, ...(directorModeId ? { directorModeId } : {}) },
+  });
+}
+
+/**
+ * 提示词编辑弹窗专用的单槽「AI 重写草稿」（0 写正文、0 生图额度消耗）：
+ * 仅向副 API / 主 API 请求生成该槽位的新提示词草稿并完成角色外貌锚定，
+ * 不直接改写正文、不自动出图 —— 返回草稿填回弹窗供用户审阅修改，点「应用 / 应用并重新生成」才真正落盘出图。
+ */
+export async function rewriteSlotTagDraft(
+  floor: number,
+  seq: number,
+  instruction = '',
+  directorModeId = '',
+  signal?: AbortSignal,
+  currentDraft?: ImageTagContent,
+): Promise<ImageTagContent> {
+  const context = getContext();
+  if (!context) throw new Error('SillyTavern 还没就绪，请稍后重试');
+  if (!settings.enabled) throw new Error('柏宝绘已停用，请先在插件设置里开启');
+
+  const message = context.chat?.[floor];
+  if (!isAiStoryMessage(message)) {
+    throw new Error('这一楼不是可插图的剧情楼层');
+  }
+  const rawSource = message.mes ?? '';
+  const tags = parseImageTags(rawSource);
+  const slotRawTag = tags[seq];
+  if (slotRawTag === undefined) {
+    throw new Error('正文里的这条生图 tag 已不存在');
+  }
+  const origParsed = parseImageTagContent(slotRawTag);
+
+  const cleanBase = stripImageTags(rawSource);
+  if (!cleanBase.trim()) throw new Error('本楼正文为空，没有可分析的内容');
+  const preparedTarget = prepareTargetText(cleanBase, settings.excludes.customStripTags);
+  if (!preparedTarget.segments.length) throw new Error('本楼正文清洗后没有可分析的叙事段落');
+
+  const memory = readBookMemory(floor, rawSource, context.name1);
+  const entriesBefore = charTagsBeforeFloor(floor + 1);
+  const lockedNames = lockedCharTagNames();
+  const anchors = resolveCharAnchors(entriesBefore, lockedNames);
+
+  const baseDirectorPresets = ensureDirectorPresets();
+  const requestedModeId = directorModeId.trim();
+  const effectiveModeId =
+    requestedModeId && isValidDirectorModeId(baseDirectorPresets, requestedModeId)
+      ? requestedModeId
+      : '';
+  const switchedModeLabel = effectiveModeId
+    ? (listDirectorModeOptions(baseDirectorPresets).find(opt => opt.id === effectiveModeId)?.label ?? effectiveModeId)
+    : '';
+
+  const isBonusSlot = Boolean(origParsed.bonus);
+  const bonusPresetPrompt =
+    isBonusSlot && origParsed.bonus?.presetId
+      ? (listAllBonusPresets(ensureBonusSettings()).find(p => p.id === origParsed.bonus!.presetId)?.prompt ?? '')
+      : '';
+
+  // 画集特典盲盒未手动临时指定导演模式时，严格隔离全局「漫画分镜」模式，防止把单幅特典重写成多格漫画
+  const isolatedDirectorModeId =
+    effectiveModeId || (isBonusSlot && baseDirectorPresets.activeModeId === 'comic' ? 'default' : '');
+
+  const promptOptions = {
+    ...settings.autoTag,
+    minImages: 1,
+    maxImages: 1,
+    ...(isolatedDirectorModeId
+      ? { directorPresets: { ...baseDirectorPresets, activeModeId: isolatedDirectorModeId } }
+      : {}),
+  };
+  const profile = autoTagProfile();
+  const effectiveIsComicDirector = effectiveModeId
+    ? profile.naiCharPrompts && effectiveModeId === 'comic'
+    : !isBonusSlot && isNaiComicDirectorActive();
+
+  const taskNote = buildSlotTaskNote(
+    rawSource,
+    seq,
+    undefined,
+    instruction,
+    switchedModeLabel,
+    currentDraft,
+    bonusPresetPrompt,
+  );
+  const messages = await buildAutoTagMessages(
+    context,
+    floor,
+    promptOptions,
+    memory,
+    preparedTarget,
+    anchors.text,
+    taskNote,
+    profile,
+  );
+
+  const channel = getTagGenChannel();
+  const retries = Math.max(0, Math.floor(Number(settings.autoTag.retryCount) || 0));
+  let plan: ImagePlan | null = null;
+  let lastError = '';
+
+  for (let attempt = 0; attempt <= retries && !plan; attempt += 1) {
+    if (signal?.aborted) throw new DOMException('已取消重写', 'AbortError');
+    try {
+      const parsed: { plan: ImagePlan | null } = { plan: null };
+      const validate = (raw: string) => {
+        parsed.plan = parseImagePlan(raw, preparedTarget.segments, 1, 1);
+      };
+      const source = `重写第 ${floor} 楼第 ${seq + 1} 张提示词草稿${retries > 0 ? ` · 第 ${attempt + 1} 次` : ''}`;
+      if (channel) {
+        await requestCompletion(channel, messages, { signal, source, validate });
+      } else {
+        await requestViaMainApi(messages, { signal, source, validate });
+      }
+      if (signal?.aborted) throw new DOMException('已取消重写', 'AbortError');
+      plan = parsed.plan;
+    } catch (error) {
+      if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+        throw new DOMException('已取消重写', 'AbortError');
+      }
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  if (!plan || !plan.images.length) {
+    throw new Error(lastError || 'AI 未返回新的提示词，请重试');
+  }
+
+  const image = plan.images[0];
+  if (!profile.nl) {
+    image.nl = '';
+    for (const ch of image.characters) ch.nl = '';
+  }
+  if (profile.lockedSize) image.size = profile.lockedSize;
+
+  const tagRes = applyPositionedCharRefs(image.tag, anchors.entries, [], image.sourceLine, 'tag', lockedNames);
+  const rawTagOut = tagRes.text || image.tag;
+  const finalTag = effectiveIsComicDirector ? ensureComicPanelPositiveAnchor(rawTagOut) : rawTagOut;
+  const finalNl = image.nl
+    ? applyPositionedCharRefs(image.nl, anchors.entries, [], image.sourceLine, 'nl', lockedNames).text
+    : '';
+  const finalChars = image.characters.map(character => ({
+    name: character.name,
+    tag: applyPositionedCharRefs(character.tag, anchors.entries, [], image.sourceLine, 'tag', lockedNames).text,
+    nl: character.nl
+      ? applyPositionedCharRefs(character.nl, anchors.entries, [], image.sourceLine, 'nl', lockedNames).text
+      : '',
+  }));
+
+  return {
+    tag: finalTag,
+    nl: finalNl,
+    negative: image.negative ?? '',
+    characters: finalChars,
+    size: image.size,
+    ...(origParsed.bonus ? { bonus: origParsed.bonus } : {}),
+  };
 }
 
 export interface SelectionPlanRequest {
@@ -1267,30 +1478,35 @@ export async function requestFloorBonus(
   const retries = Math.min(2, Math.max(0, Math.floor(Number(settings.autoTag.retryCount) || 0)));
   let cards: ParsedBonusCard[] | null = null;
   let lastErr = '';
-
-  for (let attempt = 0; attempt <= retries && !cards; attempt++) {
-    try {
-      const box: { cards: ParsedBonusCard[] | null } = { cards: null };
-      const validate = (raw: string) => {
-        box.cards = parseBonusCards(raw, presets, {
-          strict: true,
-          lockedSize: profile.lockedSize,
-          nlOn: profile.nl,
-          castNames: cast.map(c => c.name),
-          cfg: bonusCfg,
-        });
-      };
-      const source = `画集特典(第 ${floor} 楼 · ${presets.map(p => p.name).join('/')}${attempt > 0 ? ` · 重试 ${attempt}` : ''})`;
-      if (channel) {
-        await requestCompletion(channel, messages, { source, validate });
-      } else {
-        await requestViaMainApi(messages, { source, validate });
+  const bonusTaskId = `bonus:${chatId}:${floor}:${++bonusTaskSeq}`;
+  activeTasks.set(bonusTaskId, { id: bonusTaskId, floor, kind: 'bonus' });
+  try {
+    for (let attempt = 0; attempt <= retries && !cards; attempt++) {
+      try {
+        const box: { cards: ParsedBonusCard[] | null } = { cards: null };
+        const validate = (raw: string) => {
+          box.cards = parseBonusCards(raw, presets, {
+            strict: true,
+            lockedSize: profile.lockedSize,
+            nlOn: profile.nl,
+            castNames: cast.map(c => c.name),
+            cfg: bonusCfg,
+          });
+        };
+        const source = `画集特典(第 ${floor} 楼 · ${presets.map(p => p.name).join('/')}${attempt > 0 ? ` · 重试 ${attempt}` : ''})`;
+        if (channel) {
+          await requestCompletion(channel, messages, { source, validate });
+        } else {
+          await requestViaMainApi(messages, { source, validate });
+        }
+        cards = box.cards;
+      } catch (error) {
+        lastErr = error instanceof Error ? error.message : String(error);
+        console.warn(`[柏宝绘] 第 ${floor} 楼画集特典生成失败 (attempt ${attempt + 1})`, error);
       }
-      cards = box.cards;
-    } catch (error) {
-      lastErr = error instanceof Error ? error.message : String(error);
-      console.warn(`[柏宝绘] 第 ${floor} 楼画集特典生成失败 (attempt ${attempt + 1})`, error);
     }
+  } finally {
+    activeTasks.delete(bonusTaskId);
   }
 
   if (!cards?.length) {

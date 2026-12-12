@@ -411,10 +411,19 @@
 }
 
 .bbi-figure__pager-count {
-  padding: 0 4px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font: inherit;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: oklch(1 0 0 / 0.9);
+  color: oklch(1 0 0 / 0.92);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.bbi-figure__pager-count:hover {
+  background: oklch(1 0 0 / 0.18);
 }
 
 /* ——— 沉浸显示:设置项「楼层图片沉浸显示」(Card.vue 在舞台上挂 data-hide-ui) ———
@@ -515,6 +524,23 @@
 
 .bbi-figure__bar:hover {
   color: var(--bbi-ink);
+}
+
+.bbi-figure__bar--custom {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: inherit;
+  line-height: normal;
+  overflow: visible;
+}
+
+.bbi-figure__bar--custom:hover {
+  background: transparent;
 }
 
 .bbi-figure__bar:focus-visible {
@@ -718,7 +744,7 @@
     inset 0 1px 0 color-mix(in srgb, #fff 16%, transparent);
 }
 
-.bbi-figure--bonus .bbi-figure__bar {
+.bbi-figure--bonus .bbi-figure__bar:not(.bbi-figure__bar--custom) {
   border-color: color-mix(in srgb, var(--bbi-bonus-gold) 45%, var(--bbi-line));
   background: color-mix(in srgb, var(--bbi-bonus-gold) 10%, var(--bbi-surface));
 }
@@ -880,6 +906,11 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+.bbi-bbx-pedestal--custom {
+  min-height: 0;
+  padding: 6px 0;
+}
+
 .bbi-bbx-aura {
   position: absolute;
   left: 50%;
@@ -952,709 +983,7 @@
   50% { transform: scale(1.48); opacity: 1; }
 }
 
-/* ====== 款式 A：白金 × 银白珠光 3D 悬浮礼盒 ====== */
-.bbi-bbx--cube .bbi-bbx-aura {
-  background: radial-gradient(circle, rgba(255, 250, 236, 0.46) 0%, rgba(208, 220, 242, 0.3) 54%, transparent 76%);
-}
-
-.bbi-bbx--cube .bbi-bbx-pill {
-  color: #faf7ef;
-  background: rgba(24, 27, 38, 0.78);
-  border: 1px solid rgba(238, 222, 186, 0.48);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
-}
-
-.bbi-bbx--cube .bbi-bbx-pill-dot {
-  background: linear-gradient(135deg, #ffffff, #e8cfa0);
-  box-shadow: 0 0 10px #f6e4bc;
-}
-
-.bbi-bbx-cube-view {
-  position: relative;
-  width: 162px;
-  height: 162px;
-  perspective: 900px;
-  display: grid;
-  place-items: center;
-  z-index: 5;
-}
-
-.bbi-bbx-cube-float {
-  display: block;
-  transform-style: preserve-3d;
-  animation: bbi-bbx-cube-levitate 3.6s ease-in-out infinite;
-}
-
-@keyframes bbi-bbx-cube-levitate {
-  0%, 100% { transform: translateY(4px); }
-  50% { transform: translateY(-9px); }
-}
-
-.bbi-bbx-tilt {
-  display: block;
-  transform-style: preserve-3d;
-  transition: transform 0.22s ease-out;
-}
-
-.bbi-bbx-box3d {
-  display: block;
-  position: relative;
-  width: 100px;
-  height: 100px;
-  transform-style: preserve-3d;
-  transform: rotateX(-22deg) rotateY(-34deg);
-  animation: bbi-bbx-cube-sway 7.5s ease-in-out infinite;
-  transition: opacity 0.42s ease, transform 0.42s ease;
-}
-
-@keyframes bbi-bbx-cube-sway {
-  0%, 100% { transform: rotateX(-21deg) rotateY(-36deg); }
-  35% { transform: rotateX(-18deg) rotateY(-18deg); }
-  46% { transform: rotateX(-24deg) rotateY(-26deg) rotateZ(2deg); }
-  52% { transform: rotateX(-19deg) rotateY(-22deg) rotateZ(-2deg); }
-  72% { transform: rotateX(-23deg) rotateY(-46deg); }
-}
-
-.bbi-bbx-box3d__body {
-  display: block;
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  transform-style: preserve-3d;
-}
-
-.bbi-bbx-bface {
-  display: block;
-  position: absolute;
-  width: 100px;
-  height: 80px;
-  top: 20px;
-  left: 0;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.8);
-  backface-visibility: visible;
-  overflow: hidden;
-}
-
-.bbi-bbx-bface::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 0;
-  bottom: 0;
-  width: 17px;
-  margin-left: -8.5px;
-  background: linear-gradient(90deg, #cfb584 0%, #fffaf0 42%, #e8d2a2 72%, #c2a46e 100%);
-  box-shadow: 0 0 10px rgba(234, 212, 164, 0.42);
-}
-
-.bbi-bbx-bfront {
-  background: linear-gradient(148deg, #ffffff 0%, #f4f5fa 48%, #e4e8f2 100%);
-  transform: translateZ(50px);
-  display: grid;
-  place-items: center;
-  box-shadow: inset 0 1px 12px rgba(255, 255, 255, 0.95);
-}
-
-.bbi-bbx-bright {
-  background: linear-gradient(155deg, #e7ebf4 0%, #d5dce9 58%, #c3ccde 100%);
-  transform: rotateY(90deg) translateZ(50px);
-}
-
-.bbi-bbx-bleft {
-  background: linear-gradient(155deg, #fbfaf6 0%, #ebeef5 62%, #dadfed 100%);
-  transform: rotateY(-90deg) translateZ(50px);
-}
-
-.bbi-bbx-bback {
-  background: linear-gradient(155deg, #cfd6e6, #b8c2d6);
-  transform: rotateY(180deg) translateZ(50px);
-}
-
-.bbi-bbx-bbottom {
-  width: 100px;
-  height: 100px;
-  top: 0;
-  background: #aeb7ca;
-  transform: rotateX(-90deg) translateZ(50px);
-}
-
-.bbi-bbx-bbottom::before {
-  display: none;
-}
-
-.bbi-bbx-box3d__core {
-  display: block;
-  position: absolute;
-  width: 80px;
-  height: 80px;
-  left: 10px;
-  top: 10px;
-  border-radius: 50%;
-  background: radial-gradient(circle, #ffffff 0%, #fff2cc 42%, rgba(230, 238, 255, 0.72) 72%, transparent 100%);
-  transform: rotateX(90deg) translateZ(32px);
-  box-shadow: 0 0 36px 14px rgba(255, 244, 206, 0.9);
-  animation: bbi-bbx-core-glow 2.2s ease-in-out infinite;
-}
-
-@keyframes bbi-bbx-core-glow {
-  0%, 100% { opacity: 0.76; transform: rotateX(90deg) translateZ(32px) scale(0.92); }
-  50% { opacity: 1; transform: rotateX(90deg) translateZ(32px) scale(1.08); }
-}
-
-.bbi-bbx-bemblem {
-  position: relative;
-  z-index: 2;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  background: radial-gradient(circle at 32% 28%, #ffffff, #f3e5c8 72%, #d9be8b 100%);
-  border: 1.5px solid #d9be8b;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 4px 12px rgba(120, 128, 152, 0.28);
-  color: #9e7f48;
-  font-size: 12px;
-  font-weight: 800;
-}
-
-.bbi-bbx-box3d__lid {
-  display: block;
-  position: absolute;
-  width: 108px;
-  height: 26px;
-  left: -4px;
-  top: -4px;
-  transform-style: preserve-3d;
-  animation: bbi-bbx-lid-tease 4.6s ease-in-out infinite;
-  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.48s ease;
-}
-
-@keyframes bbi-bbx-lid-tease {
-  0%, 72%, 100% { transform: translateY(0) rotateZ(0deg); }
-  79% { transform: translateY(-9px) rotateZ(-4deg) rotateX(6deg); }
-  86% { transform: translateY(0) rotateZ(0deg); }
-  91% { transform: translateY(-4px) rotateZ(2deg); }
-}
-
-.bbi-bonus-deck.is-busy .bbi-bbx-box3d__lid {
-  animation: bbi-bbx-lid-fast 1.5s ease-in-out infinite;
-}
-
-@keyframes bbi-bbx-lid-fast {
-  0%, 100% { transform: translateY(0) rotateZ(0deg); }
-  45% { transform: translateY(-10px) rotateZ(-5deg); }
-  70% { transform: translateY(-3px) rotateZ(3deg); }
-}
-
-.bbi-bbx-lface {
-  display: block;
-  position: absolute;
-  top: 0;
-  left: 0;
-  border: 1px solid rgba(255, 255, 255, 0.85);
-  border-radius: 5px;
-}
-
-.bbi-bbx-ltop {
-  width: 108px;
-  height: 108px;
-  top: -54px;
-  left: 0;
-  background: linear-gradient(135deg, #ffffff 0%, #f5f6fb 48%, #e4e9f4 100%);
-  transform: rotateX(90deg);
-  box-shadow: inset 0 0 22px rgba(255, 255, 255, 0.96);
-}
-
-.bbi-bbx-ltop::before,
-.bbi-bbx-ltop::after {
-  content: '';
-  position: absolute;
-  background: linear-gradient(90deg, #d1b684, #fffbf2, #e5cea0, #c4a670);
-}
-
-.bbi-bbx-ltop::before { left: 50%; top: 0; bottom: 0; width: 17px; margin-left: -8.5px; }
-.bbi-bbx-ltop::after { top: 50%; left: 0; right: 0; height: 17px; margin-top: -8.5px; }
-
-.bbi-bbx-lbow {
-  display: block;
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 42px;
-  height: 22px;
-  margin-left: -21px;
-  margin-top: -11px;
-  transform-style: preserve-3d;
-  transform: translateZ(8px);
-}
-
-.bbi-bbx-lbow::before,
-.bbi-bbx-lbow::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  width: 21px;
-  height: 19px;
-  border-radius: 50% 50% 18% 50%;
-  background: linear-gradient(135deg, #fffdf8, #ebdbb8 65%, #cfb17b 100%);
-  border: 1px solid #ffffff;
-  box-shadow: 0 3px 10px rgba(140, 126, 98, 0.34);
-}
-
-.bbi-bbx-lbow::before { left: 0; transform: rotate(-22deg) rotateY(-25deg); }
-.bbi-bbx-lbow::after { right: 0; border-radius: 50% 50% 50% 18%; transform: rotate(22deg) rotateY(25deg); }
-
-.bbi-bbx-lfront { width: 108px; height: 25px; background: linear-gradient(135deg, #ffffff, #eceff6); transform: translateZ(54px); }
-.bbi-bbx-lright { width: 108px; height: 25px; background: linear-gradient(135deg, #e5eaf4, #cfd7e8); transform: rotateY(90deg) translateZ(54px); }
-.bbi-bbx-lleft { width: 108px; height: 25px; background: linear-gradient(135deg, #faf9f5, #e6eaf3); transform: rotateY(-90deg) translateZ(54px); }
-.bbi-bbx-lback { width: 108px; height: 25px; background: #cad2e2; transform: rotateY(180deg) translateZ(54px); }
-
-.bbi-bbx--cube.is-charging .bbi-bbx-box3d {
-  animation: bbi-bbx-cube-shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
-}
-
-@keyframes bbi-bbx-cube-shake {
-  0% { transform: rotateX(-22deg) rotateY(-34deg) scale(1); }
-  20% { transform: rotateX(-26deg) rotateY(-22deg) scale(1.06, 0.92); }
-  40% { transform: rotateX(-16deg) rotateY(-48deg) scale(0.96, 1.07); }
-  60% { transform: rotateX(-25deg) rotateY(-18deg) scale(1.08, 0.92); }
-  80% { transform: rotateX(-18deg) rotateY(-46deg) scale(1.03, 1.04); }
-  100% { transform: rotateX(-24deg) rotateY(-32deg) scale(1.12, 0.88); }
-}
-
-.bbi-bbx--cube.is-bursting .bbi-bbx-box3d__lid {
-  animation: none;
-  transform: translate3d(40px, -112px, 32px) rotateX(68deg) rotateZ(34deg) scale(0.86);
-  opacity: 0;
-}
-
-.bbi-bbx--cube.is-bursting .bbi-bbx-box3d__core {
-  transform: rotateX(90deg) translateZ(58px) scale(2.1);
-  opacity: 0;
-  transition: transform 0.44s ease, opacity 0.44s ease;
-}
-
-.bbi-bbx--cube.is-bursting .bbi-bbx-box3d {
-  animation: none;
-  transform: rotateX(-12deg) rotateY(-28deg) translateY(22px) scale(0.86);
-  opacity: 0;
-  transition: transform 0.46s ease 0.22s, opacity 0.4s ease 0.22s;
-}
-
-/* ====== 款式 B：经典红白烤漆精灵球扭蛋 ====== */
-.bbi-bbx--gacha .bbi-bbx-aura {
-  background: radial-gradient(circle, rgba(240, 74, 82, 0.42) 0%, rgba(255, 240, 242, 0.22) 52%, transparent 74%);
-}
-
-.bbi-bbx--gacha .bbi-bbx-pill {
-  color: #fff4f5;
-  background: rgba(28, 22, 28, 0.8);
-  border: 1px solid rgba(255, 118, 126, 0.45);
-  box-shadow: 0 8px 20px rgba(212, 52, 62, 0.24);
-}
-
-.bbi-bbx--gacha .bbi-bbx-pill-dot {
-  background: linear-gradient(135deg, #ff636e, #ffffff);
-  box-shadow: 0 0 10px #ff5664;
-}
-
-.bbi-bbx-gacha-stage {
-  position: relative;
-  width: 162px;
-  height: 162px;
-  display: grid;
-  place-items: center;
-  z-index: 5;
-}
-
-.bbi-bbx-gacha-ring {
-  position: absolute;
-  bottom: 6px;
-  width: 124px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1.5px dashed rgba(255, 134, 142, 0.56);
-  box-shadow: inset 0 0 14px rgba(255, 92, 102, 0.24), 0 0 18px rgba(255, 92, 102, 0.22);
-  animation: bbi-bbx-ring-spin 9s linear infinite;
-  pointer-events: none;
-}
-
-@keyframes bbi-bbx-ring-spin {
-  from { transform: rotateX(68deg) rotateZ(0deg); }
-  to { transform: rotateX(68deg) rotateZ(360deg); }
-}
-
-.bbi-bbx-gacha-orb {
-  display: block;
-  position: relative;
-  width: 120px;
-  height: 120px;
-  animation: bbi-bbx-pokeball-wobble 4.4s ease-in-out infinite;
-  transition: transform 0.24s ease-out;
-  filter: drop-shadow(0 14px 20px rgba(0, 0, 0, 0.34));
-}
-
-@keyframes bbi-bbx-pokeball-wobble {
-  0%, 58%, 100% { transform: translateY(2px) rotate(0deg); }
-  66% { transform: translateY(-6px) rotate(-13deg); }
-  74% { transform: translateY(-2px) rotate(11deg); }
-  82% { transform: translateY(-4px) rotate(-5deg); }
-  90% { transform: translateY(0px) rotate(0deg); }
-}
-
-/* 清透锐利十字光学星芒耀斑（绝不留红金圆坨糊屏） */
-.bbi-bbx-gacha-flare {
-  display: block;
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 14px;
-  height: 14px;
-  margin-left: -7px;
-  margin-top: -7px;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 0 18px 6px rgba(255, 255, 255, 0.92), 0 0 34px 12px rgba(255, 118, 128, 0.45);
-  opacity: 0;
-  transform: scale(0.2);
-  pointer-events: none;
-  z-index: 6;
-}
-
-.bbi-bbx-gacha-flare::before,
-.bbi-bbx-gacha-flare::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  border-radius: 999px;
-  pointer-events: none;
-}
-
-.bbi-bbx-gacha-flare::before {
-  width: 164px;
-  height: 4px;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 166, 174, 0.72) 22%, #ffffff 50%, rgba(255, 166, 174, 0.72) 78%, transparent 100%);
-  filter: blur(0.4px);
-}
-
-.bbi-bbx-gacha-flare::after {
-  width: 4px;
-  height: 124px;
-  background: linear-gradient(180deg, transparent 0%, rgba(255, 188, 194, 0.65) 22%, #ffffff 50%, rgba(255, 188, 194, 0.65) 78%, transparent 100%);
-  filter: blur(0.4px);
-}
-
-@keyframes bbi-bbx-pokeball-flare {
-  0% { opacity: 0; transform: scale(0.18) rotate(-12deg); }
-  24% { opacity: 1; transform: scale(1.18) rotate(0deg); }
-  60% { opacity: 0.72; transform: scale(1.38) rotate(8deg); }
-  100% { opacity: 0; transform: scale(1.62) rotate(14deg); }
-}
-
-.bbi-bbx-gacha-top {
-  display: block;
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 60px;
-  border-radius: 60px 60px 3px 3px;
-  background: radial-gradient(circle at 30% 28%, #ff767e 0%, #e62936 44%, #b31522 82%, #7d0c16 100%);
-  border: 1.5px solid rgba(255, 198, 202, 0.45);
-  border-bottom: 0;
-  box-shadow: inset 0 8px 16px rgba(255, 224, 226, 0.46), inset 0 -6px 12px rgba(96, 8, 16, 0.45);
-  z-index: 3;
-  transition: transform 0.64s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.5s ease;
-}
-
-.bbi-bbx-gacha-top::before {
-  content: '';
-  position: absolute;
-  left: 15px;
-  top: 9px;
-  width: 32px;
-  height: 14px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.76);
-  transform: rotate(-28deg);
-  filter: blur(0.8px);
-}
-
-.bbi-bbx-gacha-bot {
-  display: block;
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 60px;
-  border-radius: 3px 3px 60px 60px;
-  background: radial-gradient(circle at 32% 24%, #ffffff 0%, #f5f6fa 48%, #dce0ec 84%, #bac2d4 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.85);
-  border-top: 0;
-  box-shadow: inset 0 -10px 18px rgba(102, 112, 138, 0.34), inset 0 4px 10px rgba(255, 255, 255, 0.9);
-  z-index: 3;
-  transition: transform 0.64s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.5s ease;
-}
-
-.bbi-bbx-gacha-belt {
-  display: block;
-  position: absolute;
-  left: -2px;
-  right: -2px;
-  top: 53px;
-  height: 14px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, #3a3d4a 0%, #171922 52%, #0e1017 100%);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.25);
-  z-index: 4;
-  transition: transform 0.45s ease, opacity 0.42s ease;
-}
-
-.bbi-bbx-gacha-btn {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 32px;
-  height: 32px;
-  margin-left: -16px;
-  margin-top: -16px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #eceff6 68%, #c5ccdc 100%);
-  border: 4px solid #171922;
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.28), 0 4px 12px rgba(0, 0, 0, 0.45);
-  display: grid;
-  place-items: center;
-  z-index: 5;
-  transition: transform 0.24s ease;
-}
-
-.bbi-bbx-gacha-core {
-  display: block;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 32%, #ffffff, #e5e9f4);
-  border: 1.5px solid #b6bece;
-  transition: background 0.25s ease, box-shadow 0.25s ease;
-}
-
-.bbi-bbx-pedestal:hover .bbi-bbx-gacha-core,
-.bbi-bbx--gacha.is-busy .bbi-bbx-gacha-core,
-.bbi-bbx--gacha.is-charging .bbi-bbx-gacha-core {
-  background: radial-gradient(circle at 35% 32%, #ffd4d8, #ff3d4d 68%, #c91424 100%);
-  border-color: #ff99a2;
-  box-shadow: 0 0 14px 3px rgba(255, 68, 84, 0.9);
-}
-
-.bbi-bbx--gacha.is-busy .bbi-bbx-gacha-orb {
-  animation: bbi-bbx-pokeball-gen 1.3s ease-in-out infinite;
-}
-
-@keyframes bbi-bbx-pokeball-gen {
-  0%, 100% { transform: rotate(0deg); }
-  25% { transform: rotate(-16deg) translateY(-4px); }
-  75% { transform: rotate(16deg) translateY(-4px); }
-}
-
-.bbi-bbx--gacha.is-charging .bbi-bbx-gacha-orb {
-  animation: bbi-bbx-gacha-vibe 0.42s ease-in-out both;
-}
-
-@keyframes bbi-bbx-gacha-vibe {
-  0% { transform: scale(1) rotate(0deg); }
-  20% { transform: scale(1.06, 0.94) rotate(-14deg); }
-  40% { transform: scale(0.95, 1.07) rotate(14deg); }
-  60% { transform: scale(1.08, 0.93) rotate(-16deg); }
-  80% { transform: scale(0.96, 1.08) rotate(12deg); }
-  100% { transform: scale(1.12, 0.9) rotate(0deg); }
-}
-
-.bbi-bbx--gacha.is-charging .bbi-bbx-gacha-btn {
-  transform: scale(0.84);
-}
-
-.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-top {
-  transform: translate(-34px, -76px) rotate(-38deg) scale(0.86);
-  opacity: 0;
-}
-
-.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-bot {
-  transform: translate(32px, 66px) rotate(32deg) scale(0.86);
-  opacity: 0;
-}
-
-.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-belt {
-  transform: scaleX(1.45);
-  opacity: 0;
-}
-
-.bbi-bbx--gacha.is-bursting .bbi-bbx-gacha-flare {
-  animation: bbi-bbx-pokeball-flare 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-/* ====== 款式 C：星夜蓝紫黑 · 三重星轨 + 实时 3D 十二尖角星体 ====== */
-.bbi-bbx--orrery .bbi-bbx-aura {
-  background: radial-gradient(circle, rgba(96, 76, 212, 0.56) 0%, rgba(28, 34, 96, 0.5) 48%, rgba(8, 10, 26, 0.32) 72%, transparent 82%);
-}
-
-.bbi-bbx--orrery .bbi-bbx-pill {
-  color: #efe9ff;
-  background: linear-gradient(135deg, rgba(16, 17, 40, 0.9), rgba(38, 28, 76, 0.88));
-  border: 1px solid rgba(176, 152, 255, 0.46);
-  box-shadow: 0 8px 22px rgba(18, 14, 48, 0.48);
-}
-
-.bbi-bbx--orrery .bbi-bbx-pill-dot {
-  background: linear-gradient(135deg, #fff0c2, #a896ff);
-  box-shadow: 0 0 10px #b9a4ff;
-}
-
-.bbi-bbx-orrery-stage {
-  position: relative;
-  width: 172px;
-  height: 172px;
-  perspective: 820px;
-  display: grid;
-  place-items: center;
-  z-index: 5;
-}
-
-.bbi-bbx-orrery-cosmos {
-  position: absolute;
-  width: 152px;
-  height: 152px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 38% 34%, rgba(114, 94, 224, 0.42) 0%, rgba(30, 32, 84, 0.86) 48%, rgba(9, 10, 24, 0.94) 84%, rgba(6, 7, 16, 0.2) 100%);
-  box-shadow: inset 0 0 26px rgba(142, 120, 255, 0.28), 0 12px 30px rgba(12, 10, 36, 0.52);
-  pointer-events: none;
-  transition: transform 0.52s ease, opacity 0.45s ease;
-}
-
-.bbi-bbx-orrery-asm {
-  position: relative;
-  width: 152px;
-  height: 152px;
-  transform-style: preserve-3d;
-  display: grid;
-  place-items: center;
-  animation: bbi-bbx-orrery-float 4.2s ease-in-out infinite;
-  transition: transform 0.24s ease-out, opacity 0.48s ease;
-}
-
-@keyframes bbi-bbx-orrery-float {
-  0%, 100% { transform: translateY(3px); }
-  50% { transform: translateY(-8px); }
-}
-
-.bbi-bbx-oring {
-  position: absolute;
-  border-radius: 50%;
-  transform-style: preserve-3d;
-  pointer-events: none;
-  transition: transform 0.58s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.48s ease;
-}
-
-.bbi-bbx-oring--outer {
-  width: 146px;
-  height: 146px;
-  border: 2px solid rgba(238, 202, 134, 0.88);
-  box-shadow: 0 0 16px rgba(238, 202, 134, 0.36), inset 0 0 12px rgba(238, 202, 134, 0.24);
-  animation: bbi-bbx-spin-outer 11s linear infinite;
-}
-
-.bbi-bbx-oring--outer::before,
-.bbi-bbx-oring--outer::after {
-  content: '✦';
-  position: absolute;
-  color: #ffe8b0;
-  font-size: 11px;
-  text-shadow: 0 0 8px #ffd982;
-}
-
-.bbi-bbx-oring--outer::before { left: 50%; top: -8px; transform: translateX(-50%); }
-.bbi-bbx-oring--outer::after { left: 50%; bottom: -8px; transform: translateX(-50%); }
-
-@keyframes bbi-bbx-spin-outer {
-  from { transform: rotateX(62deg) rotateY(16deg) rotateZ(0deg); }
-  to { transform: rotateX(62deg) rotateY(16deg) rotateZ(360deg); }
-}
-
-.bbi-bbx-oring--mid {
-  width: 116px;
-  height: 116px;
-  border: 1.5px dashed rgba(178, 206, 255, 0.85);
-  box-shadow: 0 0 14px rgba(154, 192, 255, 0.38);
-  animation: bbi-bbx-spin-mid 7.5s linear infinite;
-}
-
-.bbi-bbx-oring--mid::before {
-  content: '';
-  position: absolute;
-  right: -4px;
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  margin-top: -4px;
-  border-radius: 50%;
-  background: #d8ebff;
-  box-shadow: 0 0 12px #a4d2ff;
-}
-
-@keyframes bbi-bbx-spin-mid {
-  from { transform: rotateX(-52deg) rotateY(42deg) rotateZ(360deg); }
-  to { transform: rotateX(-52deg) rotateY(42deg) rotateZ(0deg); }
-}
-
-.bbi-bbx-oring--inner {
-  width: 86px;
-  height: 86px;
-  border: 1.5px solid rgba(246, 192, 214, 0.82);
-  box-shadow: 0 0 14px rgba(246, 192, 214, 0.34);
-  animation: bbi-bbx-spin-inner 5.2s linear infinite;
-}
-
-@keyframes bbi-bbx-spin-inner {
-  from { transform: rotateX(38deg) rotateY(-56deg) rotateZ(0deg); }
-  to { transform: rotateX(38deg) rotateY(-56deg) rotateZ(360deg); }
-}
-
-.bbi-bbx-poly {
-  position: relative;
-  width: 80px;
-  height: 80px;
-  z-index: 3;
-  pointer-events: none;
-  filter: drop-shadow(0 0 14px rgba(178, 162, 255, 0.78));
-  transition: transform 0.5s ease, opacity 0.45s ease, filter 0.45s ease;
-}
-
-.bbi-bbx--orrery.is-busy .bbi-bbx-oring--outer { animation-duration: 2.6s; }
-.bbi-bbx--orrery.is-busy .bbi-bbx-oring--mid { animation-duration: 1.8s; }
-.bbi-bbx--orrery.is-busy .bbi-bbx-oring--inner { animation-duration: 1.2s; }
-
-.bbi-bbx--orrery.is-charging .bbi-bbx-oring--outer,
-.bbi-bbx--orrery.is-charging .bbi-bbx-oring--mid,
-.bbi-bbx--orrery.is-charging .bbi-bbx-oring--inner {
-  animation: none;
-  transform: rotateX(0deg) rotateY(0deg) rotateZ(180deg) scale(0.84);
-  border-color: #fff2c6;
-}
-
-.bbi-bbx--orrery.is-charging .bbi-bbx-poly {
-  transform: scale(1.28);
-  filter: drop-shadow(0 0 28px #ffffff);
-}
-
-.bbi-bbx--orrery.is-bursting .bbi-bbx-oring--outer { transform: scale(1.85); opacity: 0; }
-.bbi-bbx--orrery.is-bursting .bbi-bbx-oring--mid { transform: scale(1.65); opacity: 0; }
-.bbi-bbx--orrery.is-bursting .bbi-bbx-oring--inner { transform: scale(1.45); opacity: 0; }
-.bbi-bbx--orrery.is-bursting .bbi-bbx-poly { transform: scale(2.2); opacity: 0; }
-.bbi-bbx--orrery.is-bursting .bbi-bbx-orrery-cosmos { transform: scale(1.38); opacity: 0; }
+/* 原有 3 款（白金典藏礼盒 / 精灵球扭蛋 / 星夜金平糖魔盒）与新增 7 款 3D 盲盒样式统一由 src/styles/bonusBoxSkins.css 提供 */
 
 /* ====== 展开后的三款定稿典藏画框 + 顶部画框外翻页栏 ====== */
 .bbi-bonus-deck__shell {
@@ -1727,6 +1056,104 @@
 .bbi-bbx--orrery .bbi-bonus-cast { color: #bfb5db; }
 .bbi-bbx--orrery .bbi-bonus-note { color: #dcd2f2; }
 .bbi-bbx--orrery .bbi-bonus-note--muted { color: #9c92b8; }
+
+/* 展开画框 D：像素星光宝箱 · 紫金暗夜街机 */
+.bbi-bbx--pixel-chest .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #ffd952;
+  background: linear-gradient(155deg, #322060 0%, #1f1442 54%, #140d2d 100%);
+  border: 2px solid #f4c64d;
+  box-shadow: 0 16px 34px rgba(18, 10, 46, 0.56), inset 0 0 0 3px rgba(255, 217, 82, 0.16);
+  color: #fff6dc;
+}
+.bbi-bbx--pixel-chest .bbi-bonus-title { color: #fff8e4; }
+.bbi-bbx--pixel-chest .bbi-bonus-cat { background: rgba(255, 217, 82, 0.16); color: #ffe680; }
+.bbi-bbx--pixel-chest .bbi-bonus-cast { color: #cbbef0; }
+.bbi-bbx--pixel-chest .bbi-bonus-note { color: #e6dcf8; }
+.bbi-bbx--pixel-chest .bbi-bonus-note--muted { color: #a799cc; }
+
+/* 展开画框 E：冬雪水晶球 · 冰蓝霜雪清透深框 */
+.bbi-bbx--snow-globe .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #8ed4ff;
+  background: linear-gradient(155deg, #1b314d 0%, #122238 56%, #0c1728 100%);
+  border: 1.5px solid rgba(164, 220, 255, 0.54);
+  box-shadow: 0 16px 34px rgba(8, 22, 42, 0.52), inset 0 0 0 3px rgba(210, 240, 255, 0.14);
+  color: #edf7ff;
+}
+.bbi-bbx--snow-globe .bbi-bonus-title { color: #f5fbff; }
+.bbi-bbx--snow-globe .bbi-bonus-cat { background: rgba(142, 212, 255, 0.18); color: #bfe6ff; }
+.bbi-bbx--snow-globe .bbi-bonus-cast { color: #aac5df; }
+.bbi-bbx--snow-globe .bbi-bonus-note { color: #d5e9fa; }
+.bbi-bbx--snow-globe .bbi-bonus-note--muted { color: #8da9c4; }
+
+/* 展开画框 F：夏夜萤火瓶 · 墨翠琥珀暖光框 */
+.bbi-bbx--firefly-jar .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #ffd06b;
+  background: linear-gradient(155deg, #1d3630 0%, #132522 56%, #0d1a18 100%);
+  border: 1.5px solid rgba(255, 212, 118, 0.52);
+  box-shadow: 0 16px 34px rgba(8, 26, 22, 0.54), inset 0 0 0 3px rgba(255, 216, 128, 0.13);
+  color: #fff8e6;
+}
+.bbi-bbx--firefly-jar .bbi-bonus-title { color: #fffaf0; }
+.bbi-bbx--firefly-jar .bbi-bonus-cat { background: rgba(255, 208, 107, 0.18); color: #ffe39b; }
+.bbi-bbx--firefly-jar .bbi-bonus-cast { color: #b5cfc6; }
+.bbi-bbx--firefly-jar .bbi-bonus-note { color: #e8e2ce; }
+.bbi-bbx--firefly-jar .bbi-bonus-note--muted { color: #9cb3ab; }
+
+/* 展开画框 G：丹青水墨手卷 · 宣纸青绿烫金雅框 */
+.bbi-bbx--ink-scroll .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #9a7438;
+  background: linear-gradient(152deg, #fcf8ee 0%, #f3ead6 56%, #e8dcc0 100%);
+  border: 1.5px solid #2f5b5d;
+  box-shadow: 0 14px 30px rgba(34, 58, 56, 0.24), inset 0 0 0 3px rgba(217, 181, 108, 0.45);
+  color: #293230;
+}
+.bbi-bbx--ink-scroll .bbi-bonus-title { color: #1e2d2b; }
+.bbi-bbx--ink-scroll .bbi-bonus-cat { background: rgba(47, 91, 93, 0.13); color: #244d50; }
+.bbi-bbx--ink-scroll .bbi-bonus-cast { color: #546461; }
+.bbi-bbx--ink-scroll .bbi-bonus-note { color: #3c4744; }
+.bbi-bbx--ink-scroll .bbi-bonus-note--muted { color: #717d79; }
+
+/* 展开画框 H：复古火漆信封 · 羊皮牛皮纸朱砂框 */
+.bbi-bbx--wax-envelope .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #b54534;
+  background: linear-gradient(150deg, #faf2e2 0%, #efe0c4 56%, #e4cfa9 100%);
+  border: 1.5px solid #c69d66;
+  box-shadow: 0 14px 30px rgba(96, 66, 34, 0.24), inset 0 0 0 3px rgba(255, 250, 240, 0.72);
+  color: #3a2a1d;
+}
+.bbi-bbx--wax-envelope .bbi-bonus-title { color: #312116; }
+.bbi-bbx--wax-envelope .bbi-bonus-cat { background: rgba(181, 69, 52, 0.12); color: #9c3024; }
+.bbi-bbx--wax-envelope .bbi-bonus-cast { color: #6e5946; }
+.bbi-bbx--wax-envelope .bbi-bonus-note { color: #4c3b2c; }
+.bbi-bbx--wax-envelope .bbi-bonus-note--muted { color: #856f5b; }
+
+/* 展开画框 I：复古磁带盒 · 炭黑橙蓝胶片框 */
+.bbi-bbx--retro-tape .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #ff9462;
+  background: linear-gradient(155deg, #2d2938 0%, #201d28 56%, #16141c 100%);
+  border: 1.5px solid rgba(255, 148, 98, 0.54);
+  box-shadow: 0 16px 34px rgba(14, 12, 22, 0.56), inset 0 0 0 3px rgba(90, 208, 230, 0.16);
+  color: #fff4ea;
+}
+.bbi-bbx--retro-tape .bbi-bonus-title { color: #fff8f1; }
+.bbi-bbx--retro-tape .bbi-bonus-cat { background: rgba(90, 208, 230, 0.16); color: #8ee2f2; }
+.bbi-bbx--retro-tape .bbi-bonus-cast { color: #c0b8cc; }
+.bbi-bbx--retro-tape .bbi-bonus-note { color: #e6dce8; }
+.bbi-bbx--retro-tape .bbi-bonus-note--muted { color: #9c94a8; }
+
+/* 展开画框 J：抹茶拍立得机 · 奶白抹茶清新浅框 */
+.bbi-bbx--polaroid-cam .bbi-bonus-deck__shell {
+  --bbi-bonus-gold: #53844d;
+  background: linear-gradient(152deg, #fcfdf9 0%, #f1f6eb 56%, #e3eedb 100%);
+  border: 1.5px solid #9dc296;
+  box-shadow: 0 14px 30px rgba(72, 108, 66, 0.2), inset 0 0 0 3px rgba(255, 255, 255, 0.85);
+  color: #293827;
+}
+.bbi-bbx--polaroid-cam .bbi-bonus-title { color: #21301f; }
+.bbi-bbx--polaroid-cam .bbi-bonus-cat { background: rgba(83, 132, 77, 0.14); color: #3d6b38; }
+.bbi-bbx--polaroid-cam .bbi-bonus-cast { color: #566e53; }
+.bbi-bbx--polaroid-cam .bbi-bonus-note { color: #3b4f39; }
+.bbi-bbx--polaroid-cam .bbi-bonus-note--muted { color: #71876e; }
 
 .bbi-bonus-deck__header {
   display: flex;
@@ -1916,6 +1343,10 @@
 
   .bbi-bbx-pedestal {
     min-height: 232px;
+  }
+
+  .bbi-bbx-pedestal--custom {
+    min-height: 0;
   }
 
   .bbi-bonus-title {

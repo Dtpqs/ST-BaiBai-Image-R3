@@ -7,10 +7,12 @@ import { cardStyleSheet, cardStyleTextFallback } from '@/floor/cardStyles';
 import { onChatMutation } from '@/floor/chatObserver';
 import { setNaiConcurrency } from '@/floor/genQueue';
 import { clearAllGen, pruneGenSlots } from '@/floor/genState';
+import { clearAllRewriteDrafts } from '@/floor/promptRewriteStore';
 import { clearAllTagPlans } from '@/floor/tagPlanState';
 import { SlotRegistry } from '@/floor/registry';
 import { checkSlotHealth, floorIdOf } from '@/floor/slotHealth';
-import { historyEntries, latestStaleEntry, promptHash, readStore } from '@/floor/storage';
+import { allSlotEntries, historyEntries, latestStaleEntry, promptHash, readStore } from '@/floor/storage';
+import { isImageMissing } from '@/floor/missingImages';
 import { getContext, type STContext } from '@/st/context';
 import { BBI_SLOT_SELECTOR, imageTagKind, parseImageTagContent, parseImageTags } from '@/st/imageTagRegex';
 import { settings } from '@/state/settings';
@@ -127,6 +129,7 @@ function unmountKey(key: string): void {
 
 /** 卸载并清空全部记录（切聊天 / 删除楼层后全量重建）。 */
 function unmountAll(): void {
+  clearAllRewriteDrafts();
   for (const key of slotRegistry.keys()) {
     unmountKey(key);
   }
@@ -180,6 +183,11 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
           const history = historyEntries(store, swipeId, hash, seq, { isBonus });
           const entry = history.length ? history[history.length - 1] : null;
           const staleEntry = entry ? null : latestStaleEntry(store, swipeId, hash, seq, { isBonus });
+          const liveAll = allSlotEntries(store, swipeId, hash, seq, { isBonus }).filter(
+            item => !isImageMissing(item.entry.path),
+          );
+          const totalSlotCount = liveAll.length;
+          const oldVersionCount = liveAll.filter(item => !item.isCurrentVersion).length;
 
           if (content.bonus) {
             if (firstBonusSeq < 0) firstBonusSeq = seq;
@@ -198,6 +206,8 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
               swipeId,
               history,
               staleEntry,
+              totalSlotCount,
+              oldVersionCount,
               chatId: chatId ?? '-',
             });
             // 后续同楼特典锚点收起不占垂直空间，全部收敛进首个特典盲盒卡片中翻页展示
@@ -226,6 +236,8 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
               swipeId,
               history,
               staleEntry,
+              totalSlotCount,
+              oldVersionCount,
               // key 的一部分:与 registry.key 的占位口径一致(chatId 缺失时用 '-')
               chatId: chatId ?? '-',
             }),

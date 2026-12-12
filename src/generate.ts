@@ -61,10 +61,23 @@ export interface GenerateInput {
    */
   isBonus?: boolean;
   /**
-   * 可选覆盖本次 NAI 出图所用方案（供正文卡片「快捷重Roll（循环K）」按钮使用），
+   * 可选覆盖本次 NAI 出图所用方案（供正文卡片「快捷重Roll（循环K）」、提示词编辑弹窗临时换串/方案、角色定妆照使用），
    * 仅作用于这一次出图，绝不改动主出图方案或导演模式。
    */
   naiPlanOverride?: NaiPlan;
+  /**
+   * 可选覆盖本次出图判定的导演模式 ID（如提示词弹窗临时切换导演模式 AI 重写后紧跟出图），
+   * 未传时按全局当前导演模式判定。
+   */
+  directorModeOverride?: string;
+  /**
+   * 设为 true 时不继承漫画分镜导演模式的强制分格注入（如角色编辑页试画公式照）。
+   */
+  ignoreComicDirector?: boolean;
+  /**
+   * 可选额外叠加的负面提示词（NAI 叠加在基础负面词尾部，ComfyUI 拼接进 negative），默认空。
+   */
+  extraNegative?: string;
 }
 
 /** 生成过程中的进度上报(卡片用它显示排队位置与退避进度)。 */
@@ -257,9 +270,10 @@ export async function generateImage(
     let result: ComfyImageResult;
     let meta: GenerationMeta;
     if (isNai && targetNaiPlan) {
-      // 盲盒出图严格与正文导演模式物理隔离：绝不把漫画分镜模式的强制分格注入套到盲盒上；
-      // 正文卡片（!input.isBonus）路径保持 100% 原样。
-      const isComicDirector = !input.isBonus && ensureDirectorPresets().activeModeId === 'comic';
+      // 盲盒与显式隔离场景（如角色试画定妆照）绝不继承漫画分镜模式的强制分格注入；
+      // 提示词弹窗临时切导演模式重写时优先遵循本次覆写的模式 ID；正文默认路径保持 100% 原样。
+      const effectiveDirectorModeId = input.directorModeOverride?.trim() || ensureDirectorPresets().activeModeId;
+      const isComicDirector = !input.isBonus && !input.ignoreComicDirector && effectiveDirectorModeId === 'comic';
       const output = await generateNaiImage(
         effectiveNai(targetNaiPlan),
         // characters 原样透传:不支持的模型由 buildNaiParameters 自己滤掉(同一口径
@@ -272,6 +286,7 @@ export async function generateImage(
           size,
           ...(input.isBonus ? { isBonus: true } : {}),
           ...(isComicDirector ? { comicDirectorMode: true } : {}),
+          ...(input.extraNegative?.trim() ? { extraNegative: input.extraNegative.trim() } : {}),
         },
         signal,
         { onRetry: info => progress.onRetry?.({ attempt: info.attempt, max: info.max }) },
@@ -293,12 +308,13 @@ export async function generateImage(
         nl = '';
         if (conn.mode === 'simple') conn = { ...conn, simple: { ...conn.simple, positive: '' } };
       }
+      const combinedNeg = [input.negative ?? '', input.extraNegative ?? ''].map(s => s.trim()).filter(Boolean).join(', ');
       result = await generateComfyImage(
         conn,
         {
           prompt,
           nl,
-          negative_prompt: input.negative ?? '',
+          negative_prompt: combinedNeg,
           seed: input.seed,
           size,
         },

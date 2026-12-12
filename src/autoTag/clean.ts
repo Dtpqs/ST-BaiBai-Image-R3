@@ -5,54 +5,109 @@
  */
 
 const RE_THINK_BLOCK = /<think(?:ing)?\b[\s\S]*?<\/think(?:ing)?>/gi;
+const RE_STATUS_PLACEHOLDER = /<StatusPlaceHolderImpl\b[^>]*\/?>/gi;
 const RE_START = /<bbs_start\b[^>]*>([\s\S]*?)<\/bbs_start>/gi;
 const RE_END = /<bbs_end\b[^>]*>([\s\S]*?)<\/bbs_end>/gi;
 
 /**
- * 按标签名生成「整块删除」正则(含标签本身与内部内容)。tag 已由 sanitizeTagName 剔除正则元字符,
- * 拼进 RegExp 安全。边界用前瞻 (?=[\s/>]) 而非 \b —— \b 只认 ASCII 词字符,中文标签(如 <雪>)
- * 在 `雪` 与 `>` 之间无词边界会匹配失败;前瞻「标签名后须紧跟空白/斜杠/右括号」对中英文都成立,
- * 且同样防止 <snow> 误吃 <snowball> 前缀。同时删配对块与落单的自闭/单标签。
+ * 按标签名用「就近开标签栈匹配」定位全部需要剔除的区间（同时支持 `<tag>…</tag>` 与 `[tag]…[/tag]`）。
+ *
+ * 为什么不能直接用 `/\[tag\][\s\S]*?\[\/tag\]/gi` 这类非贪婪整块正则：
+ * 当楼层前部（如顶栏、正文提纲、行内示例）出现一个落单开标签（例如 `` `[小冰块]`工作日志 ``），
+ * 而楼底又存在真正的配对块（`[小冰块]…[/小冰块]`）时，正则会从前部的落单开标签一路匹配到
+ * 楼底的闭合标签，把中间整篇正文连同 `<bbs_start>`/`<bbs_end>` 一起吞掉，导致所有生图 tag
+ * 被挤回楼层最顶部。
+ *
+ * 改用栈匹配（同 `st/imageTagRegex.ts` 的 `stripImageTags`）：
+ * - 每个闭合标签只与距离它最近的未配对开标签成对删除整块；
+ * - 扫描结束后仍未闭合的落单开标签、以及无开标签匹配的落单闭合/自闭合标签，只删标签本身，
+ *   绝不跨越正文向后吞噬；
+ * - 边界沿用前瞻 `(?=[\s/>])` / `(?=[\s/\]=])`，兼容中文标签名且不误伤前缀兄弟标签（如 `[备注]` 不吃 `[备注2]`）。
  */
-function blockStripRegexes(tag: string): RegExp[] {
-  return [
-    new RegExp(`<${tag}(?=[\\s/>])[^>]*>[\\s\\S]*?</${tag}>`, 'gi'), // 配对块
-    new RegExp(`<\\/?${tag}(?=[\\s/>])[^>]*\\/?>`, 'gi'), // 落单的开/闭/自闭标签
-  ];
+function pairedTagRanges(source: string, tag: string, bracket: 'angle' | 'square'): RemovalRange[] {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokenRe =
+    bracket === 'angle'
+      ? new RegExp(`<(\\/?)${escaped}(?=[\\s/>])[^>]*?(\\/?)>`, 'gi')
+      : new RegExp(`\\[(\\/?)${escaped}(?=[\\s/\\]=])[^\\]]*?(\\/?)\\]`, 'gi');
+
+  const ranges: RemovalRange[] = [];
+  const openStack: Array<{ start: number; end: number }> = [];
+
+  for (let match = tokenRe.exec(source); match; match = tokenRe.exec(source)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const isClose = match[1] === '/';
+    const isSelfClose = !isClose && match[2] === '/';
+    if (isSelfClose) {
+      ranges.push({ start, end });
+    } else if (isClose) {
+      const open = openStack.pop();
+      ranges.push({ start: open ? open.start : start, end });
+    } else {
+      openStack.push({ start, end });
+    }
+  }
+  for (const open of openStack) ranges.push(open);
+  return mergeRanges(ranges);
+}
+
+function customTagRanges(source: string, tags: string[]): RemovalRange[] {
+  const ranges: RemovalRange[] = [];
+  for (const tag of tags) {
+    if (!tag) continue;
+    ranges.push(...pairedTagRanges(source, tag, 'angle'));
+    ranges.push(...pairedTagRanges(source, tag, 'square'));
+  }
+  return mergeRanges(ranges);
+}
+
+function replaceRanges(source: string, ranges: RemovalRange[], replacement: string): string {
+  if (!ranges.length) return source;
+  let out = '';
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start < cursor) continue;
+    out += source.slice(cursor, range.start) + replacement;
+    cursor = range.end;
+  }
+  return out + source.slice(cursor);
 }
 
 /** 删掉用户在设置里配置的自定义标签(整块:标签 + 内部内容)。空名单则原样返回。 */
 function replaceCustomTags(s: string, tags: string[], replacement: string): string {
-  let out = s;
-  for (const tag of tags) {
-    if (!tag) continue;
-    for (const re of blockStripRegexes(tag)) out = out.replace(re, replacement);
-  }
-  return out;
+  if (!tags.length) return s;
+  return replaceRanges(s, customTagRanges(s, tags), replacement);
 }
 
 export function stripCustomTags(s: string, tags: string[]): string {
   return replaceCustomTags(s, tags, '');
 }
 
+/** 定位柏宝书托管的尾部旁注块区间(bbs_items/bbs_vars,开/闭标签独占行配对，同 stripManagedBlock 口径)。 */
+function managedBlockRanges(source: string, tag: string): RemovalRange[] {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokenRe = new RegExp(`^[ \\t]*<(\\/?)${escaped}(?:\\b[^>]*)?>[ \\t]*$`, 'gim');
+  const ranges: RemovalRange[] = [];
+  const openStack: Array<{ start: number; end: number }> = [];
+
+  for (let match = tokenRe.exec(source); match; match = tokenRe.exec(source)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (match[1] === '/') {
+      const open = openStack.pop();
+      if (open) ranges.push({ start: open.start, end });
+    } else {
+      openStack.push({ start, end });
+    }
+  }
+  for (const open of openStack) ranges.push(open);
+  return mergeRanges(ranges);
+}
+
 /** 删柏宝书托管的尾部旁注块(bbs_items/bbs_vars,开/闭标签独占行配对)。 */
 function stripManagedBlock(s: string, tag: string): string {
-  const openRe = new RegExp(`^[ \\t]*<${tag}\\b[^>]*>[ \\t]*$`, 'm');
-  const closeRe = new RegExp(`^[ \\t]*</${tag}>[ \\t]*$`, 'm');
-  let out = s;
-  let open: RegExpMatchArray | null;
-  while ((open = out.match(openRe))) {
-    const start = open.index ?? 0;
-    const rest = out.slice(start + open[0].length);
-    const close = rest.match(closeRe);
-    if (!close) {
-      out = out.slice(0, start) + out.slice(start + open[0].length);
-      continue;
-    }
-    const end = start + open[0].length + (close.index ?? 0) + close[0].length;
-    out = out.slice(0, start) + out.slice(end);
-  }
-  return out;
+  return replaceRanges(s, managedBlockRanges(s, tag), '');
 }
 
 function stripManagedTags(s: string): string {
@@ -70,6 +125,7 @@ function clampToStoryBody(
     : tags;
   let s = String(mes ?? '')
     .replace(RE_THINK_BLOCK, noiseReplacement)
+    .replace(RE_STATUS_PLACEHOLDER, noiseReplacement)
     .replace(/<!--[\s\S]+?-->/g, noiseReplacement)
     .replace(/<horae[\s\S]*?>[\s\S]*?<\/horae[\s\S]*?>/gi, noiseReplacement);
   s = replaceCustomTags(s, customTags, noiseReplacement);
@@ -183,15 +239,24 @@ function retainedLineText(source: string, line: SourceLineRange, ranges: Removal
 }
 
 function targetRemovalRanges(source: string, tags: string[]): RemovalRange[] {
-  const noise: RemovalRange[] = [
+  // 第 1 阶段：先剥离基础噪声（思维链 / 状态栏占位 / HTML 注释 / horae）并原地遮蔽为等长空格。
+  // 必须先遮蔽再匹配自定义剔除标签，否则思维链里格式自查写到的孤立开标签（如 `<branches>`、`[小冰块]`）
+  // 会跨出 </Think> 与楼底真正的闭合标签配对，把中间整篇正文连同 <bbs_start>/<bbs_end> 一并吞掉。
+  const baseNoise: RemovalRange[] = [
     ...rangesForRegex(source, RE_THINK_BLOCK),
+    ...rangesForRegex(source, RE_STATUS_PLACEHOLDER),
     ...rangesForRegex(source, /<!--[\s\S]+?-->/g),
     ...rangesForRegex(source, /<horae[\s\S]*?>[\s\S]*?<\/horae[\s\S]*?>/gi),
   ];
-  for (const tag of [...tags, 'bbs_items', 'bbs_vars']) {
-    if (!tag) continue;
-    for (const regex of blockStripRegexes(tag)) noise.push(...rangesForRegex(source, regex));
-  }
+  const maskedAfterBase = maskedSource(source, baseNoise);
+
+  // 第 2 阶段：在已遮蔽基础噪声的文本上，按「就近开标签栈匹配」剥离自定义标签与柏宝书托管块。
+  const tagNoise: RemovalRange[] = [
+    ...customTagRanges(maskedAfterBase, tags),
+    ...managedBlockRanges(maskedAfterBase, 'bbs_items'),
+    ...managedBlockRanges(maskedAfterBase, 'bbs_vars'),
+  ];
+  const noise = mergeRanges([...baseNoise, ...tagNoise]);
 
   const masked = maskedSource(source, noise);
   const crop: RemovalRange[] = [];
@@ -212,26 +277,54 @@ function targetRemovalRanges(source: string, tags: string[]): RemovalRange[] {
   const timeTags: RemovalRange[] = [];
   const body = masked.slice(bodyStart, bodyEnd);
   for (const tag of ['bbs_start', 'bbs_end']) {
-    for (const regex of blockStripRegexes(tag)) {
-      timeTags.push(...rangesForRegex(body, regex).map(range => ({
+    for (const range of pairedTagRanges(body, tag, 'angle')) {
+      timeTags.push({
         start: bodyStart + range.start,
         end: bodyStart + range.end,
-      })));
+      });
     }
   }
   return mergeRanges([...noise, ...crop, ...timeTags]);
 }
 
 /**
- * 目标正文删除同款噪声和时间标签，并只给保留下来的非空物理行追加段尾位置 ID。
+ * 识别「纯结构标记行」（不应分配 `⟦Pn⟧` 位置编号、绝不应成为生图 tag 插点的行）：
+ * - 闭合方括号标签行（如 `[/notes]`、`[/status]`）；
+ * - 在正文中存在对应闭合标签的成对开方括号标签行（如 `[notes]`）；
+ * - 不含内部叙事文字的纯 XML/HTML 标签行（如 `<StatusPlaceHolderImpl/>`、`<details>`、`</details>`、`</div>`）；
+ * - 纯分隔线（如 `---`、`***`、`───`）。
+ */
+function collectClosedBracketTags(source: string): Set<string> {
+  const closed = new Set<string>();
+  const re = /\[\/([^\s/\]=]+)\]/g;
+  for (let match = re.exec(source); match; match = re.exec(source)) {
+    closed.add(match[1].toLowerCase());
+  }
+  return closed;
+}
+
+function isPureStructuralLine(text: string, closedBracketTags: ReadonlySet<string>): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (/^\[\/[^\[\]\r\n]+\]$/.test(trimmed)) return true;
+  const openBracket = trimmed.match(/^\[([^\s/\]=]+)(?:[\s=][^\]]*)?\]$/);
+  if (openBracket && closedBracketTags.has(openBracket[1].toLowerCase())) return true;
+  if (/^(?:<\/?[a-zA-Z_][\w:-]*(?:\s+[^<>]*)?\/?>\s*)+$/.test(trimmed)) return true;
+  if (/^[-*_—─═]{3,}$/.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * 目标正文删除同款噪声和时间标签，并只给保留下来的非空叙事物理行追加段尾位置 ID。
  * 每个 ID 直接保存原始 sourceLine，不再要求模型复制原文，也不依赖清洗后文本反查。
  */
 export function prepareTargetText(mes: string, tags: string[]): PreparedTargetText {
   const source = String(mes ?? '');
   const ranges = targetRemovalRanges(source, tags);
+  const closedBracketTags = collectClosedBracketTags(source);
   const segments = sourceLineRanges(source)
     .map(line => ({ sourceLine: line.index, text: retainedLineText(source, line, ranges) }))
-    .filter(segment => !!segment.text)
+    .filter(segment => !isPureStructuralLine(segment.text, closedBracketTags))
     .map((segment, index) => ({ id: `P${index + 1}`, ...segment }));
   return {
     promptText: segments.map(segment => `${segment.text} ⟦${segment.id}⟧`).join('\n\n'),

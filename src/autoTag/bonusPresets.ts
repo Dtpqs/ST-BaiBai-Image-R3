@@ -22,7 +22,31 @@ export type BonusBuiltinCategory = 'editorial' | 'daily' | 'au' | 'nsfw';
 export type BonusCategory = BonusBuiltinCategory | (string & {});
 export type BonusTriggerMode = 'off' | 'random' | 'always';
 export type BonusApiMode = 'same_round' | 'separate_round';
-export type BonusBoxTheme = 'random' | 'cube' | 'gacha' | 'orrery';
+export type ConcreteBonusBoxTheme =
+  | 'snow-globe'
+  | 'firefly-jar'
+  | 'ink-scroll'
+  | 'pixel-chest'
+  | 'wax-envelope'
+  | 'retro-tape'
+  | 'polaroid-cam'
+  | 'cube'
+  | 'orrery'
+  | 'gacha';
+export type BonusBoxTheme = 'random' | ConcreteBonusBoxTheme;
+
+export const CONCRETE_BONUS_BOX_THEMES: readonly ConcreteBonusBoxTheme[] = [
+  'cube',
+  'orrery',
+  'gacha',
+  'pixel-chest',
+  'snow-globe',
+  'firefly-jar',
+  'ink-scroll',
+  'wax-envelope',
+  'retro-tape',
+  'polaroid-cam',
+];
 
 export const BONUS_BUILTIN_CATEGORIES: readonly BonusBuiltinCategory[] = ['editorial', 'daily', 'au', 'nsfw'];
 /** 分类总数硬上限（含 4 个内置基础大类，最多再新建 26 个自定义细化分类，防分类失控） */
@@ -30,11 +54,24 @@ export const MAX_BONUS_CATEGORIES = 30;
 export const MAX_CUSTOM_BONUS_CATEGORIES = MAX_BONUS_CATEGORIES - BONUS_BUILTIN_CATEGORIES.length;
 
 export const BONUS_BOX_THEMES: { value: BonusBoxTheme; label: string }[] = [
-  { value: 'random', label: '每楼随机（三款轮换）' },
+  { value: 'random', label: '每楼随机' },
   { value: 'cube', label: '白金典藏礼盒' },
-  { value: 'gacha', label: '精灵球特典扭蛋' },
   { value: 'orrery', label: '星夜金平糖魔盒' },
+  { value: 'gacha', label: '精灵球特典扭蛋' },
+  { value: 'pixel-chest', label: '像素星光宝箱' },
+  { value: 'snow-globe', label: '冬雪水晶球' },
+  { value: 'firefly-jar', label: '夏夜萤火瓶' },
+  { value: 'ink-scroll', label: '丹青水墨手卷' },
+  { value: 'wax-envelope', label: '旧日信封' },
+  { value: 'retro-tape', label: '复古磁带盒' },
+  { value: 'polaroid-cam', label: '抹茶拍立得机' },
 ];
+
+/** 仅含 10 款具体 3D 盲盒外观（供下拉选择用；随机统一收拢到「随机外观样式」开关）。 */
+export const CONCRETE_BONUS_BOX_OPTIONS: readonly { value: ConcreteBonusBoxTheme; label: string }[] =
+  BONUS_BOX_THEMES.filter(
+    (t): t is { value: ConcreteBonusBoxTheme; label: string } => t.value !== 'random',
+  );
 
 export const BONUS_CATEGORY_LABELS: Record<BonusBuiltinCategory, string> = {
   editorial: '画报媒介',
@@ -521,7 +558,7 @@ export function bonusSettingsDefaults(): BonusSettings {
     channelId: '',
     autoFavorite: true,
     allowNsfwInRandom: false,
-    boxTheme: 'random',
+    boxTheme: 'snow-globe',
     boxSfx: true,
     builtinOverrides: {},
     customPresets: [],
@@ -530,8 +567,14 @@ export function bonusSettingsDefaults(): BonusSettings {
   };
 }
 
+const CONCRETE_BONUS_THEME_SET = new Set<string>(CONCRETE_BONUS_BOX_THEMES);
+
+export function isConcreteBonusBoxTheme(raw: unknown): raw is ConcreteBonusBoxTheme {
+  return typeof raw === 'string' && CONCRETE_BONUS_THEME_SET.has(raw);
+}
+
 function normalizeBoxTheme(raw: unknown): BonusBoxTheme {
-  return raw === 'cube' || raw === 'gacha' || raw === 'orrery' || raw === 'random' ? raw : 'random';
+  return raw === 'random' || isConcreteBonusBoxTheme(raw) ? raw : 'snow-globe';
 }
 
 export function isBuiltinBonusCategory(raw: unknown): raw is BonusBuiltinCategory {

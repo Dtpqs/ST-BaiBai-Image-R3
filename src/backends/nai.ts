@@ -282,6 +282,8 @@ export interface NaiGenerateValues {
    * 为 true 时绝不触发漫画分镜正向兜底注入，仅按盲盒自身正向词按需放行多格/Q 版负面压制词。
    */
   isBonus?: boolean;
+  /** 可选额外叠加的负面提示词（如全身公式照防裁切），缺省为空不影响正文。 */
+  extraNegative?: string;
 }
 
 /**
@@ -399,10 +401,17 @@ export function fullNegativePrompt(
   nai: NaiRunConfig,
   comicMode = false,
   stripChibi = false,
+  extraNegative = '',
 ): string {
   const base = naiUndesiredContent(nai);
-  if (comicMode) return stripComicConflictNegatives(base, { stripChibi });
-  return stripChibi ? stripChibiOnlyNegatives(base) : base;
+  const resolved = comicMode
+    ? stripComicConflictNegatives(base, { stripChibi })
+    : stripChibi
+      ? stripChibiOnlyNegatives(base)
+      : base;
+  const extra = extraNegative.trim();
+  if (!extra) return resolved;
+  return resolved ? `${resolved}, ${extra}` : extra;
 }
 
 const BONUS_MULTIVIEW_INTENT_RE =
@@ -462,7 +471,7 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
   const stripChibiNeg = needsChibiNegativeStrip(values, nai, stripMultiNeg);
   const prompt = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
-  const negative = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg);
+  const negative = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg, values.extraNegative ?? '');
   const skipCfg = skipCfgAboveSigma(width, height, nai.model, nai.varietyBoost);
   const fixed = naiFixedSettings(nai.model);
   const sampler =
@@ -750,7 +759,7 @@ export async function generateNaiImage(
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
   const stripChibiNeg = needsChibiNegativeStrip(values, nai, stripMultiNeg);
   const finalPos = fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
-  const finalNeg = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg);
+  const finalNeg = fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg, values.extraNegative ?? '');
   if (comicMode) {
     console.info('[柏宝绘][漫画分镜 Payload 核验]', {
       model: nai.model,

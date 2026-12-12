@@ -10,7 +10,13 @@ import { formatGenerationMeta, type GenerationMeta } from '@/generationMeta';
 import { mapLimit } from '@/pool';
 import { getContext } from '@/st/context';
 import { formatPromptText, parseImageTagContent } from '@/st/imageTagRegex';
-import { ARTIST_PREVIEW_FOLDER, listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
+import {
+  ARTIST_PREVIEW_FOLDER,
+  CHAR_PORTRAIT_FOLDER,
+  listUserImageFolders,
+  listUserImages,
+  probeUserImage,
+} from '@/st/images';
 import { isFavoriteImage, removeFavoriteImages, settings } from '@/state/settings';
 import { zipSync } from 'fflate';
 import { computed, onMounted, ref } from 'vue';
@@ -55,6 +61,10 @@ interface GalleryImage {
   src: string;
   /** 另存文件名 */
   download: string;
+  /** 从文件名 genId 解析出的毫秒级创建时间（非标准旧文件为 null）。 */
+  createdAt: number | null;
+  /** 服务端 date desc 返回的原始索引（无文件名时间戳时的保底排序依据）。 */
+  serverIndex: number;
 }
 
 interface GalleryGroup {
@@ -73,6 +83,33 @@ const partialFailed = ref(0);
 const query = ref('');
 /** 副标签页：'all' = 全部图库，'favorites' = 已收藏（仅读取索引过滤，不额外存文件） */
 const subTab = ref<'all' | 'favorites'>('all');
+/** 图片时间排序：'newest' = 最新优先（默认），'oldest' = 最早优先（方便从早期图片开始大扫除）。 */
+const sortOrder = ref<'newest' | 'oldest'>('newest');
+
+/** 从 bbi_<hash>_<swipe>_<promptHash>-g<base36Ts><rand4>.<ext> 解码出生成时间戳；非本插件命名返回 null。 */
+function parseCreatedAtFromFileName(file: string): number | null {
+  const match = file.match(/-g([0-9a-z]+)\.[a-z0-9]+$/i);
+  if (!match) return null;
+  const body = match[1];
+  // generationId() = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+  // 2020~2050 年间的毫秒时间戳 36 进制为 8~9 位，末尾附 0~4 位随机后缀
+  if (body.length < 8) return null;
+  const tsPart = body.length > 11 ? body.slice(0, body.length - 4) : body.slice(0, 8);
+  const parsed = Number.parseInt(tsPart, 36);
+  if (!Number.isFinite(parsed) || parsed < 1_577_836_800_000 || parsed > 4_102_444_800_000) return null;
+  return parsed;
+}
+
+function sortGalleryImages(images: readonly GalleryImage[], order: 'newest' | 'oldest'): GalleryImage[] {
+  const list = [...images];
+  list.sort((a, b) => {
+    if (a.createdAt !== null && b.createdAt !== null && a.createdAt !== b.createdAt) {
+      return order === 'newest' ? b.createdAt - a.createdAt : a.createdAt - b.createdAt;
+    }
+    return order === 'newest' ? a.serverIndex - b.serverIndex : b.serverIndex - a.serverIndex;
+  });
+  return list;
+}
 
 function switchSubTab(tab: 'all' | 'favorites'): void {
   if (subTab.value === tab) return;
@@ -177,7 +214,10 @@ async function load(): Promise<void> {
     // 只列 /folders 报上来的目录:/api/images/list 对不存在的目录会 mkdir,
     // 凭空猜名字会在 user/images 下攒出空文件夹。
     const folders = (await listUserImageFolders()).filter(
-      folder => folder.startsWith(FOLDER_PREFIX) && folder !== ARTIST_PREVIEW_FOLDER,
+      folder =>
+        folder.startsWith(FOLDER_PREFIX) &&
+        folder !== ARTIST_PREVIEW_FOLDER &&
+        folder !== CHAR_PORTRAIT_FOLDER,
     );
     const settled = await Promise.allSettled(
       folders.map(async folder => ({ folder, files: await listUserImages(folder) })),
@@ -196,11 +236,13 @@ async function load(): Promise<void> {
       next.push({
         folder,
         name,
-        images: files.map(file => ({
+        images: files.map((file, serverIndex) => ({
           file,
           key: `user/images/${folder}/${file}`,
           src: imageSrc(folder, file),
           download: downloadName(name, file),
+          createdAt: parseCreatedAtFromFileName(file),
+          serverIndex,
         })),
       });
     });
@@ -311,13 +353,22 @@ const totalSizeText = computed(() => {
 
 const favoriteKeySet = computed(() => new Set(settings.favoriteImages));
 
-/** 按当前副标签页（图库 / 已收藏）过滤后的角色分组；已收藏同样按角色卡分列，零额外图片副本 */
+/** 按当前副标签页（图库 / 已收藏）与时间排序（最新 / 最早）派生后的角色分组 */
 const tabGroups = computed<GalleryGroup[]>(() => {
-  if (subTab.value === 'all') return groups.value;
+  const order = sortOrder.value;
+  if (subTab.value === 'all') {
+    return groups.value.map(g => ({ ...g, images: sortGalleryImages(g.images, order) }));
+  }
   const favSet = favoriteKeySet.value;
   if (!favSet.size) return [];
   return groups.value
-    .map(g => ({ ...g, images: g.images.filter(img => favSet.has(img.key)) }))
+    .map(g => ({
+      ...g,
+      images: sortGalleryImages(
+        g.images.filter(img => favSet.has(img.key)),
+        order,
+      ),
+    }))
     .filter(g => g.images.length > 0);
 });
 
@@ -793,6 +844,30 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
     <!-- 工具条:只搜角色名(文件名是哈希,搜了没意义) -->
     <div class="gal-toolbar">
       <input v-model="query" class="bbi-input gal-search" placeholder="搜索角色名" />
+      <div class="bbi-segmented gal-sort-seg" role="tablist" aria-label="图库时间排序">
+        <button
+          class="bbi-seg"
+          :class="{ 'is-on': sortOrder === 'newest' }"
+          type="button"
+          role="tab"
+          :aria-selected="sortOrder === 'newest'"
+          title="最新生成的图片排在前面"
+          @click="sortOrder = 'newest'"
+        >
+          最新
+        </button>
+        <button
+          class="bbi-seg"
+          :class="{ 'is-on': sortOrder === 'oldest' }"
+          type="button"
+          role="tab"
+          :aria-selected="sortOrder === 'oldest'"
+          title="最早生成的图片排在前面，方便清理早期旧图"
+          @click="sortOrder = 'oldest'"
+        >
+          最早
+        </button>
+      </div>
       <button
         class="bbi-btn bbi-btn-sm gal-select-toggle"
         :class="{ 'is-on': selecting }"
@@ -1088,8 +1163,13 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
 .gal-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 14px;
+}
+.gal-sort-seg {
+  flex: 0 0 auto;
+  height: 32px;
 }
 .gal-search {
   flex: 1 1 auto;

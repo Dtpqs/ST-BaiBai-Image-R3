@@ -15,7 +15,9 @@ import { ensureImageTagRegexRegistered } from '@/st/imageTagRegex';
 import { syncTopBarButton } from '@/topbar';
 import { checkForUpdate } from '@/update';
 import { versionedAssetUrl } from '@/version';
-// 这两行让 Vite 把全局样式打进 dist/index.css(随后注入 shadow root)
+// 这几行让 Vite 把全局样式打进 dist/index.css(随后注入 shadow root)
+import '@/styles/appearanceSkins.css';
+import '@/styles/bonusBoxSkins.css';
 import '@/styles/base.css';
 import '@/styles/theme.css';
 import { createApp, watch } from 'vue';

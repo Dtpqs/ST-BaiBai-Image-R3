@@ -2,11 +2,11 @@
 import {
   applyBonusBackupImport,
   BONUS_API_MODES,
-  BONUS_BOX_THEMES,
   BONUS_BUILTIN_CATEGORIES,
   BONUS_CATEGORY_LABELS,
   BONUS_TRIGGER_MODES,
   canAddCustomBonusCategory,
+  CONCRETE_BONUS_BOX_OPTIONS,
   getBonusCategoryLabel,
   hasIncomingCustomCategories,
   isBuiltinBonusEdited,
@@ -44,6 +44,7 @@ import {
   setThinkingBoundCustomModes,
   type DirectorPresetsConfig,
 } from '@/autoTag/directorModes';
+import AppearanceStudioModal from '@/components/AppearanceStudioModal.vue';
 import BackupSelectModal, {
   type BackupFilterTab,
   type BackupModalDupStrategy,
@@ -64,9 +65,31 @@ import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
 import { openRegisteredStampAlbum, stampAlbumState } from '@/public/stampAlbumBridge';
 import {
+  buildStarterTemplateBundleJson,
+  hasAppearancePackConflict,
+  mergeImportedAppearancePacks,
+  parseAppearanceImportFile,
+  serializeAppearancePack,
+} from '@/state/appearanceSanitizer';
+import {
+  APPEARANCE_SLOT_LABELS,
+  BUILTIN_APPEARANCE_THEMES,
+  findAppearanceSuiteByBonus,
+  findAppearanceSuiteByOrnament,
+  findCustomBundlePeers,
+  getBuiltinAppearanceTheme,
+  isBuiltinAppearanceTheme,
+  QUEUE_BAR_POSITIONS,
+  type BuiltinAppearanceSuite,
+  type BuiltinAppearanceThemeId,
+  type CustomAppearancePack,
+  type QueueBarPosition,
+} from '@/state/appearanceThemes';
+import {
   BACKENDS,
   DEFAULT_JAILBREAK_PROMPT,
   DEFAULT_NAI_V5_THINKING,
+  ensureAppearanceSettings,
   ensureBonusSettings,
   ensureDirectorPresets,
   ensureSelectDrawSettings,
@@ -731,6 +754,362 @@ function closeModelMenuSoon() {
   }, 150);
 }
 
+/* —— 独立美化设置（成套快捷切换 + 分部位混搭 + 自动套装提醒 + 导入导出） —— */
+const appearanceSettings = computed(() => ensureAppearanceSettings());
+const appearanceStudioOpen = ref(false);
+const quickAppearanceImportInput = ref<HTMLInputElement | null>(null);
+
+interface SettingsSuitePrompt {
+  title: string;
+  desc: string;
+  apply: () => void;
+}
+const settingsSuitePrompt = ref<SettingsSuitePrompt | null>(null);
+
+const QUEUE_POS_OPTIONS = QUEUE_BAR_POSITIONS.map(p => ({ value: p.value, label: p.label }));
+
+const queueBarPosSel = computed<string>({
+  get: () => appearanceSettings.value.queueBarPosition || 'top-right',
+  set: v => (appearanceSettings.value.queueBarPosition = v as QueueBarPosition),
+});
+
+const QUEUE_THEME_OPTIONS = computed(() => [
+  ...BUILTIN_APPEARANCE_THEMES.map(t => ({
+    value: t.id,
+    label: t.name,
+  })),
+  ...appearanceSettings.value.customPacks
+    .filter(p => p.slot === 'queue')
+    .map(p => ({ value: p.id, label: `自定义 · ${p.name}` })),
+]);
+
+const FOLD_BAR_THEME_OPTIONS = computed(() => [
+  ...BUILTIN_APPEARANCE_THEMES.map(t => ({
+    value: t.id,
+    label: t.name,
+  })),
+  ...appearanceSettings.value.customPacks
+    .filter(p => p.slot === 'bar')
+    .map(p => ({ value: p.id, label: `自定义 · ${p.name}` })),
+]);
+
+const BONUS_BOX_ALL_OPTIONS = computed(() => [
+  ...CONCRETE_BONUS_BOX_OPTIONS.map(t => ({ value: `builtin:${t.value}`, label: t.label })),
+  ...appearanceSettings.value.customPacks
+    .filter(p => p.slot === 'bonus')
+    .map(p => ({ value: `custom:${p.id}`, label: `自定义 · ${p.name}` })),
+]);
+
+function selectRandomSuite(): void {
+  appearanceSettings.value.random.mode = 'suite';
+}
+
+function toggleRandomPart(part: 'queue' | 'bar' | 'bonus'): void {
+  const r = appearanceSettings.value.random;
+  if (r.mode !== 'parts') {
+    r.mode = 'parts';
+    r.parts.queue = part === 'queue';
+    r.parts.bar = part === 'bar';
+    r.parts.bonus = part === 'bonus';
+    return;
+  }
+  r.parts[part] = !r.parts[part];
+  if (!r.parts.queue && !r.parts.bar && !r.parts.bonus) {
+    r.mode = 'suite';
+  }
+}
+
+function isSettingsSuiteActive(suite: BuiltinAppearanceSuite): boolean {
+  return (
+    appearanceSettings.value.queueThemeId === suite.themeId &&
+    appearanceSettings.value.foldBarThemeId === suite.themeId &&
+    !appearanceSettings.value.bonusCustomPackId &&
+    bonusSettings.value.boxTheme === suite.bonusTheme
+  );
+}
+
+function applySettingsSuite(suite: BuiltinAppearanceSuite): void {
+  appearanceSettings.value.queueThemeId = suite.themeId;
+  appearanceSettings.value.foldBarThemeId = suite.themeId;
+  appearanceSettings.value.bonusCustomPackId = '';
+  bonusSettings.value.boxTheme = suite.bonusTheme;
+  appearanceSettings.value.random.enabled = false;
+  settingsSuitePrompt.value = null;
+  toastr.success(`已套用「${suite.name}」整套（挂件 + ${suite.bonusName}）`, '美化设置');
+}
+
+function checkBuiltinSuitePrompt(themeId: BuiltinAppearanceThemeId | null): void {
+  if (!themeId) {
+    settingsSuitePrompt.value = null;
+    return;
+  }
+  const suite = findAppearanceSuiteByOrnament(themeId);
+  if (!suite || isSettingsSuiteActive(suite)) {
+    settingsSuitePrompt.value = null;
+    return;
+  }
+  settingsSuitePrompt.value = {
+    title: `「${suite.name}」有完整成套样式`,
+    desc: `含队列挂件、折叠挂件与 3D 盲盒「${suite.bonusName}」，是否一键应用全套？`,
+    apply: () => applySettingsSuite(suite),
+  };
+}
+
+function checkCustomBundlePrompt(packId: string): void {
+  const target = appearanceSettings.value.customPacks.find(p => p.id === packId);
+  if (!target) {
+    settingsSuitePrompt.value = null;
+    return;
+  }
+  const peers = findCustomBundlePeers(appearanceSettings.value.customPacks, target);
+  const missing = peers.filter(p =>
+    p.slot === 'queue'
+      ? appearanceSettings.value.queueThemeId !== p.id
+      : p.slot === 'bar'
+        ? appearanceSettings.value.foldBarThemeId !== p.id
+        : appearanceSettings.value.bonusCustomPackId !== p.id,
+  );
+  if (!missing.length) {
+    settingsSuitePrompt.value = null;
+    return;
+  }
+  const label = target.bundleName || target.name;
+  const slots = missing.map(p => APPEARANCE_SLOT_LABELS[p.slot]).join('、');
+  settingsSuitePrompt.value = {
+    title: `同套装主题包「${label}」`,
+    desc: `还包含 ${slots}，是否一并应用整套？`,
+    apply: () => {
+      for (const item of [target, ...peers]) {
+        if (item.slot === 'queue') appearanceSettings.value.queueThemeId = item.id;
+        else if (item.slot === 'bar') appearanceSettings.value.foldBarThemeId = item.id;
+        else appearanceSettings.value.bonusCustomPackId = item.id;
+      }
+      settingsSuitePrompt.value = null;
+      toastr.success(`已应用「${label}」整套样式`, '美化设置');
+    },
+  };
+}
+
+const queueThemeSel = computed<string>({
+  get: () => appearanceSettings.value.queueThemeId || 'snow-frost',
+  set: v => {
+    appearanceSettings.value.queueThemeId = v;
+    if (isBuiltinAppearanceTheme(v)) checkBuiltinSuitePrompt(v);
+    else checkCustomBundlePrompt(v);
+  },
+});
+
+const foldBarThemeSel = computed<string>({
+  get: () => appearanceSettings.value.foldBarThemeId || 'snow-frost',
+  set: v => {
+    appearanceSettings.value.foldBarThemeId = v;
+    if (isBuiltinAppearanceTheme(v)) checkBuiltinSuitePrompt(v);
+    else checkCustomBundlePrompt(v);
+  },
+});
+
+const bonusBoxThemeSel = computed<string>({
+  get: () => {
+    const cid = appearanceSettings.value.bonusCustomPackId;
+    if (cid && appearanceSettings.value.customPacks.some(p => p.slot === 'bonus' && p.id === cid)) {
+      return `custom:${cid}`;
+    }
+    const raw = bonusSettings.value.boxTheme;
+    const concrete = raw === 'random' ? 'snow-globe' : raw;
+    return `builtin:${concrete}`;
+  },
+  set: v => {
+    if (v.startsWith('custom:')) {
+      const cid = v.slice('custom:'.length);
+      appearanceSettings.value.bonusCustomPackId = cid;
+      checkCustomBundlePrompt(cid);
+    } else {
+      appearanceSettings.value.bonusCustomPackId = '';
+      const raw = (v.startsWith('builtin:') ? v.slice('builtin:'.length) : v) as BonusBoxTheme;
+      bonusSettings.value.boxTheme = raw;
+      const suite = findAppearanceSuiteByBonus(raw);
+      checkBuiltinSuitePrompt(suite?.themeId ?? null);
+    }
+  },
+});
+
+const appearanceSummaryText = computed(() => {
+  const rand = appearanceSettings.value.random;
+  if (rand.enabled && rand.mode === 'suite') {
+    return '随机外观已开启 · 每楼整套联动随机';
+  }
+  const qId = appearanceSettings.value.queueThemeId;
+  const bId = appearanceSettings.value.foldBarThemeId;
+  const qName =
+    rand.enabled && rand.mode === 'parts' && rand.parts.queue
+      ? '随机'
+      : isBuiltinAppearanceTheme(qId)
+        ? getBuiltinAppearanceTheme(qId).name
+        : appearanceSettings.value.customPacks.find(p => p.id === qId)?.name || '自定义';
+  const bName =
+    rand.enabled && rand.mode === 'parts' && rand.parts.bar
+      ? '随机'
+      : isBuiltinAppearanceTheme(bId)
+        ? getBuiltinAppearanceTheme(bId).name
+        : appearanceSettings.value.customPacks.find(p => p.id === bId)?.name || '自定义';
+  const cid = appearanceSettings.value.bonusCustomPackId;
+  const cBonus = cid
+    ? appearanceSettings.value.customPacks.find(p => p.slot === 'bonus' && p.id === cid)
+    : null;
+  const mName =
+    rand.enabled && rand.mode === 'parts' && rand.parts.bonus
+      ? '随机'
+      : cBonus
+        ? cBonus.name
+        : CONCRETE_BONUS_BOX_OPTIONS.find(t => t.value === bonusSettings.value.boxTheme)?.label || '冬雪水晶球';
+  return `队列「${qName}」 · 折叠「${bName}」 · 盲盒「${mName}」`;
+});
+
+function resetQueueBarDragPos(): void {
+  try {
+    localStorage.removeItem('bbi.queuebar.pos.v1');
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new Event('bbi-queuebar-reset-pos'));
+  toastr.success('已重置队列挂件拖拽位置', '美化设置');
+}
+
+function downloadAppearanceJson(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const appearanceBackupOpen = ref(false);
+const appearanceBackupKind = ref<'export' | 'import'>('export');
+const appearanceBackupItems = ref<BackupSelectableItem[]>([]);
+const appearanceBackupFilters = ref<BackupFilterTab[]>([]);
+const appearanceIncomingPacks = ref<CustomAppearancePack[]>([]);
+
+const APPEARANCE_BACKUP_FILTERS: BackupFilterTab[] = [
+  { value: 'all', label: '全部' },
+  { value: 'queue', label: '队列挂件' },
+  { value: 'bar', label: '折叠挂件' },
+  { value: 'bonus', label: '盲盒外观' },
+];
+
+function openAppearanceExportModal(): void {
+  const packs = appearanceSettings.value.customPacks;
+  if (!packs.length) {
+    toastr.info('暂无已安装的自定义样式可导出；如需制作请点击「导出模板」', '美化设置');
+    return;
+  }
+  appearanceBackupKind.value = 'export';
+  appearanceBackupFilters.value = APPEARANCE_BACKUP_FILTERS;
+  appearanceBackupItems.value = packs.map(p => ({
+    key: p.id,
+    name: p.name,
+    badge: APPEARANCE_SLOT_LABELS[p.slot],
+    subBadge: p.bundleName || (p.author ? `作者 · ${p.author}` : undefined),
+    group: p.slot,
+    defaultChecked: true,
+  }));
+  appearanceBackupOpen.value = true;
+}
+
+function exportAppearanceTemplate(): void {
+  downloadAppearanceJson('柏宝绘美化制作模板_三件套.json', buildStarterTemplateBundleJson());
+  toastr.success('已导出制作模板', '美化设置');
+}
+
+async function onQuickAppearanceImport(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const parsed = parseAppearanceImportFile(await file.text(), file.name);
+    if (!parsed.items.length) {
+      toastr.info('该文件里没有可导入的美化样式条目', '美化设置');
+      return;
+    }
+    appearanceIncomingPacks.value = parsed.items;
+    appearanceBackupKind.value = 'import';
+    appearanceBackupFilters.value = parsed.items.length > 1 ? APPEARANCE_BACKUP_FILTERS : [];
+    appearanceBackupItems.value = parsed.items.map((p, idx) => ({
+      key: `${idx}:${p.id}`,
+      name: p.name,
+      badge: APPEARANCE_SLOT_LABELS[p.slot],
+      subBadge: p.bundleName || undefined,
+      group: p.slot,
+      conflict: hasAppearancePackConflict(appearanceSettings.value.customPacks, p),
+      defaultChecked: true,
+    }));
+    appearanceBackupOpen.value = true;
+  } catch (err) {
+    toastr.error(err instanceof Error ? err.message : '导入失败', '美化设置');
+  }
+}
+
+function handleAppearanceBackupConfirm(payload: {
+  selectedKeys: Set<string>;
+  mode: BackupModalImportMode;
+  duplicateStrategy: BackupModalDupStrategy;
+}): void {
+  if (appearanceBackupKind.value === 'export') {
+    const chosen = appearanceSettings.value.customPacks.filter(p => payload.selectedKeys.has(p.id));
+    if (!chosen.length) {
+      toastr.info('请至少勾选一项要导出的样式', '美化设置');
+      return;
+    }
+    const bundleName = chosen.length > 1 ? `柏宝绘美化合集_${chosen.length}件` : chosen[0].name;
+    const json = serializeAppearancePack(chosen, { bundleName });
+    const stamp = new Date().toISOString().slice(0, 10);
+    const fname =
+      chosen.length === 1
+        ? `柏宝绘美化_${chosen[0].name.replace(/[\\/:*?"<>|]/g, '_')}.json`
+        : `柏宝绘美化备份_${stamp}.json`;
+    downloadAppearanceJson(fname, json);
+    appearanceBackupOpen.value = false;
+    toastr.success(`已导出 ${chosen.length} 件美化样式`, '美化设置');
+    return;
+  }
+
+  const picked = appearanceIncomingPacks.value.filter((p, idx) =>
+    payload.selectedKeys.has(`${idx}:${p.id}`),
+  );
+  if (!picked.length) {
+    toastr.info('请至少勾选一项要导入的样式', '美化设置');
+    return;
+  }
+  const merged = mergeImportedAppearancePacks(
+    appearanceSettings.value,
+    picked,
+    payload.duplicateStrategy,
+    payload.mode,
+  );
+  appearanceSettings.value.customPacks = merged.nextPacks;
+  const validIds = new Set(merged.nextPacks.map(p => p.id));
+  if (!isBuiltinAppearanceTheme(appearanceSettings.value.queueThemeId) && !validIds.has(appearanceSettings.value.queueThemeId)) {
+    appearanceSettings.value.queueThemeId = 'snow-frost';
+  }
+  if (!isBuiltinAppearanceTheme(appearanceSettings.value.foldBarThemeId) && !validIds.has(appearanceSettings.value.foldBarThemeId)) {
+    appearanceSettings.value.foldBarThemeId = 'snow-frost';
+  }
+  if (appearanceSettings.value.bonusCustomPackId && !validIds.has(appearanceSettings.value.bonusCustomPackId)) {
+    appearanceSettings.value.bonusCustomPackId = '';
+  }
+  settingsSuitePrompt.value = null;
+  appearanceBackupOpen.value = false;
+  appearanceIncomingPacks.value = [];
+
+  const parts: string[] = [];
+  if (merged.addedIds.length) parts.push(`新增 ${merged.addedIds.length} 项`);
+  if (merged.overwrittenIds.length) parts.push(`覆盖 ${merged.overwrittenIds.length} 项`);
+  if (merged.skippedCount) parts.push(`跳过 ${merged.skippedCount} 项`);
+  toastr.success(parts.join('，') || '导入完成', '美化设置');
+}
+
 /* —— 画集特典盲盒设置与词库管理 —— */
 const bonusSettings = computed(() => ensureBonusSettings());
 const bonusModeSel = computed<string>({
@@ -744,10 +1123,6 @@ const bonusApiModeSel = computed<string>({
 const bonusChannelSel = computed<string>({
   get: () => bonusSettings.value.channelId,
   set: v => (bonusSettings.value.channelId = v),
-});
-const bonusBoxThemeSel = computed<string>({
-  get: () => bonusSettings.value.boxTheme,
-  set: v => (bonusSettings.value.boxTheme = v as BonusBoxTheme),
 });
 const BONUS_CHANNEL_OPTIONS = computed(() => [
   { value: '', label: '复用生图副 API（默认）' },
@@ -1285,6 +1660,165 @@ async function confirmUpdate() {
         </Collapsible>
       </Collapsible>
 
+      <!-- 美化设置:下拉切换 + 成套自动联动提醒 + 预览工坊 + 全局统一导入导出 -->
+      <Collapsible title="美化设置" :open="false">
+        <div class="bbi-appear-banner">
+          <div class="bbi-appear-banner-copy">
+            <span class="bbi-appear-banner-title">当前生效</span>
+            <span class="bbi-appear-banner-sub">{{ appearanceSummaryText }}</span>
+          </div>
+          <div class="bbi-appear-banner-acts">
+            <button
+              type="button"
+              class="bbi-btn bbi-btn-primary bbi-btn-sm"
+              @click="appearanceStudioOpen = true"
+            >
+              <Icon name="sparkles" :size="12" /> 预览工坊
+            </button>
+            <button
+              type="button"
+              class="bbi-btn bbi-btn-sm"
+              @click="quickAppearanceImportInput?.click()"
+            >
+              <Icon name="download" :size="12" /> 导入
+            </button>
+            <button
+              type="button"
+              class="bbi-btn bbi-btn-sm"
+              :disabled="!appearanceSettings.customPacks.length"
+              title="按全局备份弹窗勾选导出已安装的自定义样式"
+              @click="openAppearanceExportModal"
+            >
+              <Icon name="upload" :size="12" /> 导出
+            </button>
+            <button
+              type="button"
+              class="bbi-btn bbi-btn-sm"
+              title="导出三件套空白制作模板（含占位符参考）"
+              @click="exportAppearanceTemplate"
+            >
+              导出模板
+            </button>
+            <input
+              ref="quickAppearanceImportInput"
+              type="file"
+              accept=".json,.html,application/json,text/html"
+              hidden
+              @change="onQuickAppearanceImport"
+            />
+          </div>
+        </div>
+
+        <!-- 成套自动联动提醒 -->
+        <div v-if="settingsSuitePrompt" class="bbi-appear-prompt">
+          <div class="bbi-appear-prompt-copy">
+            <strong>{{ settingsSuitePrompt.title }}</strong>
+            <span>{{ settingsSuitePrompt.desc }}</span>
+          </div>
+          <div class="bbi-appear-prompt-acts">
+            <button
+              type="button"
+              class="bbi-btn bbi-btn-primary bbi-btn-sm"
+              @click="settingsSuitePrompt.apply()"
+            >
+              应用全套
+            </button>
+            <button
+              type="button"
+              class="bbi-btn bbi-btn-sm"
+              @click="settingsSuitePrompt = null"
+            >
+              暂不
+            </button>
+          </div>
+        </div>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">队列挂件样式</span>
+          <BbiSelect v-model="queueThemeSel" :options="QUEUE_THEME_OPTIONS" aria-label="队列挂件样式" />
+        </div>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">楼层折叠挂件样式</span>
+          <BbiSelect v-model="foldBarThemeSel" :options="FOLD_BAR_THEME_OPTIONS" aria-label="楼层折叠挂件样式" />
+        </div>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">盲盒外观皮肤</span>
+          <BbiSelect v-model="bonusBoxThemeSel" :options="BONUS_BOX_ALL_OPTIONS" aria-label="盲盒外观皮肤" />
+        </div>
+
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">随机外观样式</span>
+          <input v-model="appearanceSettings.random.enabled" type="checkbox" class="bbi-checkbox" />
+        </label>
+
+        <div v-if="appearanceSettings.random.enabled" class="bbi-rand-panel">
+          <div class="bbi-rand-chips">
+            <button
+              type="button"
+              class="bbi-rand-chip is-suite"
+              :class="{ 'is-active': appearanceSettings.random.mode === 'suite' }"
+              @click="selectRandomSuite"
+            >
+              随机套装
+            </button>
+            <span class="bbi-rand-sep" aria-hidden="true">或</span>
+            <button
+              type="button"
+              class="bbi-rand-chip"
+              :class="{ 'is-active': appearanceSettings.random.mode === 'parts' && appearanceSettings.random.parts.queue }"
+              @click="toggleRandomPart('queue')"
+            >
+              队列挂件
+            </button>
+            <button
+              type="button"
+              class="bbi-rand-chip"
+              :class="{ 'is-active': appearanceSettings.random.mode === 'parts' && appearanceSettings.random.parts.bar }"
+              @click="toggleRandomPart('bar')"
+            >
+              折叠挂件
+            </button>
+            <button
+              type="button"
+              class="bbi-rand-chip"
+              :class="{ 'is-active': appearanceSettings.random.mode === 'parts' && appearanceSettings.random.parts.bonus }"
+              @click="toggleRandomPart('bonus')"
+            >
+              盲盒外观
+            </button>
+          </div>
+          <p class="bbi-rand-hint">
+            {{
+              appearanceSettings.random.mode === 'suite'
+                ? '按每楼整套联动随机（含自定义合集套装，缺件以上方选定款式兜底）'
+                : '已选部位在内置与自定义散件中独立随机，未选部位保持上方选定款式'
+            }}
+          </p>
+        </div>
+
+        <label class="bbi-switch-row">
+          <span class="bbi-field-label">显示队列挂件</span>
+          <input v-model="appearanceSettings.queueBarEnabled" type="checkbox" class="bbi-checkbox" />
+        </label>
+
+        <div v-if="appearanceSettings.queueBarEnabled" class="bbi-select-row">
+          <span class="bbi-field-label">队列挂件停靠位</span>
+          <div class="bbi-appear-inline">
+            <BbiSelect v-model="queueBarPosSel" :options="QUEUE_POS_OPTIONS" aria-label="队列挂件停靠位" />
+            <button
+              type="button"
+              class="bbi-btn bbi-btn-sm"
+              title="清除本机拖拽坐标，回到预设停靠位"
+              @click="resetQueueBarDragPos"
+            >
+              复位
+            </button>
+          </div>
+        </div>
+      </Collapsible>
+
       <!-- 副 API:生成画图 tag 用的模型渠道(与柏宝书共享渠道列表) -->
       <Collapsible title="副 API" :open="false">
         <!-- 任务指派:只有一个任务——生成 tag -->
@@ -1529,17 +2063,12 @@ async function confirmUpdate() {
           已联动「{{ stampAlbumState.name || '特典集邮册' }}」：开启后出图将自动收录至集邮册，不再重复占用图库「已收藏」（单张仍可在楼层卡片手动点星收藏）。
         </p>
 
-        <div class="bbi-select-row">
-          <span class="bbi-field-label">盲盒 3D 外观皮肤</span>
-          <BbiSelect v-model="bonusBoxThemeSel" :options="BONUS_BOX_THEMES" aria-label="盲盒 3D 外观皮肤" />
-        </div>
-
         <label class="bbi-switch-row">
           <span class="bbi-field-label">拆盒播放轻柔风铃音效</span>
           <input v-model="bonusSettings.boxSfx" type="checkbox" class="bbi-checkbox" />
         </label>
         <p class="bbi-field-hint">
-          内置白金典藏礼盒、精灵球特典扭蛋、星夜金平糖魔盒三款 3D 动效外观，滚出屏幕自动休眠省电。
+          盲盒外观皮肤与自定义样式已统一收归至上方「美化设置」中集中切换。
         </p>
 
         <label class="bbi-switch-row">
@@ -1764,14 +2293,14 @@ async function confirmUpdate() {
       <!-- 自定义清洗标签:与柏宝书同名单共享 -->
       <Collapsible title="自定义清洗标签" :open="false">
         <p class="bbi-field-hint">
-          填入标签名(如 <code>snow</code>),正文与世界书扫描时会把 <code>&lt;snow&gt;…&lt;/snow&gt;</code> 整块删掉。名单与柏宝书共享。
+          填入标签名（如 <code>snow</code>、<code>备注</code>），正文与世界书扫描时会同时把 <code>&lt;标签&gt;…&lt;/标签&gt;</code> 与 <code>[标签]…[/标签]</code> 整块剔除。名单与柏宝书共享。
         </p>
         <div class="bbi-striptag-bar">
           <input
             v-model="stripTagDraft"
             class="bbi-input"
             type="text"
-            placeholder="标签名,如 snow"
+            placeholder="标签名，如 snow 或 备注"
             @keydown.enter.prevent="addStripTag"
           />
           <button class="bbi-btn bbi-btn-primary bbi-btn-sm" type="button" @click="addStripTag">
@@ -1780,7 +2309,7 @@ async function confirmUpdate() {
         </div>
         <ul v-if="settings.excludes.customStripTags.length" class="bbi-exclude-chips">
           <li v-for="tag in settings.excludes.customStripTags" :key="tag" class="bbi-exclude-chip">
-            <span class="bbi-exclude-chip-name">&lt;{{ tag }}&gt;</span>
+            <span class="bbi-exclude-chip-name">{{ tag }}</span>
             <button class="bbi-exclude-chip-x" type="button" title="移除" @click="removeStripTag(tag)">
               <Icon name="close" />
             </button>
@@ -2391,6 +2920,24 @@ async function confirmUpdate() {
         </div>
       </template>
     </BackupSelectModal>
+
+    <AppearanceStudioModal v-model:open="appearanceStudioOpen" />
+
+    <BackupSelectModal
+      :open="appearanceBackupOpen"
+      :kind="appearanceBackupKind"
+      :title="appearanceBackupKind === 'export' ? '导出自定义美化样式' : '导入美化样式'"
+      :hint="
+        appearanceBackupKind === 'export'
+          ? '勾选需要导出的自定义样式，导出为标准主题包文件。'
+          : '自动识别单件与主题合集，选择合并或替换方式导入。'
+      "
+      replace-warning="将清空原有自定义美化样式后再导入，内置样式不受影响。"
+      :items="appearanceBackupItems"
+      :filter-tabs="appearanceBackupFilters"
+      @close="appearanceBackupOpen = false"
+      @confirm="handleAppearanceBackupConfirm"
+    />
 
     <ConfirmDialog
       v-model:open="updateConfirmOpen"
@@ -3329,6 +3876,176 @@ async function confirmUpdate() {
 .bbi-stamp-album-bar__btn {
   flex: 0 0 auto;
   white-space: nowrap;
+}
+
+/* —— 美化设置工坊横幅与行内工具 —— */
+.bbi-appear-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: var(--bbi-surface-2);
+  border: 1px solid var(--bbi-line);
+}
+.bbi-appear-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.bbi-appear-banner-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--bbi-ink);
+}
+.bbi-appear-banner-sub {
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
+  line-height: 1.4;
+}
+.bbi-appear-banner-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.bbi-appear-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bbi-rand-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  margin: -2px 0 8px;
+  border-radius: 10px;
+  background: var(--bbi-surface-2);
+  border: 1px solid var(--bbi-line);
+}
+.bbi-rand-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.bbi-rand-sep {
+  font-size: 11px;
+  color: var(--bbi-ink-muted);
+  padding: 0 2px;
+  user-select: none;
+}
+.bbi-rand-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface);
+  color: var(--bbi-ink-soft);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.bbi-rand-chip:hover {
+  border-color: var(--bbi-accent);
+  color: var(--bbi-ink);
+}
+.bbi-rand-chip.is-active {
+  background: color-mix(in srgb, var(--bbi-accent) 18%, var(--bbi-surface));
+  border-color: var(--bbi-accent);
+  color: var(--bbi-accent);
+}
+.bbi-rand-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--bbi-ink-muted);
+}
+.bbi-appear-suites {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+}
+.bbi-appear-suites-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bbi-ink-muted);
+}
+.bbi-appear-suite-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bbi-appear-suite-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+  color: var(--bbi-ink-soft);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.bbi-appear-suite-chip:hover {
+  border-color: var(--bbi-accent);
+  color: var(--bbi-ink);
+}
+.bbi-appear-suite-chip.is-active {
+  background: color-mix(in srgb, var(--bbi-accent) 18%, var(--bbi-surface));
+  border-color: var(--bbi-accent);
+  color: var(--bbi-accent);
+}
+.bbi-appear-suite-dot {
+  width: 7.5px;
+  height: 7.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.bbi-appear-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bbi-accent) 12%, var(--bbi-surface));
+  border: 1px solid color-mix(in srgb, var(--bbi-accent) 36%, var(--bbi-line));
+}
+.bbi-appear-prompt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-soft);
+  flex: 1 1 180px;
+}
+.bbi-appear-prompt-copy strong {
+  font-size: 12px;
+  color: var(--bbi-ink);
+}
+.bbi-appear-prompt-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* ============ 移动端:折叠区内部正文整体收一号,与窄屏标题节奏统一 ============ */

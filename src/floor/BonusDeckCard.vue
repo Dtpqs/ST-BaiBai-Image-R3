@@ -1,15 +1,27 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { getBonusCategoryLabel, type BonusTagMeta } from '@/autoTag/bonusPresets';
+import {
+  getBonusCategoryLabel,
+  type BonusTagMeta,
+  type ConcreteBonusBoxTheme,
+} from '@/autoTag/bonusPresets';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import type { ComicLayout } from '@/backends/mossLayout';
 import type { Orientation } from '@/backends/size';
+import BuiltinBonusBox from '@/components/BuiltinBonusBox.vue';
+import CustomThemeStage from '@/components/CustomThemeStage.vue';
 import Icon from '@/components/Icon.vue';
 import Card from '@/floor/Card.vue';
 import { getGenRecord, slotKey } from '@/floor/genState';
 import { isImageMissing } from '@/floor/missingImages';
 import { promptHash, type BbiImageEntry } from '@/floor/storage';
-import { ensureBonusSettings, type ComfyKind } from '@/state/settings';
+import { resolveFloorAppearance } from '@/state/appearanceThemes';
+import {
+  ensureAppearanceSettings,
+  ensureBonusSettings,
+  findCustomAppearancePack,
+  type ComfyKind,
+} from '@/state/settings';
 
 export interface BonusDeckItem {
   prompt: string;
@@ -26,10 +38,12 @@ export interface BonusDeckItem {
   swipeId: number;
   history: BbiImageEntry[];
   staleEntry: BbiImageEntry | null;
+  totalSlotCount?: number;
+  oldVersionCount?: number;
   chatId: string;
 }
 
-type ConcreteSkin = 'cube' | 'gacha' | 'orrery';
+type ConcreteSkin = ConcreteBonusBoxTheme;
 
 /** 会话内跨重水合保留每个楼层特典盲盒的展开态与当前翻页位置，避免后台出图重水合时意外合上。 */
 const deckOpenState = reactive<Record<string, boolean>>({});
@@ -205,26 +219,30 @@ const POLY_LIGHT = norm3([-0.48, -0.62, 0.84]);
 const POLY_RIM = norm3([0.65, 0.42, 0.55]);
 
 const SKIN_PALETTES: Record<ConcreteSkin, readonly string[]> = {
+  'snow-globe': ['#ffffff', '#a6dcff', '#dff4ff', '#ffe29c', '#7bc4f2'],
+  'firefly-jar': ['#fff6b8', '#ffc857', '#ff9f43', '#8ce6c8', '#ffffff'],
+  'ink-scroll': ['#f5d48a', '#e05248', '#ffffff', '#7bb8b0', '#d9a452'],
+  'pixel-chest': ['#ffe066', '#b894ff', '#ff5c8a', '#ffffff', '#6be5ff'],
+  'wax-envelope': ['#f5dfb8', '#df4f45', '#ffffff', '#e6b868', '#5280a6'],
+  'retro-tape': ['#ff8652', '#5ad0e6', '#fff2d6', '#ffd166', '#ffffff'],
+  'polaroid-cam': ['#b8e0ad', '#fff8e2', '#f4c95d', '#e76f51', '#ffffff'],
   cube: ['#ffffff', '#fff2cc', '#e5cfa0', '#dce6fa', '#f6e7c4'],
   gacha: ['#ff5e6a', '#ffffff', '#ffe699', '#ff9aa2', '#ffd166'],
   orrery: ['#ffe5a3', '#d9a852', '#c8dcff', '#b89eff', '#f4b8d8'],
 };
 
 const SKIN_OPEN_BADGE: Record<ConcreteSkin, string> = {
+  'snow-globe': '冬雪水晶球',
+  'firefly-jar': '夏夜萤火瓶',
+  'ink-scroll': '丹青手卷',
+  'pixel-chest': '像素宝箱',
+  'wax-envelope': '旧日信封',
+  'retro-tape': '复古磁带',
+  'polaroid-cam': '拍立得机',
   cube: '白金典藏',
   gacha: '精灵球扭蛋',
   orrery: '星夜魔盒',
 };
-
-function hashSkinForKey(key: string): ConcreteSkin {
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i++) {
-    h ^= key.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const skins: ConcreteSkin[] = ['cube', 'gacha', 'orrery'];
-  return skins[Math.abs(h) % skins.length];
-}
 
 const props = defineProps<{
   chatId: string;
@@ -235,12 +253,15 @@ const props = defineProps<{
 
 const deckKey = computed(() => `${props.chatId}:${props.messageId}:${props.swipeId}`);
 const bonusCfg = computed(() => ensureBonusSettings());
+const appearanceCfg = computed(() => ensureAppearanceSettings());
+const resolvedAppearance = computed(() =>
+  resolveFloorAppearance(appearanceCfg.value, bonusCfg.value.boxTheme, deckKey.value),
+);
+const customBonusPack = computed(() =>
+  findCustomAppearancePack('bonus', resolvedAppearance.value.bonusCustomPackId),
+);
 
-const activeSkin = computed<ConcreteSkin>(() => {
-  const pref = bonusCfg.value.boxTheme;
-  if (pref === 'cube' || pref === 'gacha' || pref === 'orrery') return pref;
-  return hashSkinForKey(deckKey.value);
-});
+const activeSkin = computed<ConcreteSkin>(() => resolvedAppearance.value.bonusSkin);
 
 const expanded = computed<boolean>({
   get: () => !!deckOpenState[deckKey.value],
@@ -294,28 +315,41 @@ const busyCount = computed(() =>
   }).length,
 );
 
+const SKIN_STATUS_COPY: Record<
+  ConcreteSkin,
+  { busy: string; ready: string; pending: string }
+> = {
+  cube: { busy: '显影充能中', ready: '点击拆盒', pending: '点击拆盒' },
+  orrery: { busy: '星轨显影中', ready: '触碰共振', pending: '点击共振' },
+  gacha: { busy: '显影摇晃中', ready: '捕获开启', pending: '点击开启' },
+  'pixel-chest': { busy: '宝箱蓄能中', ready: '解锁开箱', pending: '点击开箱' },
+  'snow-globe': { busy: '雪雾凝聚中', ready: '摇摇雪球', pending: '摇摇雪球' },
+  'firefly-jar': { busy: '流萤汇聚中', ready: '打开瓶子', pending: '打开瓶子' },
+  'ink-scroll': { busy: '丹青晕染中', ready: '展卷赏画', pending: '点击展卷' },
+  'wax-envelope': { busy: '火漆封缄中', ready: '启封拆信', pending: '点击启封' },
+  'retro-tape': { busy: '磁带倒带中', ready: '推带播放', pending: '点击播放' },
+  'polaroid-cam': { busy: '相纸显影中', ready: '咔嚓出片', pending: '点击显影' },
+};
+
 const pillStatusText = computed(() => {
   const total = props.items.length;
   const skin = activeSkin.value;
-  const skinName = SKIN_OPEN_BADGE[skin];
+  const skinName = customBonusPack.value ? customBonusPack.value.name : SKIN_OPEN_BADGE[skin];
+  const copy = SKIN_STATUS_COPY[skin];
   if (busyCount.value > 0) {
     const prog = total > 1 ? ` (${readyCount.value}/${total})` : '';
-    if (skin === 'gacha') return `${skinName} · 显影摇晃中${prog} · 可先开启`;
-    if (skin === 'orrery') return `${skinName} · 星轨显影中${prog} · 可先开启`;
-    return `${skinName} · 显影充能中${prog} · 可先拆开`;
+    if (customBonusPack.value) return `${skinName} · 绘制中${prog} · 可先拆开`;
+    return `${skinName} · ${copy.busy}${prog} · 可先开启`;
   }
   const countLabel = `${total} 帧`;
   if (readyCount.value === total && total > 0) {
-    if (skin === 'gacha') return `${skinName} · ${countLabel} · 捕获开启`;
-    if (skin === 'orrery') return `${skinName} · ${countLabel} · 触碰共振`;
-    return `${skinName} · ${countLabel} · 点击拆盒`;
+    if (customBonusPack.value) return `${skinName} · ${countLabel} · 点击拆封`;
+    return `${skinName} · ${countLabel} · ${copy.ready}`;
   }
   if (readyCount.value > 0) {
     return `${skinName} · 已成 ${readyCount.value}/${total} · 点击开启`;
   }
-  if (skin === 'gacha') return `${skinName} · ${countLabel} · 点击开启`;
-  if (skin === 'orrery') return `${skinName} · ${countLabel} · 点击共振`;
-  return `${skinName} · ${countLabel} · 点击拆盒`;
+  return `${skinName} · ${countLabel} · ${copy.pending}`;
 });
 
 /* ============ 视口休眠 + Canvas 物理星尘/光学爆光 + 3D 多角星体引擎 ============ */
@@ -446,9 +480,23 @@ function drawFourPointStar(
   ctx.restore();
 }
 
+const customBonusTokens = computed(() => ({
+  status: pillStatusText.value,
+  count: props.items.length,
+  ready: readyCount.value,
+  busy: busyCount.value,
+  titles: props.items.map(i => i.bonus.title).filter(Boolean).join('、'),
+  phase: phase.value,
+}));
+
+const customBonusStateAttrs = computed(() => ({
+  'data-phase': phase.value,
+  'data-busy': busyCount.value > 0 ? '1' : '0',
+}));
+
 function renderPolyStarFrame(): void {
   const canvas = polyCanvasRef.value;
-  if (!canvas || activeSkin.value !== 'orrery' || expanded.value) return;
+  if (!canvas || customBonusPack.value || activeSkin.value !== 'orrery' || expanded.value) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
@@ -594,9 +642,13 @@ function tickFrame(): void {
           const tint =
             skin === 'gacha'
               ? 'rgba(255, 198, 206,'
-              : skin === 'orrery'
+              : skin === 'orrery' || skin === 'pixel-chest'
                 ? 'rgba(216, 204, 255,'
-                : 'rgba(255, 246, 224,';
+                : skin === 'snow-globe'
+                  ? 'rgba(182, 228, 255,'
+                  : skin === 'polaroid-cam'
+                    ? 'rgba(196, 234, 188,'
+                    : 'rgba(255, 246, 224,';
           for (let i = 0; i < 10; i++) {
             ctx.rotate((Math.PI * 2) / 10);
             const len = i % 2 === 0 ? rayLen : rayLen * 0.66;
@@ -873,9 +925,26 @@ onBeforeUnmount(() => {
       aria-hidden="true"
     />
 
+    <!-- 折叠态：自定义美化盲盒主题包（独立 ShadowRoot 安全沙箱） -->
+    <button
+      v-if="!expanded && customBonusPack"
+      type="button"
+      class="bbi-bbx-pedestal bbi-bbx-pedestal--custom"
+      :title="pillStatusText"
+      @click="openBlindBox"
+    >
+      <CustomThemeStage
+        slot="bonus"
+        :html="customBonusPack.html"
+        :css="customBonusPack.css"
+        :tokens="customBonusTokens"
+        :state-attrs="customBonusStateAttrs"
+      />
+    </button>
+
     <!-- 折叠态：3 款真 3D 立体动态盲盒舞台（零笨重矩形卡感） -->
     <button
-      v-if="!expanded"
+      v-else-if="!expanded"
       type="button"
       class="bbi-bbx-pedestal"
       :title="pillStatusText"
@@ -926,7 +995,7 @@ onBeforeUnmount(() => {
       </span>
 
       <!-- 款式 C：星夜蓝紫黑 · 三重星轨 + 3D 实时旋转多角星体（金平糖星晶） -->
-      <span v-else class="bbi-bbx-orrery-stage" aria-hidden="true">
+      <span v-else-if="activeSkin === 'orrery'" class="bbi-bbx-orrery-stage" aria-hidden="true">
         <span class="bbi-bbx-orrery-cosmos" />
         <span class="bbi-bbx-orrery-asm" :style="tiltStyle">
           <span class="bbi-bbx-oring bbi-bbx-oring--outer" />
@@ -935,6 +1004,9 @@ onBeforeUnmount(() => {
           <canvas ref="polyCanvasRef" class="bbi-bbx-poly" width="164" height="164" />
         </span>
       </span>
+
+      <!-- 新增 7 款成套真 3D 盲盒 -->
+      <BuiltinBonusBox v-else :skin="activeSkin" :tilt-style="tiltStyle" />
 
       <span class="bbi-bbx-shadow" aria-hidden="true" />
       <span class="bbi-bbx-pill">
@@ -953,7 +1025,7 @@ onBeforeUnmount(() => {
               <div class="bbi-bonus-deck__title-row">
                 <span class="bbi-bonus-pill">
                   <Icon name="sparkles" :size="11" />
-                  {{ SKIN_OPEN_BADGE[activeSkin] }}
+                  {{ customBonusPack ? customBonusPack.name : SKIN_OPEN_BADGE[activeSkin] }}
                 </span>
                 <span class="bbi-bonus-title" :title="currentItem.bonus.title">
                   {{ currentItem.bonus.title }}
@@ -1046,6 +1118,8 @@ onBeforeUnmount(() => {
                 :swipe-id="item.swipeId"
                 :history="item.history"
                 :stale-entry="item.staleEntry"
+                :total-slot-count="item.totalSlotCount"
+                :old-version-count="item.oldVersionCount"
                 :chat-id="item.chatId"
               />
             </div>
