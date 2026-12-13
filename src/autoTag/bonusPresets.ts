@@ -22,6 +22,7 @@ export type BonusBuiltinCategory = 'editorial' | 'daily' | 'au' | 'nsfw';
 export type BonusCategory = BonusBuiltinCategory | (string & {});
 export type BonusTriggerMode = 'off' | 'random' | 'always';
 export type BonusApiMode = 'same_round' | 'separate_round';
+export type BonusDedupeMode = 'global' | 'character' | 'recent';
 export type ConcreteBonusBoxTheme =
   | 'snow-globe'
   | 'firefly-jar'
@@ -109,6 +110,12 @@ export const BONUS_API_MODES: { value: BonusApiMode; label: string }[] = [
   { value: 'separate_round', label: '单独再出一轮' },
 ];
 
+export const BONUS_DEDUPE_MODES: { value: BonusDedupeMode; label: string }[] = [
+  { value: 'global', label: '全局库不重复' },
+  { value: 'character', label: '角色库不重复' },
+  { value: 'recent', label: '近期轻量避重' },
+];
+
 export interface BonusPreset {
   id: string;
   name: string;
@@ -147,6 +154,12 @@ export interface BonusSettings {
   apiMode: BonusApiMode;
   /** 单独一轮模式专用渠道 ID（空串 = 复用生图副 API） */
   channelId: string;
+  /** 随机保底去重策略：全局库不重复 / 角色库不重复 / 近期轻量避重 */
+  dedupeMode: BonusDedupeMode;
+  /** 全局本轮已开/已抽盲盒 ID（独立文件仓持久化，不进词库备份） */
+  drawnGlobalIds: string[];
+  /** 按角色名分开记录的本轮已开/已抽盲盒 ID（独立文件仓持久化，不进词库备份） */
+  drawnByCharacter: Record<string, string[]>;
   /** 特典出图后自动加入图库收藏池 */
   autoFavorite: boolean;
   /** 是否允许「私密限定 (NSFW)」分类参与全部池随机抽签（默认关闭防误触；手动切到私密限定分类仍可随时点选/单抽） */
@@ -556,6 +569,9 @@ export function bonusSettingsDefaults(): BonusSettings {
     countPerFloor: 1,
     apiMode: 'same_round',
     channelId: '',
+    dedupeMode: 'recent',
+    drawnGlobalIds: [],
+    drawnByCharacter: {},
     autoFavorite: true,
     allowNsfwInRandom: false,
     boxTheme: 'snow-globe',
@@ -641,6 +657,43 @@ function normalizeCount(raw: unknown): number {
   return Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1;
 }
 
+function normalizeBonusDedupeMode(raw: unknown): BonusDedupeMode {
+  return raw === 'global' || raw === 'character' || raw === 'recent' ? raw : 'recent';
+}
+
+/** 规范化角色维度保底 key（排除 SillyTavern System 与空白名）。 */
+export function normalizeBonusCharacterKey(raw?: string | null): string {
+  const clean = typeof raw === 'string' ? raw.trim() : '';
+  if (!clean || clean.toLowerCase() === 'sillytavern system') return '';
+  return clean;
+}
+
+function normalizeStringIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizeDrawnByCharacter(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = normalizeBonusCharacterKey(key);
+    if (!cleanKey) continue;
+    const list = normalizeStringIdList(val);
+    if (list.length) out[cleanKey] = list;
+  }
+  return out;
+}
+
 export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): BonusSettings {
   const d = bonusSettingsDefaults();
   if (!raw || typeof raw !== 'object') return d;
@@ -651,6 +704,9 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
   const apiMode: BonusApiMode =
     raw.apiMode === 'separate_round' || raw.apiMode === 'same_round' ? raw.apiMode : d.apiMode;
   const channelId = typeof raw.channelId === 'string' ? raw.channelId.trim() : '';
+  const dedupeMode = normalizeBonusDedupeMode(raw.dedupeMode);
+  const drawnGlobalIds = normalizeStringIdList(raw.drawnGlobalIds);
+  const drawnByCharacter = normalizeDrawnByCharacter(raw.drawnByCharacter);
   const autoFavorite = typeof raw.autoFavorite === 'boolean' ? raw.autoFavorite : d.autoFavorite;
   const allowNsfwInRandom =
     typeof raw.allowNsfwInRandom === 'boolean' ? raw.allowNsfwInRandom : d.allowNsfwInRandom;
@@ -726,6 +782,9 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
     countPerFloor,
     apiMode,
     channelId,
+    dedupeMode,
+    drawnGlobalIds,
+    drawnByCharacter,
     autoFavorite,
     allowNsfwInRandom,
     boxTheme,
@@ -1245,6 +1304,192 @@ export function recordRecentBonusIds(ids: Iterable<string>): void {
   }
 }
 
+/**
+ * 统一录入已开/已抽盲盒 ID（无论自动随机、手动随机还是手动指定开盒均调用此函数）：
+ * - 同步记入全局已抽袋 `drawnGlobalIds`、当前角色已抽袋 `drawnByCharacter[charKey]` 与会话近期冷却队列；
+ * - 两个库维度同时维护，用户在「全局库不重复」与「角色库不重复」之间切换时进度始终连贯。
+ */
+export function recordBonusDrawnIds(
+  cfg: BonusSettings | null | undefined,
+  ids: Iterable<string>,
+  characterName?: string | null,
+): void {
+  const cleanIds: string[] = [];
+  for (const raw of ids) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (id) cleanIds.push(id);
+  }
+  if (!cleanIds.length) return;
+  recordRecentBonusIds(cleanIds);
+  if (!cfg) return;
+
+  if (!Array.isArray(cfg.drawnGlobalIds)) cfg.drawnGlobalIds = [];
+  const globalSet = new Set(cfg.drawnGlobalIds);
+  for (const id of cleanIds) {
+    if (!globalSet.has(id)) {
+      cfg.drawnGlobalIds.push(id);
+      globalSet.add(id);
+    }
+  }
+
+  const charKey = normalizeBonusCharacterKey(characterName);
+  if (charKey) {
+    if (!cfg.drawnByCharacter || typeof cfg.drawnByCharacter !== 'object') {
+      cfg.drawnByCharacter = {};
+    }
+    const existing = Array.isArray(cfg.drawnByCharacter[charKey]) ? [...cfg.drawnByCharacter[charKey]] : [];
+    const charSet = new Set(existing);
+    let changed = false;
+    for (const id of cleanIds) {
+      if (!charSet.has(id)) {
+        existing.push(id);
+        charSet.add(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      cfg.drawnByCharacter = { ...cfg.drawnByCharacter, [charKey]: existing };
+    }
+  }
+}
+
+/** 清理某维度已抽袋中属于指定池子的 ID（用于整轮抽空后自动开启新一轮，保留池外/暂关分类的进度）。 */
+function clearBagIdsInPool(
+  cfg: BonusSettings,
+  scope: 'global' | 'character',
+  poolIds: ReadonlySet<string>,
+  charKey: string,
+): void {
+  if (scope === 'global') {
+    if (!Array.isArray(cfg.drawnGlobalIds)) cfg.drawnGlobalIds = [];
+    cfg.drawnGlobalIds = cfg.drawnGlobalIds.filter(id => !poolIds.has(id));
+    return;
+  }
+  if (!charKey || !cfg.drawnByCharacter || typeof cfg.drawnByCharacter !== 'object') return;
+  const list = cfg.drawnByCharacter[charKey];
+  if (!Array.isArray(list)) return;
+  const remaining = list.filter(id => !poolIds.has(id));
+  const next = { ...cfg.drawnByCharacter };
+  if (remaining.length) next[charKey] = remaining;
+  else delete next[charKey];
+  cfg.drawnByCharacter = next;
+}
+
+/** 重置已抽保底进度（供设置页「重置」按钮调用）。 */
+export function resetBonusDrawnProgress(
+  cfg: BonusSettings,
+  scope: 'global' | 'character' | 'all',
+  characterName?: string | null,
+): void {
+  if (scope === 'global' || scope === 'all') {
+    cfg.drawnGlobalIds = [];
+  }
+  if (scope === 'all') {
+    cfg.drawnByCharacter = {};
+    return;
+  }
+  if (scope === 'character') {
+    const charKey = normalizeBonusCharacterKey(characterName);
+    if (!charKey || !cfg.drawnByCharacter) return;
+    if (charKey in cfg.drawnByCharacter) {
+      const next = { ...cfg.drawnByCharacter };
+      delete next[charKey];
+      cfg.drawnByCharacter = next;
+    }
+  }
+}
+
+/**
+ * 将集邮册静态索引 JSON（/user/files/bonus_stamp_album_v1.json）中的历史已解锁盲盒，
+ * 增量合并进冬雪版的全局与按角色已抽保底记录中（纯只读解析，绝不依赖集邮册运行态）。
+ */
+export function mergeStampAlbumIntoBonusDrawn(
+  cfg: BonusSettings,
+  rawAlbum: unknown,
+): { addedGlobal: number; addedCharEntries: number } {
+  if (!rawAlbum || typeof rawAlbum !== 'object') return { addedGlobal: 0, addedCharEntries: 0 };
+  const slots = (rawAlbum as { slots?: unknown }).slots;
+  if (!slots || typeof slots !== 'object' || Array.isArray(slots)) {
+    return { addedGlobal: 0, addedCharEntries: 0 };
+  }
+  if (!Array.isArray(cfg.drawnGlobalIds)) cfg.drawnGlobalIds = [];
+  if (!cfg.drawnByCharacter || typeof cfg.drawnByCharacter !== 'object') {
+    cfg.drawnByCharacter = {};
+  }
+
+  const globalSet = new Set(cfg.drawnGlobalIds);
+  const nextByChar: Record<string, string[]> = { ...cfg.drawnByCharacter };
+  const charSetMap = new Map<string, Set<string>>();
+  let addedGlobal = 0;
+  let addedCharEntries = 0;
+
+  for (const [slotKey, rawSlot] of Object.entries(slots as Record<string, unknown>)) {
+    if (!rawSlot || typeof rawSlot !== 'object') continue;
+    const slotObj = rawSlot as { presetId?: unknown; images?: unknown };
+    const presetId =
+      typeof slotObj.presetId === 'string' && slotObj.presetId.trim()
+        ? slotObj.presetId.trim()
+        : slotKey.trim();
+    if (!presetId) continue;
+    const images = Array.isArray(slotObj.images) ? slotObj.images : [];
+    if (!images.length) continue;
+
+    if (!globalSet.has(presetId)) {
+      cfg.drawnGlobalIds.push(presetId);
+      globalSet.add(presetId);
+      addedGlobal++;
+    }
+
+    for (const rawImg of images) {
+      if (!rawImg || typeof rawImg !== 'object') continue;
+      const charKey = normalizeBonusCharacterKey((rawImg as { character?: unknown }).character as string);
+      if (!charKey) continue;
+      let cset = charSetMap.get(charKey);
+      if (!cset) {
+        const list = Array.isArray(nextByChar[charKey]) ? [...nextByChar[charKey]] : [];
+        nextByChar[charKey] = list;
+        cset = new Set(list);
+        charSetMap.set(charKey, cset);
+      }
+      if (!cset.has(presetId)) {
+        nextByChar[charKey].push(presetId);
+        cset.add(presetId);
+        addedCharEntries++;
+      }
+    }
+  }
+
+  if (addedCharEntries > 0) {
+    cfg.drawnByCharacter = nextByChar;
+  }
+  return { addedGlobal, addedCharEntries };
+}
+
+/** 计算当前有效全池随机词库下的保底进度（用于设置页展示）。 */
+export function getBonusDedupeProgress(
+  cfg: BonusSettings | null | undefined,
+  characterName?: string | null,
+): { mode: BonusDedupeMode; drawn: number; total: number; charKey: string } {
+  const norm = normalizeBonusSettings(cfg);
+  const allowNsfw = norm.allowNsfwInRandom;
+  const activePool = listAllBonusPresets(norm).filter(
+    p => p.enabled && isBonusCategoryEnabled(norm, p.category) && (allowNsfw || !isBonusCategoryNsfw(norm, p.category)),
+  );
+  const poolIdSet = new Set(activePool.map(p => p.id));
+  const charKey = normalizeBonusCharacterKey(characterName);
+
+  if (norm.dedupeMode === 'global') {
+    const drawn = norm.drawnGlobalIds.filter(id => poolIdSet.has(id)).length;
+    return { mode: 'global', drawn, total: activePool.length, charKey };
+  }
+  if (norm.dedupeMode === 'character') {
+    const list = charKey ? (norm.drawnByCharacter[charKey] ?? []) : [];
+    const drawn = list.filter(id => poolIdSet.has(id)).length;
+    return { mode: 'character', drawn, total: activePool.length, charKey };
+  }
+  return { mode: 'recent', drawn: 0, total: activePool.length, charKey };
+}
+
 function defaultUniformRng(): number {
   const c = globalThis.crypto;
   if (c && typeof c.getRandomValues === 'function') {
@@ -1272,10 +1517,11 @@ function shuffleInPlace<T>(arr: T[], rng: () => number): T[] {
 }
 
 /**
- * 前端真随机不放回抽签（按设定张数抽取，不超过当前可用词库总数），自带两层防重复避重：
- * 1. 优先彻底避开 `excludeIds`（本楼与近楼已抽过的样式）以及会话近期冷却队列 `recentBonusHistory`；
- * 2. 若剩余未抽池足够，全部从全新未抽池中真随机抽取；不足时再从未在本楼出现过的较旧冷却项中补齐；
- * 3. 抽完后自动记入 `recentBonusHistory`（仅当 `remember !== false`），杜绝单楼连抽出现 AB/AC/AD 反复撞车。
+ * 前端真随机不放回抽签（按设定张数抽取，不超过当前可用词库总数），支持三档随机保底机制：
+ * - `global`（全局库不重复）：整库抽完一轮再自动重洗开启新一轮；
+ * - `character`（角色库不重复）：按当前聊天角色独立维护已抽袋，各角色一轮不重样；
+ * - `recent`（近期轻量避重）：避开 `excludeIds`（本楼/近楼）与会话近期 12 条冷却队列。
+ * 抽完后只要 `remember !== false`，统一把结果录入全局袋、当前角色袋与近期冷却队列。
  */
 export function rollBonusPresets(
   cfg: BonusSettings | null | undefined,
@@ -1283,6 +1529,7 @@ export function rollBonusPresets(
   opts: {
     category?: BonusCategory | 'all';
     excludeIds?: Iterable<string>;
+    characterName?: string | null;
     remember?: boolean;
     rng?: () => number;
   } = {},
@@ -1321,12 +1568,16 @@ export function rollBonusPresets(
 
   const hardExclude = new Set<string>(opts.excludeIds ?? []);
   const recentSet = new Set<string>(recentBonusHistory);
+  const charKey = normalizeBonusCharacterKey(opts.characterName);
+  const effectiveBagScope: 'global' | 'character' | null =
+    norm.dedupeMode === 'global'
+      ? 'global'
+      : norm.dedupeMode === 'character'
+        ? charKey
+          ? 'character'
+          : 'global'
+        : null;
 
-  // 第一梯队：既不在本楼硬排除里、也没进近期冷却的全新词条
-  const fresh = shuffleInPlace(
-    pool.filter(p => !hardExclude.has(p.id) && !recentSet.has(p.id)),
-    rng,
-  );
   const picked: BonusPreset[] = [];
   const pickedIds = new Set<string>();
 
@@ -1339,27 +1590,75 @@ export function rollBonusPresets(
     }
   };
 
-  pushUnique(fresh);
+  if (effectiveBagScope) {
+    const bagList =
+      effectiveBagScope === 'global'
+        ? norm.drawnGlobalIds
+        : (norm.drawnByCharacter[charKey] ?? []);
+    const bagSet = new Set<string>(bagList);
 
-  // 第二梯队：若全新池不够，从近期冷却里按「最久未抽优先」且不在本楼硬排除里的补足
-  if (picked.length < wanted) {
-    const cooled = pool
-      .filter(p => !pickedIds.has(p.id) && !hardExclude.has(p.id))
-      .sort((a, b) => recentBonusHistory.indexOf(a.id) - recentBonusHistory.indexOf(b.id));
-    pushUnique(cooled);
-  }
-
-  // 第三梯队：整池极小（例如用户只勾选了 2 套）时，从剩余池兜底补齐
-  if (picked.length < wanted) {
-    const rest = shuffleInPlace(
-      pool.filter(p => !pickedIds.has(p.id)),
+    // 第一梯队：本轮袋子里未抽过、且不在本楼硬排除里的全新词条
+    const freshInRound = shuffleInPlace(
+      pool.filter(p => !hardExclude.has(p.id) && !bagSet.has(p.id)),
       rng,
     );
-    pushUnique(rest);
+    pushUnique(freshInRound);
+
+    // 若本轮全新词条不足本次所需张数 → 本轮已抽空，自动开启新一轮并从新池补齐
+    if (picked.length < wanted) {
+      if (cfg && opts.remember !== false) {
+        clearBagIdsInPool(cfg, effectiveBagScope, new Set(pool.map(p => p.id)), charKey);
+      }
+    }
+
+    if (picked.length < wanted) {
+      // 新一轮优先避开本楼已有与近期冷却
+      const nextRoundFresh = shuffleInPlace(
+        pool.filter(p => !pickedIds.has(p.id) && !hardExclude.has(p.id) && !recentSet.has(p.id)),
+        rng,
+      );
+      pushUnique(nextRoundFresh);
+    }
+    if (picked.length < wanted) {
+      const nextRoundNonFloor = shuffleInPlace(
+        pool.filter(p => !pickedIds.has(p.id) && !hardExclude.has(p.id)),
+        rng,
+      );
+      pushUnique(nextRoundNonFloor);
+    }
+    if (picked.length < wanted) {
+      const rest = shuffleInPlace(
+        pool.filter(p => !pickedIds.has(p.id)),
+        rng,
+      );
+      pushUnique(rest);
+    }
+  } else {
+    // 近期轻量避重（原逻辑）：第一梯队避开本楼/近楼与近期 12 条冷却
+    const fresh = shuffleInPlace(
+      pool.filter(p => !hardExclude.has(p.id) && !recentSet.has(p.id)),
+      rng,
+    );
+    pushUnique(fresh);
+
+    if (picked.length < wanted) {
+      const cooled = pool
+        .filter(p => !pickedIds.has(p.id) && !hardExclude.has(p.id))
+        .sort((a, b) => recentBonusHistory.indexOf(a.id) - recentBonusHistory.indexOf(b.id));
+      pushUnique(cooled);
+    }
+
+    if (picked.length < wanted) {
+      const rest = shuffleInPlace(
+        pool.filter(p => !pickedIds.has(p.id)),
+        rng,
+      );
+      pushUnique(rest);
+    }
   }
 
   if (opts.remember !== false && picked.length) {
-    recordRecentBonusIds(picked.map(p => p.id));
+    recordBonusDrawnIds(cfg, picked.map(p => p.id), opts.characterName);
   }
   return picked;
 }
@@ -1533,7 +1832,7 @@ export function buildSameRoundBonusInstruction(
     `1. 正文 "images" 必须 100% 严格遵守上方全部主系统指令与当前导演模式（不得因附加 bonus 而丝毫削弱或改变正文的选图、分格、画风与数量）；"bonus" 则完全独立于正文导演模式，仅忠实服从下方各自抽中的特典样式，严禁把正文的漫画分镜、多格切镜或特定视角模板套用到未要求多格的 bonus 条目中。${comicScopeNote}`,
     `2. 对标记为「需换装/形态变身」的特典：必须锁定角色库中的核心辨识度（同人身份、发色发型、瞳色、标志特征），**彻底替换掉原常服**为该特典的精美造型/变身形态，并按题材自然搭配契合的配饰（如耳饰、发饰、围巾、披肩、手套等；未要求戴帽子的题材保持自然发型，勿强行戴帽）。`,
     `3. 提示词采用精细英文长短句结合 NAI 权重语法（如 ((...))、1.3::...::），细节刻画构图、材质、光影与氛围；**严禁宽泛 warm colors（防偏黄）、严禁 split screen / white border、严禁商业商标文字**。`,
-    `4. "note" 为 10~22 字优雅克制的中文画册短题记，像实体特典明信片底部的一句题词。`,
+    `4. "note" 为 10~22 字优雅克制的中文诗意短题记，像实体特典明信片底部的留白寄语或文学氛围句；**严禁写成画面说明书或直白复述衣着/肢体变形描写**（禁止出现“长袍化作……”“发丝变成……”“额角长出……”等直白白描），应聚焦意境、情绪或羁绊。`,
     '',
     formatRolledPresetList(rolledPresets, { cfg: opts.cfg }),
   ].join('\n');
@@ -1599,7 +1898,7 @@ export function buildSeparateBonusMessages(params: {
     '5. 凡是换装/变身类特典，请按题材自然搭配耳饰、发饰、围巾、披肩、手套或契合题材的头饰，未要求戴帽子的题材请保留自然发型，不要千篇一律强行戴帽子。',
     '6. 严禁以下雷区词：禁止宽泛 warm colors（极易发黄）、禁止 split screen / white border / panel layout、禁止空 speech bubble、禁止真实商业品牌商标文字。',
     '7. 严禁在任何字段里出现 <bbi_image>/<tag>/<nl>/<negative>/<size>/<bonus> 标签字面量。',
-    '8. note 填一句 10~22 字极富画册或拍立得氛围的中文短题记。',
+    '8. note 填一句 10~22 字极富画册或拍立得氛围的中文诗意短题记（像明信片底部的文学短句或情绪留白）；严禁写成画面说明书或直白复述衣着/肢体变形动作（如禁止“长袍延展作……”“发丝化作……”“额角生长……”），应落笔于意境、情绪或人物羁绊。',
   ].join('\n');
 
   const userParts: string[] = [

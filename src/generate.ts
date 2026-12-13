@@ -27,6 +27,7 @@ import { comfySimpleParams, composeNegative, composePositive, validateSimpleConf
 import { generateComfyImage, randomSeed, type ComfyImageResult } from '@/backends/comfyui';
 import { buildMossPrompt, type ComicLayout } from '@/backends/mossLayout';
 import { generateNaiImage, naiRandomSeed, naiSupportsCharacterPrompts } from '@/backends/nai';
+import { resolvePlanForGeneration } from '@/backends/naiOverride';
 import { effectiveOrientation, parseSize, pickSize, type Orientation } from '@/backends/size';
 import { acquireNaiSlot } from '@/floor/genQueue';
 import type { GenerationMeta } from '@/generationMeta';
@@ -243,7 +244,7 @@ export async function generateImage(
   if (!input.comic && kind === 'comic') throw new Error('当前出图方案是漫画方案，不能画插画 tag');
 
   const isNai = status.backend === 'nai';
-  const targetNaiPlan = isNai ? (input.naiPlanOverride ?? activeNaiPlan()) : null;
+  const targetNaiPlan = isNai ? resolvePlanForGeneration(input.naiPlanOverride ?? activeNaiPlan()) : null;
   const targetNaiEp = targetNaiPlan ? naiEndpointFor(targetNaiPlan) : null;
   if (isNai && targetNaiEp) {
     if (!targetNaiEp.url.trim()) throw new Error('快捷重Roll方案的 NAI 接入点未填写服务地址');

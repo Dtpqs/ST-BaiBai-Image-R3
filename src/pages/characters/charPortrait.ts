@@ -2,6 +2,7 @@ import { ref } from 'vue';
 
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { normalizeCharTagForPrompt } from '@/backends/naiOverride';
+import { normalizeImagePath } from '@/floor/missingImages';
 import { promptHash } from '@/floor/storage';
 
 export type PortraitPresetId = 'upper' | 'full' | 'closeup';
@@ -127,9 +128,14 @@ export function charPortraitKey(scope: 'chat' | 'global', name: string, chatId: 
   return cleanChat ? `chat:${cleanChat}:${cleanName}` : '';
 }
 
-/** 封面固定哈希文件名：换封面原地覆盖，不攒孤儿文件。 */
+/** 封面固定哈希文件名（兼容旧逻辑与单测）。 */
 export function charPortraitFileName(key: string): string {
   return `cp_${promptHash(key)}`;
+}
+
+/** 每次更换封面生成带时间戳的唯一文件名，彻底避开浏览器同名强缓存（旧封面由调用方异步清理）。 */
+export function charPortraitCoverFileName(key: string, stamp = Date.now()): string {
+  return `cp_${promptHash(key)}_${Math.max(0, Math.floor(stamp)).toString(36)}`;
 }
 
 /** 试画历史独立文件名（与封面完全分离，按类型保留多张供滑动挑选）。 */
@@ -141,12 +147,14 @@ const portraitVersions = ref<ReadonlyMap<string, number>>(new Map());
 
 export function charPortraitSrc(path: string): string {
   if (!path) return '';
+  const norm = normalizeImagePath(path);
   const src = path.startsWith('/') ? path : `/${path}`;
-  const v = portraitVersions.value.get(path);
+  const v = portraitVersions.value.get(norm);
   return v ? `${src}?v=${v}` : src;
 }
 
 export function bumpCharPortrait(path: string): void {
-  if (!path) return;
-  portraitVersions.value = new Map(portraitVersions.value).set(path, Date.now());
+  const norm = normalizeImagePath(path);
+  if (!norm) return;
+  portraitVersions.value = new Map(portraitVersions.value).set(norm, Date.now());
 }

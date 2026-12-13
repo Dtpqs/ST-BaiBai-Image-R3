@@ -1808,7 +1808,17 @@ export function newQuickRerollPlan(name?: string, base: NaiPlan = activeNaiPlan(
 }
 
 /**
- * 方案引用的画师串;**未选 / 指向已删条目时返回 null(= 不使用)**。
+ * 方案引用的画师串特殊占位 ID：「全库随机画师串」。
+ * 不会与内置 `bi_*` 或用户 `art_*` 碰撞；出图时才按需临时抽选具体条目，绝不覆写方案本身配置。
+ */
+export const RANDOM_NAI_ARTIST_ID = '__random__' as const;
+
+export function isRandomNaiArtistId(id: string | null | undefined): boolean {
+  return id === RANDOM_NAI_ARTIST_ID;
+}
+
+/**
+ * 方案引用的画师串;**未选 / 指向已删条目 / 随机占位时返回 null**。
  *
  * 与 naiEndpointFor 的「永不 null」刻意相反:地址不给就出不了图,所以那边一路兜底;
  * 画师串不给只是不加画风,兜底成 [0] 反而会把「不使用」悄悄变成「用库里第一条」,
@@ -1816,7 +1826,7 @@ export function newQuickRerollPlan(name?: string, base: NaiPlan = activeNaiPlan(
  */
 export function naiArtistFor(plan: NaiPlan): NaiArtistPreset | null {
   const id = plan.artistId;
-  if (!id) return null;
+  if (!id || isRandomNaiArtistId(id)) return null;
   return (
     settings.nai.artistPresets.find(a => a.id === id) ??
     BUILTIN_NAI_ARTISTS.find(a => a.id === id) ??
@@ -2458,6 +2468,7 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
     if (!endpoints.some(e => e.id === plan.endpointId)) plan.endpointId = endpoints[0].id;
     if (
       plan.artistId &&
+      !isRandomNaiArtistId(plan.artistId) &&
       !artistPresets.some(a => a.id === plan.artistId) &&
       !isBuiltinNaiArtist(plan.artistId)
     ) {
@@ -2489,6 +2500,7 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
     if (!endpoints.some(e => e.id === p.endpointId)) p.endpointId = endpoints[0].id;
     if (
       p.artistId &&
+      !isRandomNaiArtistId(p.artistId) &&
       !artistPresets.some(a => a.id === p.artistId) &&
       !isBuiltinNaiArtist(p.artistId)
     ) {
@@ -3542,6 +3554,7 @@ export function selectNaiArtist(
   opts: { syncDirectorMode?: boolean } = {},
 ): void {
   p.artistId = id;
+  if (isRandomNaiArtistId(id)) return;
   const artist = naiArtistFor(p);
   const bound = artist?.boundParams;
   if (bound) Object.assign(p, captureNaiParams(normalizeNaiPlan({ ...p, ...bound }, 0)));

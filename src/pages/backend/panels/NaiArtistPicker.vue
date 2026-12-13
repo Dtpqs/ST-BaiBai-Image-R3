@@ -9,8 +9,10 @@ import {
   activeNaiPlan,
   ensureArtistTags,
   ensureQuickRerollPlans,
+  isRandomNaiArtistId,
   naiArtistFor,
   newNaiArtist,
+  RANDOM_NAI_ARTIST_ID,
   selectNaiArtist,
   settings,
   type NaiArtistPreset,
@@ -118,10 +120,12 @@ const targetPlan = computed<NaiPlan>(
     ensureQuickRerollPlans().find(p => p.id === props.planId) ??
     activeNaiPlan(),
 );
-/** 按解析后的引用判定选中:悬空 id 视同「不使用」,与出图实际取值同口径。 */
-const currentId = computed(() =>
-  props.pickOnly ? (props.selectedArtistId ?? '') : (naiArtistFor(targetPlan.value)?.id ?? ''),
-);
+/** 按解析后的引用判定选中:保留随机占位 id;其余悬空 id 视同「不使用」,与出图实际取值同口径。 */
+const currentId = computed(() => {
+  if (props.pickOnly) return props.selectedArtistId ?? '';
+  if (isRandomNaiArtistId(targetPlan.value.artistId)) return RANDOM_NAI_ARTIST_ID;
+  return naiArtistFor(targetPlan.value)?.id ?? '';
+});
 
 interface PickItem {
   preset: NaiArtistPreset;
@@ -228,6 +232,23 @@ function createAndPick() {
               <Icon :name="pickOnly ? 'refresh' : 'close'" :size="20" />
             </span>
             <span class="pk-name">{{ pickOnly ? '跟随当前方案' : '不使用' }}</span>
+          </button>
+
+          <!-- 「随机画师串」常驻于默认画师串之前,搜索时也不藏 -->
+          <button
+            class="pk-card pk-card-random"
+            :class="{ 'is-on': isRandomNaiArtistId(currentId) }"
+            type="button"
+            role="option"
+            :aria-selected="isRandomNaiArtistId(currentId)"
+            title="每次生图从全库随机抽选画师串（含连续避重），参数优先跟随原串并自动为 4.5 跳过自然语言"
+            @click="pick(RANDOM_NAI_ARTIST_ID)"
+          >
+            <span class="pk-art pk-art-random">
+              <Icon name="shuffle" :size="22" />
+              <span class="pk-art-sub">全库随机</span>
+            </span>
+            <span class="pk-name">随机画师串</span>
           </button>
 
           <ArtistTile
@@ -378,15 +399,35 @@ function createAndPick() {
 }
 .pk-art {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   aspect-ratio: 3 / 4;
   border: 1px dashed var(--bbi-line-strong);
   border-radius: var(--bbi-radius);
   color: var(--bbi-ink-muted);
   transition:
     border-color var(--bbi-dur) var(--bbi-ease),
-    box-shadow var(--bbi-dur) var(--bbi-ease);
+    box-shadow var(--bbi-dur) var(--bbi-ease),
+    background var(--bbi-dur) var(--bbi-ease);
+}
+.pk-art-random {
+  border-style: solid;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--bbi-accent) 11%, var(--bbi-surface-2)),
+    var(--bbi-surface-2)
+  );
+  color: var(--bbi-accent);
+}
+.pk-art-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--bbi-ink-soft);
+}
+.pk-card-random.is-on .pk-art-sub {
+  color: var(--bbi-accent);
 }
 .pk-card:hover .pk-art {
   border-color: var(--bbi-accent);

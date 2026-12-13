@@ -6,24 +6,30 @@ import ModalMask from '@/components/ModalMask.vue';
 import { generateCharTags } from '@/autoTag/charAnchors';
 import { readBookMemory } from '@/autoTag/bookMemory';
 import { naiSupportsCharacterPrompts } from '@/backends/nai';
-import { listAllNaiArtists, resolveTemporaryNaiPlan } from '@/backends/naiOverride';
+import {
+  listAllNaiArtists,
+  resolvePlanForGeneration,
+  resolveTemporaryNaiPlan,
+} from '@/backends/naiOverride';
 import { saveImageFile } from '@/floor/download';
 import { openLightbox } from '@/floor/lightbox';
+import { normalizeImagePath } from '@/floor/missingImages';
 import { generationId } from '@/floor/storage';
 import { backendStatus, decideSeed, generateImage } from '@/generate';
 import NaiArtistPicker from '@/pages/backend/panels/NaiArtistPicker.vue';
 import { artistPreviewSrc } from '@/pages/backend/panels/artistPreview';
+import CharCoverGalleryPicker from '@/pages/characters/CharCoverGalleryPicker.vue';
 import {
   buildPortraitPrompt,
   bumpCharPortrait,
-  charPortraitFileName,
+  charPortraitCoverFileName,
   charPortraitKey,
   charPortraitSrc,
   charPortraitTrialFileName,
   PORTRAIT_PRESETS,
   type PortraitPresetId,
 } from '@/pages/characters/charPortrait';
-import { makeJpegThumbnail } from '@/st/imageFile';
+import { makeJpegThumbnail, readFileAsDataUrl } from '@/st/imageFile';
 import { CHAR_PORTRAIT_FOLDER, deleteUserImage, uploadUserImage } from '@/st/images';
 import {
   CHAR_TAG_FIELDS,
@@ -53,6 +59,7 @@ import {
   clearCharPortraitHistory,
   getCharPortrait,
   getCharPortraitHistory,
+  isRandomNaiArtistId,
   migrateCharPortraitHistory,
   naiArtistFor,
   removeCharPortrait,
@@ -162,6 +169,17 @@ const portraitStatus = ref('');
 const portraitError = ref('');
 const portraitSaving = ref(false);
 const trialIndex = ref(0);
+const coverImportMenuOpen = ref(false);
+const coverGalleryOpen = ref(false);
+const coverFileInput = ref<HTMLInputElement | null>(null);
+const confirmClearCoverOpen = ref(false);
+const pendingDeleteTrial = ref<TransientTrialItem | null>(null);
+const confirmDeleteTrialOpen = computed({
+  get: () => !!pendingDeleteTrial.value,
+  set: open => {
+    if (!open) pendingDeleteTrial.value = null;
+  },
+});
 let portraitAbort: AbortController | null = null;
 let touchStartX = 0;
 
@@ -175,16 +193,26 @@ const transientTrials = ref<Record<PortraitPresetId, TransientTrialItem[]>>({
 const isNaiBackend = computed(() => settings.defaultBackend === 'nai');
 
 const currentPlanArtist = computed(() => (isNaiBackend.value ? naiArtistFor(activeNaiPlan()) : null));
+const currentPlanIsRandom = computed(
+  () => isNaiBackend.value && isRandomNaiArtistId(activeNaiPlan().artistId),
+);
+const portraitArtistIsRandom = computed(() => isRandomNaiArtistId(portraitArtistId.value));
+const displayPortraitArtistIsRandom = computed(
+  () => portraitArtistIsRandom.value || (!portraitArtistId.value && currentPlanIsRandom.value),
+);
 const selectedPortraitArtist = computed(() => {
-  if (!portraitArtistId.value) return null;
+  if (!portraitArtistId.value || portraitArtistIsRandom.value) return null;
   return listAllNaiArtists().find(a => a.preset.id === portraitArtistId.value)?.preset ?? null;
 });
 const portraitArtistPreview = computed(() => {
+  if (displayPortraitArtistIsRandom.value) return '';
   const preset = selectedPortraitArtist.value ?? currentPlanArtist.value;
   return preset ? artistPreviewSrc(preset) : '';
 });
 const portraitArtistLabel = computed(() => {
+  if (portraitArtistIsRandom.value) return '随机画师串';
   if (selectedPortraitArtist.value) return selectedPortraitArtist.value.name || selectedPortraitArtist.value.id;
+  if (currentPlanIsRandom.value) return '当前 · 随机画师串';
   if (currentPlanArtist.value) return `当前 · ${currentPlanArtist.value.name || currentPlanArtist.value.id}`;
   return '当前方案（无画师串）';
 });
@@ -294,11 +322,14 @@ async function runPortraitTrial(): Promise<void> {
   portraitAbort = controller;
 
   try {
-    const resolved =
-      isNaiBackend.value && portraitArtistId.value
-        ? resolveTemporaryNaiPlan(`artist:${portraitArtistId.value}`)
-        : { plan: undefined, label: '' };
-    const effectivePlan = isNaiBackend.value ? (resolved.plan ?? activeNaiPlan()) : null;
+    const resolvedPlan = isNaiBackend.value
+      ? portraitArtistId.value
+        ? resolveTemporaryNaiPlan(`artist:${portraitArtistId.value}`).plan
+        : isRandomNaiArtistId(activeNaiPlan().artistId)
+          ? resolvePlanForGeneration(activeNaiPlan())
+          : undefined
+      : undefined;
+    const effectivePlan = isNaiBackend.value ? (resolvedPlan ?? activeNaiPlan()) : null;
     const supportsChars = effectivePlan
       ? naiSupportsCharacterPrompts(effectivePlan.model)
       : status.supportsCharacters;
@@ -323,7 +354,7 @@ async function runPortraitTrial(): Promise<void> {
         seed,
         ignoreComicDirector: true,
         ...(built.extraNegative ? { extraNegative: built.extraNegative } : {}),
-        ...(resolved.plan ? { naiPlanOverride: resolved.plan } : {}),
+        ...(resolvedPlan ? { naiPlanOverride: resolvedPlan } : {}),
       },
       controller.signal,
       {
@@ -416,7 +447,7 @@ async function runPortraitTrial(): Promise<void> {
   }
 }
 
-async function applyTrialAsCover(item: TransientTrialItem): Promise<void> {
+async function saveSrcAsCover(src: string, successMessage = '已设为角色封面公式照'): Promise<void> {
   if (portraitSaving.value) return;
   const key = activeDraftPortraitKey.value;
   if (!key) {
@@ -425,18 +456,24 @@ async function applyTrialAsCover(item: TransientTrialItem): Promise<void> {
   }
   portraitSaving.value = true;
   try {
-    const thumbDataUrl = await makeJpegThumbnail(trialDisplaySrc(item), 512, 0.85);
+    const prevPath = getCharPortrait(key);
+    const thumbDataUrl = await makeJpegThumbnail(src, 512, 0.85);
     const base64 = thumbDataUrl.split(',')[1] ?? '';
     if (!base64) throw new Error('生成封面缩略图失败');
+    // 使用带时间戳的唯一文件名彻底绕开浏览器同名强缓存，并异步清理旧封面文件
     const uploadedPath = await uploadUserImage(
       CHAR_PORTRAIT_FOLDER,
-      charPortraitFileName(key),
+      charPortraitCoverFileName(key),
       base64,
       'jpg',
     );
     setCharPortrait(key, uploadedPath);
     bumpCharPortrait(uploadedPath);
-    toastr.success('已设为角色封面公式照', '柏宝绘');
+    const nextNorm = normalizeImagePath(uploadedPath);
+    if (prevPath && normalizeImagePath(prevPath) !== nextNorm) {
+      void deleteUserImage(prevPath).catch(() => {});
+    }
+    toastr.success(successMessage, '柏宝绘');
   } catch (error) {
     toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
   } finally {
@@ -444,11 +481,70 @@ async function applyTrialAsCover(item: TransientTrialItem): Promise<void> {
   }
 }
 
-async function deleteTrialItem(item: TransientTrialItem): Promise<void> {
+async function applyTrialAsCover(item: TransientTrialItem): Promise<void> {
+  await saveSrcAsCover(trialDisplaySrc(item), '已设为角色封面公式照');
+}
+
+function toggleCoverImportMenu(): void {
+  if (!activeDraftPortraitKey.value) {
+    toastr.warning('请先填写角色名，再导入角色封面', '柏宝绘');
+    return;
+  }
+  coverImportMenuOpen.value = !coverImportMenuOpen.value;
+}
+
+function triggerCoverFileUpload(): void {
+  coverImportMenuOpen.value = false;
+  if (!activeDraftPortraitKey.value) {
+    toastr.warning('请先填写角色名，再导入角色封面', '柏宝绘');
+    return;
+  }
+  coverFileInput.value?.click();
+}
+
+function openCoverGalleryPicker(): void {
+  coverImportMenuOpen.value = false;
+  if (!activeDraftPortraitKey.value) {
+    toastr.warning('请先填写角色名，再导入角色封面', '柏宝绘');
+    return;
+  }
+  coverGalleryOpen.value = true;
+}
+
+async function onCoverFilePicked(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (input) input.value = '';
+  if (!file) return;
+  if (!file.type.startsWith('image/')) {
+    toastr.warning('请选择图片文件（PNG / JPG / WebP 等）', '柏宝绘');
+    return;
+  }
+  try {
+    const dataUrl = await readFileAsDataUrl(file);
+    await saveSrcAsCover(dataUrl, '已从本地图片设为角色封面');
+  } catch (error) {
+    toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
+  }
+}
+
+async function onPickGalleryCover(src: string): Promise<void> {
+  await saveSrcAsCover(src, '已从图库挑选并设为角色封面');
+}
+
+function askDeleteTrialItem(item: TransientTrialItem): void {
+  pendingDeleteTrial.value = item;
+}
+
+async function confirmDeleteTrialItem(): Promise<void> {
+  const item = pendingDeleteTrial.value;
+  pendingDeleteTrial.value = null;
+  if (!item) return;
   const preset = portraitPreset.value;
   if (item.transient) {
     item.revoke?.();
     transientTrials.value[preset] = transientTrials.value[preset].filter(t => t.id !== item.id);
+    toastr.success('已删除这条试画记录', '柏宝绘');
     return;
   }
   const key = activeDraftPortraitKey.value;
@@ -461,10 +557,17 @@ async function deleteTrialItem(item: TransientTrialItem): Promise<void> {
       /* 忽略已缺失文件 */
     }
   }
-  toastr.success('已移除这张试画记录', '柏宝绘');
+  toastr.success('已删除这条试画记录', '柏宝绘');
 }
 
-async function clearSavedPortrait(): Promise<void> {
+function askClearSavedPortrait(): void {
+  if (!savedPortraitPath.value) return;
+  coverImportMenuOpen.value = false;
+  confirmClearCoverOpen.value = true;
+}
+
+async function confirmClearSavedPortrait(): Promise<void> {
+  confirmClearCoverOpen.value = false;
   const key = activeDraftPortraitKey.value;
   if (!key) return;
   const oldPath = removeCharPortrait(key);
@@ -530,6 +633,10 @@ function openEntry(entry: CharTagEntry, scope: Scope) {
   fieldsOpen.value = false;
   portraitOpen.value = false;
   portraitError.value = '';
+  coverImportMenuOpen.value = false;
+  coverGalleryOpen.value = false;
+  confirmClearCoverOpen.value = false;
+  pendingDeleteTrial.value = null;
 }
 
 function addEntry(scope: Scope = 'chat') {
@@ -545,6 +652,10 @@ function addEntry(scope: Scope = 'chat') {
   fieldsOpen.value = true;
   portraitOpen.value = false;
   portraitError.value = '';
+  coverImportMenuOpen.value = false;
+  coverGalleryOpen.value = false;
+  confirmClearCoverOpen.value = false;
+  pendingDeleteTrial.value = null;
 }
 
 /* —— 分区折叠 —— */
@@ -587,6 +698,10 @@ function closeEntry() {
   historyOpen.value = false;
   fieldsOpen.value = false;
   portraitOpen.value = false;
+  coverImportMenuOpen.value = false;
+  coverGalleryOpen.value = false;
+  confirmClearCoverOpen.value = false;
+  pendingDeleteTrial.value = null;
 }
 
 function markManual() {
@@ -995,11 +1110,40 @@ function sourceLabel(entry: CharTagEntry): string {
                   <Icon name="sparkles" :size="12" />
                   {{ portraitOpen ? '收起试画' : '试画公式照' }}
                 </button>
+                <div class="bbi-char-import-wrap">
+                  <button
+                    class="bbi-btn bbi-btn-sm"
+                    type="button"
+                    :disabled="portraitSaving"
+                    :aria-expanded="coverImportMenuOpen"
+                    @click.stop="toggleCoverImportMenu"
+                  >
+                    <Icon name="download" :size="12" />
+                    {{ portraitSaving ? '保存中…' : '导入封面' }}
+                    <Icon name="chevron" :size="11" class="bbi-char-import-caret" :class="{ 'is-open': coverImportMenuOpen }" />
+                  </button>
+                  <div v-if="coverImportMenuOpen" class="bbi-char-import-backdrop" @click="coverImportMenuOpen = false" />
+                  <div v-if="coverImportMenuOpen" class="bbi-char-import-menu" role="menu">
+                    <button class="bbi-char-import-item" type="button" role="menuitem" @click="triggerCoverFileUpload">
+                      <Icon name="upload" :size="13" /> 本地上传图片
+                    </button>
+                    <button class="bbi-char-import-item" type="button" role="menuitem" @click="openCoverGalleryPicker">
+                      <Icon name="gallery" :size="13" /> 从图库挑选
+                    </button>
+                  </div>
+                </div>
+                <input
+                  ref="coverFileInput"
+                  class="bbi-sr-only"
+                  type="file"
+                  accept="image/*"
+                  @change="onCoverFilePicked"
+                />
                 <button
                   v-if="savedPortraitPath"
                   class="bbi-btn bbi-btn-sm bbi-btn-danger"
                   type="button"
-                  @click="clearSavedPortrait"
+                  @click="askClearSavedPortrait"
                 >
                   移除封面
                 </button>
@@ -1037,7 +1181,8 @@ function sourceLabel(entry: CharTagEntry): string {
                   title="打开挑选画师串画廊，临时换串试画公式照（不动全局方案）"
                   @click="portraitArtistPickerOpen = true"
                 >
-                  <img v-if="portraitArtistPreview" class="bbi-char-artist-thumb" :src="portraitArtistPreview" alt="" />
+                  <Icon v-if="displayPortraitArtistIsRandom" name="shuffle" :size="13" />
+                  <img v-else-if="portraitArtistPreview" class="bbi-char-artist-thumb" :src="portraitArtistPreview" alt="" />
                   <Icon v-else name="palette" :size="13" />
                   <span class="bbi-char-artist-name">{{ portraitArtistLabel }}</span>
                   <span class="bbi-char-artist-action">换串</span>
@@ -1122,7 +1267,7 @@ function sourceLabel(entry: CharTagEntry): string {
                       class="bbi-btn bbi-btn-sm bbi-btn-danger"
                       type="button"
                       title="删除这条试画记录（不影响已设的角色封面）"
-                      @click="deleteTrialItem(shownTrial)"
+                      @click="askDeleteTrialItem(shownTrial)"
                     >
                       <Icon name="trash" :size="12" />
                     </button>
@@ -1303,6 +1448,36 @@ function sourceLabel(entry: CharTagEntry): string {
           把「{{ editingName }}」的当前外貌快照进全局库?之后所有聊天(包括本聊天)都以全局值为准,
           AI 不能再修改它;本聊天的副本与变更记录将被清除。
         </ConfirmDialog>
+
+        <ConfirmDialog
+          v-model:open="confirmClearCoverOpen"
+          title="移除角色封面"
+          confirm-text="移除"
+          confirm-icon="trash"
+          tone="danger"
+          top-layer
+          @confirm="confirmClearSavedPortrait"
+        >
+          确定移除当前角色封面吗？该操作不会删除已保存的试画历史。
+        </ConfirmDialog>
+
+        <ConfirmDialog
+          v-model:open="confirmDeleteTrialOpen"
+          title="删除试画记录"
+          confirm-text="删除"
+          confirm-icon="trash"
+          tone="danger"
+          top-layer
+          @confirm="confirmDeleteTrialItem"
+        >
+          确定删除这张公式照试画记录吗？该操作不会影响已设为角色封面的图片。
+        </ConfirmDialog>
+
+        <CharCoverGalleryPicker
+          v-model:open="coverGalleryOpen"
+          :prefer-name="draft.name"
+          @select="onPickGalleryCover"
+        />
 
         <!-- 联动挑选画师串画廊弹窗（试画公式照临时选串，绝不改全局方案） -->
         <NaiArtistPicker
@@ -1662,6 +1837,73 @@ function sourceLabel(entry: CharTagEntry): string {
   align-items: center;
   gap: 7px;
   flex-wrap: wrap;
+}
+
+.bbi-char-import-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.bbi-char-import-caret {
+  transition: transform 0.16s var(--bbi-ease);
+}
+.bbi-char-import-caret.is-open {
+  transform: rotate(180deg);
+}
+
+.bbi-char-import-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+
+.bbi-char-import-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 25;
+  min-width: 138px;
+  padding: 4px;
+  border-radius: var(--bbi-radius-sm);
+  border: 1px solid var(--bbi-line-strong);
+  background: var(--bbi-surface);
+  box-shadow: 0 10px 26px -10px var(--bbi-overlay);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bbi-char-import-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: calc(var(--bbi-radius-sm) - 2px);
+  background: transparent;
+  color: var(--bbi-ink);
+  font-family: var(--bbi-font-sans);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bbi-char-import-item:hover {
+  background: var(--bbi-accent-soft);
+  color: var(--bbi-accent);
+}
+
+.bbi-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .bbi-char-portrait-body {

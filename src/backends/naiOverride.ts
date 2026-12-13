@@ -1,12 +1,33 @@
-import { BUILTIN_NAI_ARTISTS } from '@/backends/nai';
+import { BUILTIN_NAI_ARTISTS, isNai45 } from '@/backends/nai';
 import {
   activeNaiPlan,
   ensureQuickRerollPlans,
+  isRandomNaiArtistId,
   selectNaiArtist,
   settings,
   type NaiArtistPreset,
   type NaiPlan,
 } from '@/state/settings';
+
+let lastRandomArtistId = '';
+
+function secureRandomUnit(): number {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return buf[0] / 0x100000000;
+    }
+  } catch {
+    /* 环境不支持 crypto 时回落 Math.random */
+  }
+  return Math.random();
+}
+
+/** 仅供单元测试重置连续避重记录。 */
+export function resetRandomArtistHistoryForTest(): void {
+  lastRandomArtistId = '';
+}
 
 export interface TemporaryNaiOptionGroup {
   plans: Array<{ value: string; label: string; isActive: boolean }>;
@@ -29,6 +50,62 @@ export function listAllNaiArtists(): Array<{ preset: NaiArtistPreset; builtin: b
     ...BUILTIN_NAI_ARTISTS.map(preset => ({ preset, builtin: true })),
     ...settings.nai.artistPresets.map(preset => ({ preset, builtin: false })),
   ];
+}
+
+/**
+ * 从全库（内置 + 自建）随机抽取一条画师串，并带轻量「尽量不与上一张连续撞串」避重。
+ */
+export function pickRandomNaiArtist(options?: {
+  avoidId?: string;
+  rng?: () => number;
+}): NaiArtistPreset | null {
+  const all = listAllNaiArtists().map(item => item.preset);
+  if (!all.length) return null;
+  const avoid = options?.avoidId ?? lastRandomArtistId;
+  const pool = all.length > 1 && avoid ? all.filter(item => item.id !== avoid) : all;
+  const candidates = pool.length ? pool : all;
+  const rand = options?.rng ? options.rng() : secureRandomUnit();
+  const normalized = Number.isFinite(rand) ? Math.min(0.999999999, Math.max(0, rand)) : 0;
+  const picked = candidates[Math.floor(normalized * candidates.length)] ?? candidates[0];
+  if (picked) lastRandomArtistId = picked.id;
+  return picked ?? null;
+}
+
+/**
+ * 把选择了「随机画师串」的方案展开为本次出图专用的临时方案副本（绝不污染原方案）：
+ * - 全库随机抽一条画师串（含连续避重），质量词与负面词跟随原串；
+ * - 若原串保存了 boundParams / 快捷 Vibe 组，优先沿用原串配置（种子始终保留基准方案，不改动接入点、画幅锁与顶栏导演模式）；
+ * - 若原串未绑定参数，沿用基准方案下方已有参数；
+ * - 最终落定模型为 NAI 4.5 时自动关闭本次发送自然语言（防超 token），其他模型完全跟随基准方案设置。
+ */
+export function materializeRandomArtistPlan(
+  basePlan: NaiPlan,
+  options?: { avoidId?: string; rng?: () => number },
+): { plan: NaiPlan; artist: NaiArtistPreset | null } {
+  const clone = cloneNaiPlan(basePlan);
+  const picked = pickRandomNaiArtist(options);
+  if (!picked) {
+    clone.artistId = '';
+    return { plan: clone, artist: null };
+  }
+  const preservedSeed = basePlan.seed;
+  selectNaiArtist(clone, picked.id, { syncDirectorMode: false });
+  clone.seed = preservedSeed;
+  if (isNai45(clone.model)) {
+    clone.naturalLanguage = false;
+  }
+  return { plan: clone, artist: picked };
+}
+
+/**
+ * 供生图入口（generateImage）调用：普通方案原样透传；随机画师串方案现场展开为一次性副本。
+ */
+export function resolvePlanForGeneration(
+  plan: NaiPlan,
+  options?: { avoidId?: string; rng?: () => number },
+): NaiPlan {
+  if (!isRandomNaiArtistId(plan.artistId)) return plan;
+  return materializeRandomArtistPlan(plan, options).plan;
 }
 
 /** 生成「本次临时换方案 / 换画师串」下拉选项（供提示词编辑弹窗与角色定妆照共用）。 */
@@ -86,6 +163,13 @@ export function resolveTemporaryNaiPlan(
 
   if (raw.startsWith('artist:')) {
     const id = raw.slice('artist:'.length);
+    if (isRandomNaiArtistId(id)) {
+      const { plan, artist } = materializeRandomArtistPlan(basePlan);
+      return {
+        plan,
+        label: artist ? `随机画师串「${artist.name?.trim() || artist.id}」` : '随机画师串',
+      };
+    }
     const found = listAllNaiArtists().find(item => item.preset.id === id);
     if (!found) return { plan: undefined, label: '' };
     const clone = cloneNaiPlan(basePlan);

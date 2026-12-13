@@ -13,6 +13,7 @@ import {
   cloneNaiPlan,
   listAllNaiArtists,
   normalizeCharTagForPrompt,
+  resolvePlanForGeneration,
   resolveTemporaryNaiPlan,
 } from '@/backends/naiOverride';
 import type { Orientation } from '@/backends/size';
@@ -26,6 +27,7 @@ import {
   activeNaiPlan,
   activeOrientationLock,
   ensureDirectorPresets,
+  isRandomNaiArtistId,
   naiArtistFor,
   settings,
   type NaiPlan,
@@ -135,27 +137,38 @@ const directorSelectOptions = computed(() => {
 });
 
 const currentPlanArtist = computed(() => (isNaiBackend.value ? naiArtistFor(activeNaiPlan()) : null));
+const currentPlanIsRandom = computed(
+  () => isNaiBackend.value && isRandomNaiArtistId(activeNaiPlan().artistId),
+);
+const tempArtistIsRandom = computed(() => isRandomNaiArtistId(tempArtistId.value));
+const displayArtistIsRandom = computed(
+  () => tempArtistIsRandom.value || (!tempArtistId.value && currentPlanIsRandom.value),
+);
 
 const selectedTempArtist = computed(() => {
-  if (!tempArtistId.value) return null;
+  if (!tempArtistId.value || tempArtistIsRandom.value) return null;
   return listAllNaiArtists().find(a => a.preset.id === tempArtistId.value)?.preset ?? null;
 });
 
 const tempArtistPreview = computed(() => {
+  if (displayArtistIsRandom.value) return '';
   const preset = selectedTempArtist.value ?? currentPlanArtist.value;
   return preset ? artistPreviewSrc(preset) : '';
 });
 
 const tempArtistLabel = computed(() => {
+  if (tempArtistIsRandom.value) return '随机画师串';
   if (selectedTempArtist.value) return selectedTempArtist.value.name || selectedTempArtist.value.id;
+  if (currentPlanIsRandom.value) return '当前 · 随机画师串';
   if (currentPlanArtist.value) return `当前 · ${currentPlanArtist.value.name || currentPlanArtist.value.id}`;
   return '当前方案（无画师串）';
 });
 
 const samplerOptions = computed(() => {
-  const basePlan = tempArtistId.value
-    ? (resolveTemporaryNaiPlan(`artist:${tempArtistId.value}`).plan ?? activeNaiPlan())
-    : activeNaiPlan();
+  const basePlan =
+    tempArtistId.value && !tempArtistIsRandom.value
+      ? (resolveTemporaryNaiPlan(`artist:${tempArtistId.value}`).plan ?? activeNaiPlan())
+      : activeNaiPlan();
   const list = naiSamplers(basePlan.model) ?? NAI_SAMPLERS;
   return list.map(s => ({ value: s.value, label: s.label }));
 });
@@ -173,9 +186,11 @@ function syncTempParamsFromPlan(plan: NaiPlan): void {
 
 function onPickTempArtist(artistId: string): void {
   tempArtistId.value = artistId;
-  const resolved = artistId
-    ? (resolveTemporaryNaiPlan(`artist:${artistId}`).plan ?? activeNaiPlan())
-    : activeNaiPlan();
+  if (!artistId || isRandomNaiArtistId(artistId)) {
+    syncTempParamsFromPlan(activeNaiPlan());
+    return;
+  }
+  const resolved = resolveTemporaryNaiPlan(`artist:${artistId}`).plan ?? activeNaiPlan();
   syncTempParamsFromPlan(resolved);
 }
 
@@ -189,7 +204,7 @@ function buildEffectiveNaiPlanOverride(): NaiPlan | undefined {
   if (!tempArtistId.value && !tempParamsDirty.value) return undefined;
   const base = tempArtistId.value
     ? (resolveTemporaryNaiPlan(`artist:${tempArtistId.value}`).plan ?? cloneNaiPlan(activeNaiPlan()))
-    : cloneNaiPlan(activeNaiPlan());
+    : cloneNaiPlan(resolvePlanForGeneration(activeNaiPlan()));
   if (tempParamsDirty.value) {
     base.steps = Math.max(1, Math.min(50, Math.round(Number(tempSteps.value) || base.steps)));
     base.scale = Math.max(0, Math.min(20, Number(tempScale.value) || base.scale));
@@ -925,7 +940,8 @@ onBeforeUnmount(() => {
                 title="打开画师串画廊临时换串（仅本次重绘生效，不影响全局方案）"
                 @click="artistPickerOpen = true"
               >
-                <img v-if="tempArtistPreview" class="bbi-pe-artist-thumb" :src="tempArtistPreview" alt="" />
+                <Icon v-if="displayArtistIsRandom" name="shuffle" :size="13" />
+                <img v-else-if="tempArtistPreview" class="bbi-pe-artist-thumb" :src="tempArtistPreview" alt="" />
                 <Icon v-else name="palette" :size="13" />
                 <span class="bbi-pe-artist-name">{{ tempArtistLabel }}</span>
                 <span class="bbi-pe-artist-action">换串</span>

@@ -4,17 +4,22 @@ import {
   BONUS_API_MODES,
   BONUS_BUILTIN_CATEGORIES,
   BONUS_CATEGORY_LABELS,
+  BONUS_DEDUPE_MODES,
   BONUS_TRIGGER_MODES,
   canAddCustomBonusCategory,
   CONCRETE_BONUS_BOX_OPTIONS,
   getBonusCategoryLabel,
+  getBonusDedupeProgress,
   hasIncomingCustomCategories,
   isBuiltinBonusEdited,
   listAllBonusCategories,
   listAllBonusPresets,
   listBonusBackupEntries,
   MAX_BONUS_CATEGORIES,
+  mergeStampAlbumIntoBonusDrawn,
   parseBonusBackupLibrary,
+  recordBonusDrawnIds,
+  resetBonusDrawnProgress,
   resetBonusLibraryToDefaults,
   serializeBonusBackup,
   setBonusPresetEnabled,
@@ -27,6 +32,7 @@ import {
   type BonusBuiltinCategory,
   type BonusCategory,
   type BonusCategoryMeta,
+  type BonusDedupeMode,
   type BonusImportCategoryStrategy,
   type BonusPreset,
   type BonusTriggerMode,
@@ -63,7 +69,12 @@ import DirectorThinkingEditorModal from '@/components/DirectorThinkingEditorModa
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
 import { fetchModels, testChannel } from '@/api/client';
-import { openRegisteredStampAlbum, stampAlbumState } from '@/public/stampAlbumBridge';
+import {
+  getCurrentChatBonusEntries,
+  openRegisteredStampAlbum,
+  stampAlbumState,
+} from '@/public/stampAlbumBridge';
+import { parseImageTagContent, parseImageTags } from '@/st/imageTagRegex';
 import {
   buildStarterTemplateBundleJson,
   hasAppearancePackConflict,
@@ -1124,6 +1135,100 @@ const bonusChannelSel = computed<string>({
   get: () => bonusSettings.value.channelId,
   set: v => (bonusSettings.value.channelId = v),
 });
+const bonusDedupeSyncing = ref(false);
+const bonusDedupeModeSel = computed<string>({
+  get: () => bonusSettings.value.dedupeMode,
+  set: v => {
+    const next = v as BonusDedupeMode;
+    bonusSettings.value.dedupeMode = next;
+    if (next !== 'recent') {
+      const cur = getBonusDedupeProgress(bonusSettings.value, getContext()?.name2 ?? '');
+      if (cur.drawn === 0) {
+        void syncBonusDedupeHistory(true);
+      }
+    }
+  },
+});
+const bonusDedupeProgress = computed(() =>
+  getBonusDedupeProgress(bonusSettings.value, getContext()?.name2 ?? ''),
+);
+
+async function syncBonusDedupeHistory(silent = false): Promise<void> {
+  if (bonusDedupeSyncing.value) return;
+  bonusDedupeSyncing.value = true;
+  try {
+    const cfg = bonusSettings.value;
+    const beforeGlobal = new Set(cfg.drawnGlobalIds ?? []).size;
+    const charKeyNow = bonusDedupeProgress.value.charKey;
+    const beforeCurChar = charKeyNow ? new Set(cfg.drawnByCharacter?.[charKeyNow] ?? []).size : 0;
+
+    // 1. 扫描当前聊天正文与落盘盲盒记录（不依赖任何外部插件）
+    const ctx = getContext();
+    const chatBonusIds = new Set<string>();
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    for (const msg of chat) {
+      if (!msg?.mes) continue;
+      for (const tag of parseImageTags(msg.mes)) {
+        const pid = parseImageTagContent(tag).bonus?.presetId;
+        if (pid) chatBonusIds.add(pid);
+      }
+    }
+    for (const entry of getCurrentChatBonusEntries()) {
+      if (entry.bonus?.presetId) chatBonusIds.add(entry.bonus.presetId);
+    }
+    if (chatBonusIds.size) {
+      recordBonusDrawnIds(cfg, chatBonusIds, ctx?.name2 ?? '');
+    }
+
+    // 2. 若本机存在集邮册数据文件，顺手只读同步全酒馆跨角色历史已解锁款（无集邮册时静默跳过）
+    try {
+      const resp = await fetch(`/user/files/bonus_stamp_album_v1.json?t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (resp.ok) {
+        const albumJson = (await resp.json()) as unknown;
+        mergeStampAlbumIntoBonusDrawn(cfg, albumJson);
+      }
+    } catch {
+      /* 未安装集邮册或文件不存在时静默忽略 */
+    }
+
+    if (!silent) {
+      const afterGlobal = new Set(cfg.drawnGlobalIds ?? []).size;
+      const afterCurChar = charKeyNow ? new Set(cfg.drawnByCharacter?.[charKeyNow] ?? []).size : 0;
+      const diffGlobal = Math.max(0, afterGlobal - beforeGlobal);
+      const diffChar = Math.max(0, afterCurChar - beforeCurChar);
+      if (diffGlobal > 0 || diffChar > 0) {
+        const parts: string[] = [];
+        if (diffGlobal > 0) parts.push(`全局 +${diffGlobal}`);
+        if (diffChar > 0 && charKeyNow) parts.push(`「${charKeyNow}」+${diffChar}`);
+        toastr.success(`已同步历史已开记录（${parts.join('，')}）`, '画集特典');
+      } else {
+        toastr.info('已同步，当前历史记录已是最新', '画集特典');
+      }
+    }
+  } finally {
+    bonusDedupeSyncing.value = false;
+  }
+}
+
+function onResetBonusDedupeProgress(): void {
+  const mode = bonusSettings.value.dedupeMode;
+  if (mode === 'global') {
+    resetBonusDrawnProgress(bonusSettings.value, 'global');
+    toastr.success('已重置全局已抽记录', '画集特典');
+    return;
+  }
+  if (mode === 'character') {
+    const charKey = bonusDedupeProgress.value.charKey;
+    if (!charKey) {
+      toastr.info('当前未打开角色聊天，暂无可重置的角色记录', '画集特典');
+      return;
+    }
+    resetBonusDrawnProgress(bonusSettings.value, 'character', charKey);
+    toastr.success(`已重置「${charKey}」的已抽记录`, '画集特典');
+  }
+}
 const BONUS_CHANNEL_OPTIONS = computed(() => [
   { value: '', label: '复用生图副 API（默认）' },
   ...settings.channels.map(c => ({ value: c.id, label: c.name || '未命名渠道' })),
@@ -1395,9 +1500,14 @@ async function onBonusImportChange(e: Event): Promise<void> {
     // 含自定义分类时默认「归入单一分类」防爆收口；纯基础类包默认按原大类直通（仍可一键切到归入单一分类）
     bonusImportCatStrategy.value = hasCustom ? 'single' : 'base';
     bonusImportSingleMode.value = bonusCanCreateImportCat.value ? 'new' : 'existing';
-    bonusImportTargetCat.value = 'daily';
+    const incomingCats = lib.customCategories ?? [];
+    const inferredBase: BonusBuiltinCategory =
+      incomingCats.length > 0 && incomingCats.every(c => c.baseCategory === incomingCats[0].baseCategory)
+        ? incomingCats[0].baseCategory
+        : incomingCats[0]?.baseCategory ?? 'daily';
+    bonusImportTargetCat.value = inferredBase;
     bonusImportNewCatName.value = suggestImportCategoryName(file.name);
-    bonusImportNewCatBase.value = 'daily';
+    bonusImportNewCatBase.value = inferredBase;
     bonusImportNewCatNsfw.value = Boolean(lib.customCategories?.length && lib.customCategories.every(c => c.isNsfw));
     bonusBackupFilters.value = [];
     bonusBackupItems.value = entries.map(item => ({
@@ -2048,6 +2158,48 @@ async function confirmUpdate() {
           <span class="bbi-field-label">单独出 / 手动开盒渠道</span>
           <BbiSelect v-model="bonusChannelSel" :options="BONUS_CHANNEL_OPTIONS" aria-label="画集特典专用渠道" />
         </div>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">随机保底机制</span>
+          <BbiSelect v-model="bonusDedupeModeSel" :options="BONUS_DEDUPE_MODES" aria-label="盲盒随机保底机制" />
+        </div>
+        <div v-if="bonusSettings.dedupeMode !== 'recent'" class="bbi-bonus-dedupe-bar">
+          <span class="bbi-bonus-dedupe-text">
+            <template v-if="bonusSettings.dedupeMode === 'global'">
+              全局已抽过 {{ bonusDedupeProgress.drawn }} / {{ bonusDedupeProgress.total }}（全部抽完后自动重新循环）
+            </template>
+            <template v-else-if="bonusDedupeProgress.charKey">
+              「{{ bonusDedupeProgress.charKey }}」已抽过 {{ bonusDedupeProgress.drawn }} / {{ bonusDedupeProgress.total }}（全部抽完后自动重新循环）
+            </template>
+            <template v-else>
+              进入角色聊天后按角色独立计数（全部抽完后自动重新循环）
+            </template>
+          </span>
+          <div class="bbi-bonus-dedupe-acts">
+            <button
+              class="bbi-btn bbi-btn-sm"
+              type="button"
+              :disabled="bonusDedupeSyncing"
+              title="同步当前聊天及已安装集邮册中的历史已开记录"
+              @click="syncBonusDedupeHistory(false)"
+            >
+              {{ bonusDedupeSyncing ? '同步中…' : '同步' }}
+            </button>
+            <button
+              v-if="bonusSettings.dedupeMode === 'global' || bonusDedupeProgress.charKey"
+              class="bbi-btn bbi-btn-sm"
+              type="button"
+              :disabled="bonusDedupeProgress.drawn === 0"
+              title="清空当前维度的已抽记录，重新开始循环"
+              @click="onResetBonusDedupeProgress"
+            >
+              重置
+            </button>
+          </div>
+        </div>
+        <p v-else class="bbi-field-hint">
+          避开近 2 楼与本次会话最近 12 条已开盲盒；切换到「全局库不重复 / 角色库不重复」后，随机与指定开盒都会统一录入保底。
+        </p>
 
         <label class="bbi-switch-row">
           <span class="bbi-field-label">
@@ -4046,6 +4198,32 @@ async function confirmUpdate() {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.bbi-bonus-dedupe-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: var(--bbi-radius-sm);
+  border: 1px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+}
+
+.bbi-bonus-dedupe-text {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bbi-ink-soft);
+  flex: 1 1 180px;
+}
+
+.bbi-bonus-dedupe-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 /* ============ 移动端:折叠区内部正文整体收一号,与窄屏标题节奏统一 ============ */

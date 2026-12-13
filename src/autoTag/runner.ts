@@ -6,6 +6,7 @@ import {
   extractBonusCastFromEntries,
   listAllBonusPresets,
   parseBonusCards,
+  recordBonusDrawnIds,
   rollBonusPresets,
   shouldTriggerAutoBonus,
   type BonusCastMember,
@@ -421,8 +422,12 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
         if (bid) recentBonusIds.add(bid);
       }
     }
+    const activeBonusChar = context.name2;
     const rolledAutoBonus: BonusPreset[] = triggerAutoBonus
-      ? rollBonusPresets(bonusCfg, bonusCfg.countPerFloor, { excludeIds: recentBonusIds })
+      ? rollBonusPresets(bonusCfg, bonusCfg.countPerFloor, {
+          excludeIds: recentBonusIds,
+          characterName: activeBonusChar,
+        })
       : [];
     const sameRoundBonus =
       triggerAutoBonus && rolledAutoBonus.length > 0 && bonusCfg.apiMode === 'same_round' && !profile.comic;
@@ -1437,15 +1442,25 @@ export async function requestFloorBonus(
     const bid = parseImageTagContent(t).bonus?.presetId;
     if (bid) floorExistingBonusIds.add(bid);
   }
+  const activeBonusChar = context.name2;
   const presets = opts.presets?.length
     ? opts.presets
     : rollBonusPresets(bonusCfg, opts.count ?? bonusCfg.countPerFloor, {
         category: opts.category ?? 'all',
         excludeIds: floorExistingBonusIds,
+        characterName: activeBonusChar,
       });
   if (!presets.length) {
     if (!opts.auto) toastr.warning('当前盲盒词库为空，请先在设置中启用至少一套特典样式', '画集特典');
     return false;
+  }
+  // 手动指定样式开盒同样统一录入全局与当前角色已抽记录（随机抽签分支已在 rollBonusPresets 内录入）
+  if (opts.presets?.length) {
+    recordBonusDrawnIds(
+      bonusCfg,
+      presets.map(p => p.id),
+      activeBonusChar,
+    );
   }
 
   const swipeId = activeSwipeId(message);

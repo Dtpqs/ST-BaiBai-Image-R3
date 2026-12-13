@@ -86,6 +86,7 @@ import {
   activeNaiPlan,
   effectiveNai,
   isOfficialNaiEndpoint,
+  isRandomNaiArtistId,
   naiArtistFor,
   naiEndpointFor,
   newNaiEndpoint,
@@ -346,8 +347,9 @@ const planFixedSamplerLabel = computed(() => {
 
 /* —— 方案弹窗:画风 —— */
 
-/** 取「实际生效的那一条」:id 悬空时 naiArtistFor 返回 null,入口跟着显示「不使用」。 */
+/** 取「实际生效的那一条」:随机占位或 id 悬空时 naiArtistFor 返回 null。 */
 const planArtist = computed(() => naiArtistFor(plan.value));
+const planIsRandomArtist = computed(() => isRandomNaiArtistId(plan.value.artistId));
 
 const planArtistBuiltin = computed(() =>
   planArtist.value ? isBuiltinNaiArtist(planArtist.value.id) : false,
@@ -1979,22 +1981,29 @@ async function executeBackupImport(
                   class="art-trigger grp-ctl-w"
                   type="button"
                   aria-haspopup="dialog"
-                  :title="planArtist ? planArtist.prompt : '挑选画师串'"
+                  :title="planIsRandomArtist ? '每次生图从全库随机抽选画师串' : planArtist ? planArtist.prompt : '挑选画师串'"
                   @click="artistPickerOpen = true"
                 >
+                  <Icon v-if="planIsRandomArtist" name="shuffle" class="art-trigger-icon" :size="14" />
                   <img
-                    v-if="planArtist?.previewPath"
+                    v-else-if="planArtist?.previewPath"
                     class="art-trigger-thumb"
                     :src="artistPreviewSrc(planArtist)"
                     alt=""
                     decoding="async"
                   />
-                  <span class="art-trigger-name" :class="{ 'is-none': !planArtist }">
-                    {{ planArtist ? planArtist.name || '未命名画师串' : '不使用' }}
+                  <span class="art-trigger-name" :class="{ 'is-none': !planArtist && !planIsRandomArtist }">
+                    {{ planIsRandomArtist ? '随机画师串' : planArtist ? planArtist.name || '未命名画师串' : '不使用' }}
                   </span>
-                  <span v-if="planArtistBuiltin" class="art-trigger-tag">内置</span>
+                  <span v-if="planIsRandomArtist" class="art-trigger-tag">全库随机</span>
+                  <span v-else-if="planArtistBuiltin" class="art-trigger-tag">内置</span>
                   <Icon name="chevron" class="ep-chevron" :size="14" />
                 </button>
+              </span>
+            </div>
+            <div v-if="planIsRandomArtist" class="grp-row is-stack">
+              <span class="grp-note">
+                每次生图从全库随机抽选画师串（含连续避重）。质量词、负面词及已绑定的参数 / 快捷 Vibe 优先跟随原串，未绑定参数的画师串沿用下方方案设置；随机抽到 NAI 4.5 模型时自动关闭发送自然语言（防超 token），其他模型跟随下方开关。
               </span>
             </div>
             <div v-if="planArtist && !planArtistBuiltin" class="grp-row">
@@ -3015,6 +3024,10 @@ async function executeBackupImport(
 .art-trigger:focus-visible {
   outline: 2px solid var(--bbi-accent);
   outline-offset: 1px;
+}
+.art-trigger-icon {
+  flex: none;
+  color: var(--bbi-accent);
 }
 .art-trigger-thumb {
   flex: none;
