@@ -222,6 +222,20 @@ describe('generate', () => {
       characters: [{ name: '阿黛尔', tag: '1girl, silver hair', nl: '' }],
       size: 'landscape',
       seed: 4242,
+      ignoreComicDirector: true,
+    });
+  });
+
+  it('always isolates third-party public API calls from comic director mode', async () => {
+    ready();
+    vi.mocked(generateImage).mockResolvedValue({
+      result: fakeResult(), seed: 4242, size: 'portrait', backend: 'nai', charactersApplied: false, meta: fakeMeta(),
+    });
+
+    await generate({ prompt: '1girl, casual selfie, cafe', save: false });
+    expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({
+      prompt: '1girl, casual selfie, cafe',
+      ignoreComicDirector: true,
     });
   });
 

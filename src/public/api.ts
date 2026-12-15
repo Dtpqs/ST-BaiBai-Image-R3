@@ -275,14 +275,19 @@ export async function generate(
 
   let output;
   try {
-    output = await generateImage({ prompt, nl, negative, characters, size, seed }, signal, {
-      onStart: () => report({ phase: 'generating' }),
-      onQueue: ahead => report({ phase: 'queued-remote', ahead }),
-      onRetry: retry =>
-        retry
-          ? report({ phase: 'retrying', attempt: retry.attempt, max: retry.max })
-          : report({ phase: 'generating' }),
-    });
+    // 公开接口严格遵循原版契约（仅按外部传入 prompt 出图），绝不继承冬雪版正文顶栏的漫画分镜强制分格注入
+    output = await generateImage(
+      { prompt, nl, negative, characters, size, seed, ignoreComicDirector: true },
+      signal,
+      {
+        onStart: () => report({ phase: 'generating' }),
+        onQueue: ahead => report({ phase: 'queued-remote', ahead }),
+        onRetry: retry =>
+          retry
+            ? report({ phase: 'retrying', attempt: retry.attempt, max: retry.max })
+            : report({ phase: 'generating' }),
+      },
+    );
   } catch (error) {
     throw toPublicError(error);
   }

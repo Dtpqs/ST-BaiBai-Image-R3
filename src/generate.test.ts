@@ -433,6 +433,11 @@ describe('comic routing', () => {
       const bonusValues = vi.mocked(generateNaiImage).mock.calls[1][1];
       expect(bonusValues.isBonus).toBe(true);
       expect(bonusValues.comicDirectorMode).toBeUndefined();
+
+      await generateImage({ prompt: '1girl, external selfie', seed: 12, ignoreComicDirector: true });
+      const externalValues = vi.mocked(generateNaiImage).mock.calls[2][1];
+      expect(externalValues.isBonus).toBeUndefined();
+      expect(externalValues.comicDirectorMode).toBeUndefined();
     } finally {
       setActiveDirectorMode(prevMode);
     }
