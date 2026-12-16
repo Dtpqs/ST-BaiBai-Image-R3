@@ -433,56 +433,141 @@ async function writeIdbMirror(payload: WinterSnowStorePayload): Promise<void> {
 
 /* ==================== ST user/files 读写 ==================== */
 
-async function fetchJsonFile(url: string): Promise<{ payload: WinterSnowStorePayload | null; rawText: string }> {
-  if (typeof fetch !== 'function') return { payload: null, rawText: '' };
+interface WinterSnowFetchResult {
+  payload: WinterSnowStorePayload | null;
+  rawText: string;
+  /**
+   * 没读到合法数据时，服务端这份文件是否「可能仍存有真数据」：
+   * - false：明确 404，或文件确实为空 / JSON 被截断损坏 → 覆盖不会再丢东西；
+   * - true：超时、断网、401/403/429/5xx、拿到 HTML 页面、schemaVersion 不认识 → 状态未知，禁止覆盖。
+   */
+  mayHoldData: boolean;
+  detail: string;
+}
+
+/** 超时、瞬断网络错、429 或 5xx 只重试一次，间隔 1s，重试那次放宽超时；其余失败不重试。 */
+const FETCH_RETRY_DELAY_MS = 1_000;
+const FETCH_RETRY_TIMEOUT_MS = 20_000;
+
+type WinterSnowFetchAttempt = WinterSnowFetchResult & { retryable: boolean };
+
+async function fetchJsonFileOnce(url: string, timeoutMs: number): Promise<WinterSnowFetchAttempt> {
+  const fail = (mayHoldData: boolean, detail: string, retryable = false): WinterSnowFetchAttempt => ({
+    payload: null,
+    rawText: '',
+    mayHoldData,
+    detail,
+    retryable,
+  });
+  if (typeof fetch !== 'function') return fail(true, '当前环境不支持 fetch');
   const sep = url.includes('?') ? '&' : '?';
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(`${url}${sep}t=${Date.now()}`, {
       cache: 'no-store',
       ...(controller ? { signal: controller.signal } : {}),
     });
-    if (!res.ok) return { payload: null, rawText: '' };
+    if (res.status === 404) return fail(false, 'HTTP 404');
+    if (!res.ok) return fail(true, `HTTP ${res.status}`, res.status >= 500 || res.status === 429);
     const text = await res.text();
-    if (!text.trim()) return { payload: null, rawText: '' };
-    const parsed: unknown = JSON.parse(text);
-    if (!isValidPayload(parsed)) return { payload: null, rawText: '' };
-    return { payload: parsed, rawText: text };
-  } catch {
-    return { payload: null, rawText: '' };
+    if (!text.trim()) return fail(false, '文件内容为空');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      const looksLikeHtml = text.trimStart().startsWith('<');
+      return looksLikeHtml
+        ? fail(true, '拿到的是 HTML 页面（可能是登录页或反代错误页）')
+        : fail(false, 'JSON 解析失败（文件可能被截断）');
+    }
+    if (!isValidPayload(parsed)) return fail(true, '文件结构或 schemaVersion 不认识（可能来自更新版本）');
+    return { payload: parsed, rawText: text, mayHoldData: true, detail: '', retryable: false };
+  } catch (err) {
+    const aborted = !!err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError';
+    return aborted
+      ? fail(true, `读取超时（>${timeoutMs / 1000}s）`, true)
+      : fail(true, `网络错误：${String(err)}`, true);
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
 
+async function fetchJsonFile(url: string): Promise<WinterSnowFetchResult> {
+  const first = await fetchJsonFileOnce(url, FETCH_TIMEOUT_MS);
+  if (!first.retryable) return first;
+  await new Promise<void>(resolve => setTimeout(resolve, FETCH_RETRY_DELAY_MS));
+  return fetchJsonFileOnce(url, FETCH_RETRY_TIMEOUT_MS);
+}
+
+/**
+ * 首次建仓/迁移后实测一次 GET 读回校验：确认当前服务端能正常读回刚落盘的主文件。
+ * 若云酒馆/反代写 200 但读不通 `/user/files/*`，返回 false，由调用方降级回酒馆设置存储，绝不删旧数据。
+ */
+export async function verifyWinterSnowStoreReadable(): Promise<boolean> {
+  const check = await fetchJsonFileOnce(WINTER_SNOW_STORE_URL, FETCH_TIMEOUT_MS);
+  return check.payload !== null;
+}
+
 export interface LoadWinterSnowResult {
   payload: WinterSnowStorePayload | null;
-  source: 'server' | 'backup' | 'idb' | 'none';
+  /**
+   * - server / backup：从服务端读到真数据；
+   * - idb：服务端没读到，用了本机浏览器镜像；
+   * - none：服务端确认没有可保护的数据且本机无镜像 → 这才是真正的「首次启用」；
+   * - unreadable：服务端读取失败且无本机镜像 → 状态未知，绝不能当成空仓写默认值。
+   */
+  source: 'server' | 'backup' | 'idb' | 'none' | 'unreadable';
   rawText: string;
+  /** 服务端未能确认时的失败原因，供控制台排查。 */
+  detail: string;
+}
+
+/**
+ * 写盘保护闸：本次会话服务端文件仓「可能有数据却没读到」时置位，
+ * 期间 saveWinterSnowStore() 一律拒绝写入，防止默认值或过期数据覆盖服务端真数据。
+ */
+let writeBlockedReason = '';
+
+export function getWinterSnowWriteBlockReason(): string {
+  return writeBlockedReason;
 }
 
 /**
  * 读取独立文件仓：按 服务端主文件 → 服务端 `.bak.json` → 浏览器 IndexedDB 应急镜像 逐级兜底。
+ * 只有服务端确认没有可保护的数据时才视为「空仓」；其余失败一律置位写盘保护闸。
  */
 export async function loadWinterSnowStore(): Promise<LoadWinterSnowResult> {
   const primary = await fetchJsonFile(WINTER_SNOW_STORE_URL);
   if (primary.payload) {
+    writeBlockedReason = '';
     void writeIdbMirror(primary.payload);
-    return { payload: primary.payload, source: 'server', rawText: primary.rawText };
+    return { payload: primary.payload, source: 'server', rawText: primary.rawText, detail: '' };
   }
   const backup = await fetchJsonFile(WINTER_SNOW_BACKUP_URL);
   if (backup.payload) {
-    console.warn('[柏宝绘] 冬雪版主文件仓缺失或损坏，已自动从滚动备份恢复');
-    void writeIdbMirror(backup.payload);
-    return { payload: backup.payload, source: 'backup', rawText: backup.rawText };
+    if (primary.mayHoldData) {
+      // 主文件只是「这次没读到」，可能比备份更新：只读使用备份，不回写主文件、不覆盖本机镜像
+      writeBlockedReason = `主文件读取失败：${primary.detail}`;
+      console.warn('[柏宝绘] 冬雪版主文件暂时读不到，已只读加载滚动备份，本次会话不会写盘', primary.detail);
+    } else {
+      writeBlockedReason = '';
+      console.warn('[柏宝绘] 冬雪版主文件仓缺失或损坏，已自动从滚动备份恢复', primary.detail);
+      void writeIdbMirror(backup.payload);
+    }
+    return { payload: backup.payload, source: 'backup', rawText: backup.rawText, detail: primary.detail };
   }
+  const serverMayHoldData = primary.mayHoldData || backup.mayHoldData;
+  const detail = `主文件：${primary.detail}；备份：${backup.detail}`;
+  writeBlockedReason = serverMayHoldData ? detail : '';
   const idb = await readIdbMirror();
   if (idb) {
-    console.warn('[柏宝绘] 服务端冬雪版文件仓暂不可读，已从浏览器应急镜像恢复');
-    return { payload: idb, source: 'idb', rawText: JSON.stringify(idb) };
+    console.warn('[柏宝绘] 服务端冬雪版文件仓暂不可读，已从浏览器应急镜像恢复', detail);
+    return { payload: idb, source: 'idb', rawText: JSON.stringify(idb), detail };
   }
-  return { payload: null, source: 'none', rawText: '' };
+  if (!serverMayHoldData) return { payload: null, source: 'none', rawText: '', detail };
+  console.error('[柏宝绘] 冬雪版文件仓读取失败且无本机镜像，本次会话已锁定写盘以保护服务端数据', detail);
+  return { payload: null, source: 'unreadable', rawText: '', detail };
 }
 
 /**
@@ -503,14 +588,21 @@ export function primeLastWinterSnowText(rawText: string): void {
 export function resetWinterSnowWriteState(): void {
   lastPersistedServerText = '';
   backedUpInSession = false;
+  writeBlockedReason = '';
   writeChain = Promise.resolve(true);
 }
 
 /**
  * 立即将 `payload` 落盘到服务端 `user/files/bbi-wintersnow-store.json`（并在本会话首次变更时滚存 `.bak.json`）。
- * 返回 `true` 表示服务端主文件确认写入成功；`false` 表示服务端写入失败（调用方不得清理旧数据）。
+ * 返回 `true` 表示服务端主文件确认写入成功；`false` 表示服务端写入失败或被写盘保护闸拦截（调用方不得清理旧数据）。
  */
 export function saveWinterSnowStore(payload: WinterSnowStorePayload): Promise<boolean> {
+  if (writeBlockedReason) {
+    // 服务端可能仍有真数据却没读到：既不写服务端，也不写本机镜像（镜像可能比当前内存数据更新）
+    console.warn('[柏宝绘] 冬雪版文件仓处于写盘保护状态，本次修改未保存。请刷新酒馆页面重试', writeBlockedReason);
+    return Promise.resolve(false);
+  }
+
   const snapshot = cloneJson(payload);
   snapshot.savedAt = Date.now();
   const nextText = JSON.stringify(snapshot);

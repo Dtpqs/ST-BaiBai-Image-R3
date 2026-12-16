@@ -4,12 +4,14 @@ import {
 } from '@/state/appearanceSanitizer';
 import {
   extractWinterSnowPayload,
+  getWinterSnowWriteBlockReason,
   hasLegacyWinterSnowFields,
   loadWinterSnowStore,
   mergeWinterSnowIntoRaw,
   primeLastWinterSnowText,
   saveWinterSnowStore,
   stripWinterSnowFromBase,
+  verifyWinterSnowStoreReadable,
   winterSnowFingerprint,
 } from '@/state/winterSnowStore';
 import {
@@ -3115,6 +3117,8 @@ export function isCurrentChatExcluded(): boolean {
 
 const WINTER_SNOW_SAVE_DEBOUNCE_MS = 400;
 let winterSnowFileStoreActive = false;
+/** 冬雪文件仓不可读（unreadable）且用户已迁移过时置位：persist() 只写基础字段，绝不把内存里的冬雪默认值写回 settings.json。 */
+let winterSnowReadOnlyStripBase = false;
 let lastBaseFingerprint = '';
 let lastWinterSnowFingerprint = '';
 let winterSnowSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3180,14 +3184,17 @@ function persist(): void {
       ctx.saveSettingsDebounced?.();
     }
     const wsFp = winterSnowFingerprint(settings);
-    if (wsFp !== lastWinterSnowFingerprint) {
+    if (wsFp !== lastWinterSnowFingerprint && !getWinterSnowWriteBlockReason()) {
       lastWinterSnowFingerprint = wsFp;
       scheduleWinterSnowSave();
     }
     return;
   }
 
-  ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(settings));
+  // 冬雪文件仓只读期间（已迁移用户）：只写基础字段，防止冬雪默认值以遗留字段形式绕过写盘闸
+  ctx.extensionSettings[SETTINGS_KEY] = winterSnowReadOnlyStripBase
+    ? stripWinterSnowFromBase(settings)
+    : JSON.parse(JSON.stringify(settings));
   // 渠道有改动 → 同步写共享存储并广播(指纹比对防回环)
   const fingerprint = channelFingerprint(settings.channels);
   if (fingerprint !== sharedChannelsFingerprint) writeSharedChannels();
@@ -3205,6 +3212,8 @@ export async function hydrateSettings(): Promise<void> {
   if (ready) return;
   const ctx = getContext();
   if (!ctx?.extensionSettings) return; // ST 未就绪,稍后重试
+  // 每次真正尝试 hydrate 都重新判定：防止上一次失败尝试残留的 true 让 persist() 误删未迁移用户的冬雪字段
+  winterSnowReadOnlyStripBase = false;
 
   const stored = ctx.extensionSettings[SETTINGS_KEY];
   let vibeMigrated = false;
@@ -3249,13 +3258,30 @@ export async function hydrateSettings(): Promise<void> {
         ctx.extensionSettings[SETTINGS_KEY] = stripped;
         ctx.saveSettingsDebounced?.();
       }
+    } else if (wsLoaded.source === 'unreadable') {
+      // 服务端文件仓状态未知（可能有数据但这次没读到）：只读载入，不迁移、不瘦身、不启用文件仓
+      if (stored && typeof stored === 'object') {
+        applyInto(settings, normalize(stored));
+      }
+      winterSnowFileStoreActive = false;
+      // 未迁移老用户的冬雪数据仍在 stored 里，照旧全量写是安全的；已迁移用户只能写基础字段
+      winterSnowReadOnlyStripBase = !hasLegacyWinterSnowFields(stored);
+      if (vibeMigrated) {
+        ctx.extensionSettings[SETTINGS_KEY] = winterSnowReadOnlyStripBase
+          ? stripWinterSnowFromBase(settings)
+          : JSON.parse(JSON.stringify(settings));
+        ctx.saveSettingsDebounced?.();
+      }
+      // 不弹任何提示：读不到的原因未必能确定，刷新也不保证能恢复；原因只记在控制台供排查
+      console.warn('[柏宝绘] 冬雪版数据文件暂时读不到，本次会话不写入文件仓：', wsLoaded.detail);
     } else {
-      // 首次启用独立文件仓（老用户升级或全新安装）：先完整载入，确认新文件落盘成功后再瘦身 baibai_image
+      // 首次启用独立文件仓（老用户升级或全新安装）：先完整载入，确认新文件落盘且能 GET 读回后再瘦身 baibai_image
       if (stored && typeof stored === 'object') {
         applyInto(settings, normalize(stored));
       }
       const migratedOk = await saveWinterSnowStore(extractWinterSnowPayload(settings));
-      if (migratedOk) {
+      const readBackOk = migratedOk && (await verifyWinterSnowStoreReadable());
+      if (readBackOk) {
         winterSnowFileStoreActive = true;
         bindWinterSnowFlushListeners();
         const stripped = stripWinterSnowFromBase(settings);
@@ -3264,7 +3290,10 @@ export async function hydrateSettings(): Promise<void> {
         ctx.extensionSettings[SETTINGS_KEY] = stripped;
         ctx.saveSettingsDebounced?.();
       } else {
-        // 服务端文件仓不可用时优雅降级回 baibai_image 全量保存，绝不删旧数据
+        if (migratedOk && !readBackOk) {
+          console.warn('[柏宝绘] 独立文件仓写入成功但无法通过 GET 读回，已自动降级维持酒馆设置存储以保护数据');
+        }
+        // 服务端文件仓不可用或不可读回时优雅降级回 baibai_image 全量保存，绝不删旧数据
         winterSnowFileStoreActive = false;
         if (!stored || typeof stored !== 'object' || vibeMigrated) {
           ctx.extensionSettings[SETTINGS_KEY] = JSON.parse(JSON.stringify(settings));
