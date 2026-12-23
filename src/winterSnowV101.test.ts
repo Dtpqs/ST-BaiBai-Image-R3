@@ -57,9 +57,10 @@ describe('冬雪版 v0.1.1：撤绘台占位、公式照缓存修复与全场景
     resetRandomArtistHistoryForTest();
   });
 
-  it('已撤除绘台占位页签，历史残留 studio 路由安全回退至首页', () => {
-    expect(PAGES.some(p => p.id === 'studio')).toBe(false);
-    expect(getPage('studio').id).toBe(PAGES[0].id);
+  it('v0.2.0 正式绘台页签已注册，且未知路由仍安全回退至首页', () => {
+    expect(PAGES.some(p => p.id === 'studio')).toBe(true);
+    expect(getPage('studio').id).toBe('studio');
+    expect(getPage('nonexistent_route').id).toBe(PAGES[0].id);
   });
 
   it('公式照封面路径归一化对齐版本号，且换封面文件名随时间戳独立变化', () => {

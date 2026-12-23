@@ -32,8 +32,10 @@ const props = defineProps<{
   planId?: string;
   /** 仅挑选并回传画师串 id（绝不修改任何全局方案或导演模式，供提示词编辑弹窗与角色公式照试画共用）。 */
   pickOnly?: boolean;
-  /** pickOnly 模式下当前选中的画师串 id（空串 = 跟随当前方案）。 */
+  /** pickOnly 模式下当前选中的画师串 id（空串 = 跟随当前方案 / 不使用）。 */
   selectedArtistId?: string;
+  /** pickOnly 模式下第一格空选项的自定义标题（缺省为「跟随当前方案」，绘台可传「不使用」）。 */
+  emptyLabel?: string;
   /** 自定义弹窗标题。 */
   title?: string;
 }>();
@@ -229,9 +231,9 @@ function createAndPick() {
             @click="pick('')"
           >
             <span class="pk-art">
-              <Icon :name="pickOnly ? 'refresh' : 'close'" :size="20" />
+              <Icon :name="pickOnly && !emptyLabel ? 'refresh' : 'close'" :size="20" />
             </span>
-            <span class="pk-name">{{ pickOnly ? '跟随当前方案' : '不使用' }}</span>
+            <span class="pk-name">{{ pickOnly ? emptyLabel || '跟随当前方案' : '不使用' }}</span>
           </button>
 
           <!-- 「随机画师串」常驻于默认画师串之前,搜索时也不藏 -->

@@ -510,10 +510,10 @@
 /* —— 滑块:主题色,跨浏览器统一外观 —— */
 .bbi-range {
   width: 100%;
-  height: 4px;
+  height: 5px;
   margin: 6px 0 12px;
   border-radius: var(--bbi-radius-pill);
-  background: var(--bbi-surface-2);
+  background: var(--bbi-line-strong);
   outline: none;
   -webkit-appearance: none;
   appearance: none;
@@ -545,6 +545,36 @@
 .bbi-btn-sm {
   padding: 6px 11px;
   font-size: 12px;
+}
+
+/* —— 紧凑图标微按钮(弹窗右上角关闭 × / 卡片编辑删除等,全站严格居中统一外观) —— */
+.bbi-icon-mini {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  line-height: 1;
+  border: 1px solid var(--bbi-line-strong);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface);
+  color: var(--bbi-ink-soft);
+  cursor: pointer;
+  transition:
+    color var(--bbi-dur) var(--bbi-ease),
+    border-color var(--bbi-dur) var(--bbi-ease),
+    background var(--bbi-dur) var(--bbi-ease);
+}
+.bbi-icon-mini:hover {
+  color: var(--bbi-accent);
+  border-color: var(--bbi-accent);
+  background: var(--bbi-surface-2);
+}
+.bbi-icon-mini:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* —— 状态药丸:「默认 / 已自定义」。默认 muted,已自定义转强调色。

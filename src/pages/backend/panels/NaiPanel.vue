@@ -46,6 +46,8 @@ import {
 } from '@/backends/vibeStore';
 import NaiArtistLibrary from '@/pages/backend/panels/NaiArtistLibrary.vue';
 import NaiArtistPicker from '@/pages/backend/panels/NaiArtistPicker.vue';
+import NaiRefAssetsPanel from '@/pages/backend/panels/NaiRefAssetsPanel.vue';
+import NaiQuotaBadge from '@/components/NaiQuotaBadge.vue';
 import { artistPreviewSrc } from '@/pages/backend/panels/artistPreview';
 import { acquireNaiSlot } from '@/floor/genQueue';
 import { makeJpegThumbnail } from '@/st/imageFile';
@@ -158,6 +160,9 @@ function plansUsingEndpoint(id: string): NaiPlan[] {
 
 /** 当前(出图用的)方案:存的 id 悬空时 activeNaiPlan 回落第一条,列表的选中点也跟着它走。 */
 const active = computed(() => activeNaiPlan());
+const activeEndpoint = computed(() => naiEndpointFor(active.value));
+/** 统一参考大库当前分页：precise=精准参考 | img2img=图生图底图 | vibe=Vibe与快捷组 */
+const refHubTab = ref<'precise' | 'img2img' | 'vibe'>('precise');
 
 /** 只剩一套时不给删:plans 恒非空是全局不变式,禁用比「点了没反应」诚实。 */
 const canRemove = computed(() => settings.nai.plans.length > 1);
@@ -1391,6 +1396,7 @@ async function executeBackupImport(
             新建方案
           </button>
           <span class="list-foot-spacer"></span>
+          <NaiQuotaBadge :endpoint="activeEndpoint" />
           <button
             class="quiet-btn"
             type="button"
@@ -1501,6 +1507,7 @@ async function executeBackupImport(
           <div v-for="ep in settings.nai.endpoints" :key="ep.id" class="grp-item ep-item">
             <button class="item-main" type="button" title="编辑这个接入点" @click="openEndpoint(ep)">
               <span class="item-name">{{ ep.name || '未命名接入点' }}</span>
+              <NaiQuotaBadge :endpoint="ep" compact />
               <Icon name="chevron" class="ep-chevron" :size="14" />
             </button>
           </div>
@@ -1517,7 +1524,44 @@ async function executeBackupImport(
         <NaiArtistLibrary />
       </Collapsible>
 
-      <Collapsible title="Vibe 库(氛围转移)" :open="false">
+      <Collapsible title="精准参考 · 底图 · Vibe" :open="false">
+        <div class="ref-hub-tabs" role="tablist" aria-label="精准参考、底图与 Vibe">
+          <button
+            class="ref-hub-tab"
+            :class="{ 'is-on': refHubTab === 'precise' }"
+            type="button"
+            role="tab"
+            :aria-selected="refHubTab === 'precise'"
+            @click="refHubTab = 'precise'"
+          >
+            精准参考
+          </button>
+          <button
+            class="ref-hub-tab"
+            :class="{ 'is-on': refHubTab === 'img2img' }"
+            type="button"
+            role="tab"
+            :aria-selected="refHubTab === 'img2img'"
+            @click="refHubTab = 'img2img'"
+          >
+            图生图底图
+          </button>
+          <button
+            class="ref-hub-tab"
+            :class="{ 'is-on': refHubTab === 'vibe' }"
+            type="button"
+            role="tab"
+            :aria-selected="refHubTab === 'vibe'"
+            @click="refHubTab = 'vibe'"
+          >
+            Vibe 与快捷组
+          </button>
+        </div>
+
+        <NaiRefAssetsPanel v-if="refHubTab === 'precise'" kind="precise" />
+        <NaiRefAssetsPanel v-else-if="refHubTab === 'img2img'" kind="img2img" />
+
+        <template v-else>
         <p v-if="vibesSupported" class="bbi-field-hint vibe-hint">
           上传参考图,生成时叠加其风格/氛围;编码按当前方案「{{ active.name }}」的模型进行,会消耗一次接口调用。
           这里的勾选作用于当前方案,别的方案在它的编辑窗里勾。
@@ -1745,6 +1789,7 @@ async function executeBackupImport(
               </div>
             </div>
           </div>
+        </template>
         </template>
       </Collapsible>
 
@@ -3906,6 +3951,40 @@ async function executeBackupImport(
 .bk-strategy-opt.is-on {
   border-color: var(--bbi-accent);
   background: var(--bbi-accent-soft);
+}
+
+.ref-hub-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 10px;
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-surface-2);
+  max-width: 100%;
+  overflow-x: auto;
+}
+.ref-hub-tab {
+  border: 0;
+  background: transparent;
+  color: var(--bbi-ink-soft);
+  font-size: 12px;
+  padding: 4px 11px;
+  border-radius: var(--bbi-radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--bbi-dur) var(--bbi-ease),
+    color var(--bbi-dur) var(--bbi-ease);
+}
+.ref-hub-tab:hover {
+  color: var(--bbi-ink);
+}
+.ref-hub-tab.is-on {
+  background: var(--bbi-accent);
+  color: var(--bbi-accent-ink);
+  font-weight: 500;
 }
 
 @media (max-width: 640px) {

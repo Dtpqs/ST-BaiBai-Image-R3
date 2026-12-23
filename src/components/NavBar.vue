@@ -3,8 +3,13 @@ import Icon from '@/components/Icon.vue';
 import { PAGES } from '@/pages/registry';
 import { closePanel, ui } from '@/state/ui';
 import { updateState } from '@/update';
+import { computed } from 'vue';
 
 const props = defineProps<{ placement: 'top' | 'bottom'; narrow?: boolean }>();
+
+const visiblePages = computed(() =>
+  ui.showStudio ? PAGES : PAGES.filter(p => p.id !== 'studio'),
+);
 
 function showUpdateDot(id: string): boolean {
   return id === 'settings' && updateState.available;
@@ -24,7 +29,7 @@ function onNavClick(id: string) {
 <template>
   <nav class="bbi-nav" :class="[`is-${placement}`, { 'is-narrow': narrow }]">
     <button
-      v-for="p in PAGES"
+      v-for="p in visiblePages"
       :key="p.id"
       class="bbi-nav-item"
       :class="{ 'is-active': ui.activePage === p.id }"

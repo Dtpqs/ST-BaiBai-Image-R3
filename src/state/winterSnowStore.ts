@@ -1,8 +1,10 @@
 import type { BonusSettings } from '@/autoTag/bonusPresets';
 import type { DirectorPresetsConfig } from '@/autoTag/directorModes';
+import type { NaiPreciseRefBinding, NaiRefAsset } from '@/backends/refLibraryStore';
 import { utf8ToBase64 } from '@/base64';
 import { uploadBase64File } from '@/floor/upload';
 import type { AppearanceSettings } from '@/state/appearanceThemes';
+import type { CharTagEntry } from '@/state/charTags';
 import type {
   CharPortraitPresetKey,
   CharPortraitTrialRecord,
@@ -57,8 +59,10 @@ export interface WinterSnowStorePayload {
   activeQuickRerollPlanId: string;
   artistTags: string[];
   quickVibeGroups: NaiQuickVibeGroup[];
+  refAssets?: NaiRefAsset[];
   artistExts: Record<string, WinterSnowArtistExt>;
   planVibeStrengths: Record<string, Record<string, number>>;
+  planPreciseRefs?: Record<string, NaiPreciseRefBinding[]>;
   directorPresets: DirectorPresetsConfig;
   selectDraw: SelectDrawSettings;
   bonus: BonusSettings;
@@ -66,6 +70,12 @@ export interface WinterSnowStorePayload {
   favoriteImages: string[];
   charPortraits: Record<string, string>;
   charPortraitHistory: Record<string, Partial<Record<CharPortraitPresetKey, CharPortraitTrialRecord[]>>>;
+  studioChars?: CharTagEntry[];
+  cardCharArchive?: Record<string, CharTagEntry[]>;
+  studioEndpointId?: string;
+  studioGalleryCategories?: string[];
+  studioActiveCategory?: string;
+  studioSessionLocked?: boolean;
   appearance: AppearanceSettings;
 }
 
@@ -91,11 +101,17 @@ export function extractWinterSnowPayload(
   }
 
   const planVibeStrengths: Record<string, Record<string, number>> = {};
+  const planPreciseRefs: Record<string, NaiPreciseRefBinding[]> = {};
   for (const plan of s.nai?.plans ?? []) {
-    if (!plan?.id || !plan.vibeStrengths) continue;
-    const entries = Object.entries(plan.vibeStrengths);
-    if (entries.length > 0) {
-      planVibeStrengths[plan.id] = { ...plan.vibeStrengths };
+    if (!plan?.id) continue;
+    if (plan.vibeStrengths) {
+      const entries = Object.entries(plan.vibeStrengths);
+      if (entries.length > 0) {
+        planVibeStrengths[plan.id] = { ...plan.vibeStrengths };
+      }
+    }
+    if (Array.isArray(plan.preciseRefs) && plan.preciseRefs.length > 0) {
+      planPreciseRefs[plan.id] = cloneJson(plan.preciseRefs);
     }
   }
 
@@ -106,8 +122,10 @@ export function extractWinterSnowPayload(
     activeQuickRerollPlanId: s.nai?.activeQuickRerollPlanId ?? '',
     artistTags: Array.isArray(s.nai?.artistTags) ? s.nai.artistTags : [],
     quickVibeGroups: Array.isArray(s.nai?.quickVibeGroups) ? s.nai.quickVibeGroups : [],
+    refAssets: Array.isArray(s.nai?.refAssets) ? s.nai.refAssets : [],
     artistExts,
     planVibeStrengths,
+    planPreciseRefs,
     directorPresets: s.autoTag.directorPresets!,
     selectDraw: s.autoTag.selectDraw!,
     bonus: s.autoTag.bonus!,
@@ -115,6 +133,12 @@ export function extractWinterSnowPayload(
     favoriteImages: Array.isArray(s.favoriteImages) ? s.favoriteImages : [],
     charPortraits: s.charPortraits ?? {},
     charPortraitHistory: s.charPortraitHistory ?? {},
+    studioChars: Array.isArray(s.studioChars) ? s.studioChars : [],
+    cardCharArchive: s.cardCharArchive ?? {},
+    studioEndpointId: typeof s.studioEndpointId === 'string' ? s.studioEndpointId : '',
+    studioGalleryCategories: Array.isArray(s.studioGalleryCategories) ? s.studioGalleryCategories : [],
+    studioActiveCategory: typeof s.studioActiveCategory === 'string' ? s.studioActiveCategory : '',
+    studioSessionLocked: s.studioSessionLocked !== false,
     appearance: s.appearance!,
   });
 }
@@ -135,6 +159,12 @@ export function stripWinterSnowFromBase(s: ImageSettings): Record<string, unknow
   delete copy.favoriteImages;
   delete copy.charPortraits;
   delete copy.charPortraitHistory;
+  delete copy.studioChars;
+  delete copy.cardCharArchive;
+  delete copy.studioEndpointId;
+  delete copy.studioGalleryCategories;
+  delete copy.studioActiveCategory;
+  delete copy.studioSessionLocked;
   delete copy.appearance;
 
   const autoTag = copy.autoTag as Record<string, unknown> | undefined;
@@ -155,11 +185,13 @@ export function stripWinterSnowFromBase(s: ImageSettings): Record<string, unknow
     delete nai.activeQuickRerollPlanId;
     delete nai.artistTags;
     delete nai.quickVibeGroups;
+    delete nai.refAssets;
 
     if (Array.isArray(nai.plans)) {
       for (const p of nai.plans) {
         if (p && typeof p === 'object') {
           delete (p as Record<string, unknown>).vibeStrengths;
+          delete (p as Record<string, unknown>).preciseRefs;
         }
       }
     }
@@ -182,7 +214,18 @@ export function stripWinterSnowFromBase(s: ImageSettings): Record<string, unknow
 export function hasLegacyWinterSnowFields(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const r = raw as Record<string, unknown>;
-  if ('favoriteImages' in r || 'charPortraits' in r || 'charPortraitHistory' in r || 'appearance' in r) {
+  if (
+    'favoriteImages' in r ||
+    'charPortraits' in r ||
+    'charPortraitHistory' in r ||
+    'studioChars' in r ||
+    'cardCharArchive' in r ||
+    'studioEndpointId' in r ||
+    'studioGalleryCategories' in r ||
+    'studioActiveCategory' in r ||
+    'studioSessionLocked' in r ||
+    'appearance' in r
+  ) {
     return true;
   }
   const autoTag = r.autoTag as Record<string, unknown> | undefined;
@@ -197,11 +240,15 @@ export function hasLegacyWinterSnowFields(raw: unknown): boolean {
       'quickRerollPlans' in nai ||
       'activeQuickRerollPlanId' in nai ||
       'artistTags' in nai ||
-      'quickVibeGroups' in nai
+      'quickVibeGroups' in nai ||
+      'refAssets' in nai
     ) {
       return true;
     }
-    if (Array.isArray(nai.plans) && nai.plans.some(p => p && typeof p === 'object' && 'vibeStrengths' in p)) {
+    if (
+      Array.isArray(nai.plans) &&
+      nai.plans.some(p => p && typeof p === 'object' && ('vibeStrengths' in p || 'preciseRefs' in p))
+    ) {
       return true;
     }
     if (
@@ -285,6 +332,45 @@ export function mergeWinterSnowIntoRaw(
       ? cloneJson(payload.charPortraitHistory ?? {})
       : cloneJson(baseHist);
 
+  const baseStudioChars = Array.isArray(rawBase.studioChars) ? rawBase.studioChars : [];
+  merged.studioChars =
+    (payload.studioChars?.length ?? 0) > 0 || baseStudioChars.length === 0
+      ? cloneJson(payload.studioChars ?? [])
+      : cloneJson(baseStudioChars);
+
+  const baseArchive = isPlainObject(rawBase.cardCharArchive) ? rawBase.cardCharArchive : {};
+  merged.cardCharArchive =
+    Object.keys(payload.cardCharArchive ?? {}).length > 0 || Object.keys(baseArchive).length === 0
+      ? cloneJson(payload.cardCharArchive ?? {})
+      : cloneJson(baseArchive);
+
+  merged.studioEndpointId =
+    typeof payload.studioEndpointId === 'string'
+      ? payload.studioEndpointId
+      : typeof rawBase.studioEndpointId === 'string'
+        ? rawBase.studioEndpointId
+        : '';
+
+  const baseCats = Array.isArray(rawBase.studioGalleryCategories) ? rawBase.studioGalleryCategories : [];
+  merged.studioGalleryCategories =
+    (payload.studioGalleryCategories?.length ?? 0) > 0 || baseCats.length === 0
+      ? cloneJson(payload.studioGalleryCategories ?? [])
+      : cloneJson(baseCats);
+
+  merged.studioActiveCategory =
+    typeof payload.studioActiveCategory === 'string'
+      ? payload.studioActiveCategory
+      : typeof rawBase.studioActiveCategory === 'string'
+        ? rawBase.studioActiveCategory
+        : '';
+
+  merged.studioSessionLocked =
+    typeof payload.studioSessionLocked === 'boolean'
+      ? payload.studioSessionLocked
+      : typeof rawBase.studioSessionLocked === 'boolean'
+        ? rawBase.studioSessionLocked
+        : true;
+
   if (payload.appearance) {
     const baseApp = isPlainObject(rawBase.appearance) ? rawBase.appearance : null;
     const basePacks = baseApp && Array.isArray(baseApp.customPacks) ? baseApp.customPacks : [];
@@ -341,6 +427,12 @@ export function mergeWinterSnowIntoRaw(
       ? cloneJson(payload.quickVibeGroups ?? [])
       : cloneJson(baseVibeGroups);
 
+  const baseRefAssets = Array.isArray(baseNai.refAssets) ? baseNai.refAssets : [];
+  nai.refAssets =
+    (payload.refAssets?.length ?? 0) > 0 || baseRefAssets.length === 0
+      ? cloneJson(payload.refAssets ?? [])
+      : cloneJson(baseRefAssets);
+
   const artistExts = payload.artistExts ?? {};
   if (Array.isArray(nai.artistPresets)) {
     nai.artistPresets = nai.artistPresets.map(item => {
@@ -360,6 +452,7 @@ export function mergeWinterSnowIntoRaw(
   }
 
   const planVibeStrengths = payload.planVibeStrengths ?? {};
+  const planPreciseRefs = payload.planPreciseRefs ?? {};
   if (Array.isArray(nai.plans)) {
     nai.plans = nai.plans.map(item => {
       if (!isPlainObject(item)) return item;
@@ -368,6 +461,10 @@ export function mergeWinterSnowIntoRaw(
       const strengths = id ? planVibeStrengths[id] : undefined;
       if (strengths && Object.keys(strengths).length > 0) {
         p.vibeStrengths = { ...strengths };
+      }
+      const pRefs = id ? planPreciseRefs[id] : undefined;
+      if (Array.isArray(pRefs) && pRefs.length > 0) {
+        p.preciseRefs = cloneJson(pRefs);
       }
       return p;
     });

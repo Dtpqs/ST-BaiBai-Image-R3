@@ -58,6 +58,7 @@ export interface PortraitPromptInput {
   sexField?: string;
   tag: string;
   nl?: string;
+  uc?: string;
   preset: PortraitPresetId;
   extraTags?: string;
   supportsCharacters: boolean;
@@ -86,6 +87,7 @@ export function buildPortraitPrompt(input: PortraitPromptInput): PortraitPromptR
   if (input.supportsCharacters) {
     const baseParts = [countTag, spec.baseTags].filter(Boolean);
     const charTagParts = [normalizeCharTagForPrompt(cleanTag), spec.charFramingTags, cleanExtra].filter(Boolean);
+    const cleanUc = (input.uc ?? '').trim();
     return {
       prompt: baseParts.join(', '),
       nl: spec.baseNl,
@@ -94,6 +96,7 @@ export function buildPortraitPrompt(input: PortraitPromptInput): PortraitPromptR
           name: input.name.trim() || 'Character',
           tag: charTagParts.join(', '),
           nl: cleanNl,
+          ...(cleanUc ? { uc: cleanUc } : {}),
         },
       ],
       extraNegative: spec.extraNegative,
@@ -119,11 +122,12 @@ export function buildPortraitPrompt(input: PortraitPromptInput): PortraitPromptR
   };
 }
 
-/** 生成角色公式照索引 key：全局与本聊天隔离，避免不同聊天同名角色互相串图。 */
-export function charPortraitKey(scope: 'chat' | 'global', name: string, chatId: string): string {
+/** 生成角色公式照索引 key：全局、本聊天与绘台独立隔离，避免同名角色互相串图。 */
+export function charPortraitKey(scope: 'chat' | 'global' | 'studio', name: string, chatId: string): string {
   const cleanName = name.trim();
   if (!cleanName) return '';
   if (scope === 'global') return `global:${cleanName}`;
+  if (scope === 'studio') return `studio:${cleanName}`;
   const cleanChat = chatId.trim();
   return cleanChat ? `chat:${cleanChat}:${cleanName}` : '';
 }

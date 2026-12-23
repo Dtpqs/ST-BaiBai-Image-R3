@@ -1,6 +1,7 @@
 import { gunzipSync, unzlibSync } from 'fflate';
 import { readJpegExif, readWebpContainerChunks } from '@/backends/jpegExif';
 import { NAI_NOISE_SCHEDULES, NAI_SAMPLERS } from '@/backends/nai';
+import { normalizeCharCenter, type CharPositionCenter } from '@/backends/naiPromptTools';
 import type { NaiBoundParams, NaiModel } from '@/state/settings';
 
 /**
@@ -29,6 +30,12 @@ const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
 const VALID_SAMPLERS = new Set(NAI_SAMPLERS.map(s => s.value));
 const VALID_NOISE_SCHEDULES = new Set(NAI_NOISE_SCHEDULES.map(n => n.value));
 
+export interface ExtractedStudioCharacter {
+  prompt: string;
+  uc: string;
+  center: CharPositionCenter | null;
+}
+
 export interface ExtractedArtistCandidate {
   /** 默认名称：优先取原图内记录的画师串名（如本插件 EXIF 快照），否则取原文件名去后缀 */
   defaultName: string;
@@ -42,6 +49,11 @@ export interface ExtractedArtistCandidate {
   sourceSeed: string;
   /** 可识别的采样与画幅参数（无法识别的项跳过；全部无法识别则为 undefined；seed 恒为 0） */
   boundParams?: Partial<NaiBoundParams>;
+  /** 原图内提取到的 V4/V4.5/V5 多角色提示与坐标/UC（供绘台拖图反推整套配方） */
+  characters?: ExtractedStudioCharacter[];
+  /** 原图尺寸（如有） */
+  width?: number;
+  height?: number;
   /** 简要解析来源说明（如 "PNG Comment" / "Alpha 隐写" / "JPG EXIF"） */
   sourceLabel: string;
   /** 是否成功提取到提示词 */
@@ -534,7 +546,29 @@ export function extractCandidateFromRawMetadata(
     }
   }
 
-  const hasPrompt = !!(prompt || negative);
+  const useCoords =
+    isPlainObject(commentObj.v4_prompt) && commentObj.v4_prompt.use_coords === true;
+  const rawPosChars = Array.isArray(v4Pos.char_captions) ? v4Pos.char_captions : [];
+  const rawNegChars = Array.isArray(v4Neg.char_captions) ? v4Neg.char_captions : [];
+  const characters: ExtractedStudioCharacter[] = [];
+  for (let i = 0; i < rawPosChars.length; i += 1) {
+    const posItem = rawPosChars[i];
+    if (!isPlainObject(posItem)) continue;
+    const charPrompt = asText(posItem.char_caption);
+    if (!charPrompt) continue;
+    const negItem = isPlainObject(rawNegChars[i]) ? rawNegChars[i] : null;
+    const charUc = negItem ? asText(negItem.char_caption) : '';
+    let center: CharPositionCenter | null = null;
+    if (useCoords && Array.isArray(posItem.centers) && posItem.centers.length > 0) {
+      center = normalizeCharCenter(posItem.centers[0]);
+    }
+    characters.push({ prompt: charPrompt, uc: charUc, center });
+  }
+
+  const parsedWidth = Number(commentObj.width);
+  const parsedHeight = Number(commentObj.height);
+
+  const hasPrompt = !!(prompt || negative || characters.length);
   return {
     defaultName: fallbackName,
     prompt,
@@ -542,6 +576,9 @@ export function extractCandidateFromRawMetadata(
     negative,
     sourceSeed,
     boundParams,
+    ...(characters.length ? { characters } : {}),
+    ...(Number.isFinite(parsedWidth) && parsedWidth > 0 ? { width: Math.round(parsedWidth) } : {}),
+    ...(Number.isFinite(parsedHeight) && parsedHeight > 0 ? { height: Math.round(parsedHeight) } : {}),
     sourceLabel,
     hasPrompt,
     warning: hasPrompt ? '' : '未检测到内嵌提示词（可能已被社交软件压缩清除，可手动填写）',
@@ -668,5 +705,24 @@ export function renderThumbnailFromDrawable(
   } finally {
     canvas.width = 1;
     canvas.height = 1;
+  }
+}
+
+/** 绘台便捷入口：从 File / Blob 完整解析原图整套配方（先零解码块读取，未命中自动 Alpha 隐写兜底）。 */
+export async function extractStudioRecipeFromBlob(
+  blob: Blob,
+  fileName = 'image.png',
+): Promise<ExtractedArtistCandidate> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const fast = parseImageMetadataFromBytes(bytes, fileName, blob.type);
+  if (fast.hasPrompt) return fast;
+  let decoded: DecodedDrawable | null = null;
+  try {
+    decoded = await decodeImageForParse(blob);
+    return parseImageMetadataFromBytes(bytes, fileName, blob.type, () => decoded);
+  } catch {
+    return fast;
+  } finally {
+    decoded?.close();
   }
 }

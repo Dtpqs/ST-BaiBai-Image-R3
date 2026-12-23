@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { formatBytes } from '@/bytes';
 import Icon from '@/components/Icon.vue';
+import ModalMask from '@/components/ModalMask.vue';
 import { confirmDialog } from '@/components/confirm';
+import StudioClusterModal from '@/pages/gallery/StudioClusterModal.vue';
 import { imageDownloadFileName, saveImageFile } from '@/floor/download';
 import { openLightbox, type LightboxItem } from '@/floor/lightbox';
 import { markImagesMissing, normalizeImagePath } from '@/floor/missingImages';
@@ -17,7 +19,21 @@ import {
   listUserImages,
   probeUserImage,
 } from '@/st/images';
-import { isFavoriteImage, removeFavoriteImages, settings } from '@/state/settings';
+import {
+  addStudioGalleryCategory,
+  ensureStudioGalleryCategories,
+  isFavoriteImage,
+  removeFavoriteImages,
+  removeStudioGalleryCategory,
+  settings,
+} from '@/state/settings';
+import {
+  isStudioGalleryFolder,
+  parseStudioPromptHashFromFile,
+  STUDIO_GALLERY_FOLDER,
+  STUDIO_UNCLASSIFIED_LABEL,
+  studioCategoryFromFolder,
+} from '@/pages/studio/studioHelpers';
 import { zipSync } from 'fflate';
 import { computed, onMounted, ref } from 'vue';
 
@@ -81,8 +97,8 @@ const error = ref('');
 /** 部分目录读取失败的条数:整页不失败,但要如实说明少了几组。 */
 const partialFailed = ref(0);
 const query = ref('');
-/** 副标签页：'all' = 全部图库，'favorites' = 已收藏（仅读取索引过滤，不额外存文件） */
-const subTab = ref<'all' | 'favorites'>('all');
+/** 副标签页：'all' = 剧情图库，'favorites' = 已收藏，'studio' = 绘台存图 */
+const subTab = ref<'all' | 'favorites' | 'studio'>('all');
 /** 图片时间排序：'newest' = 最新优先（默认），'oldest' = 最早优先（方便从早期图片开始大扫除）。 */
 const sortOrder = ref<'newest' | 'oldest'>('newest');
 
@@ -111,13 +127,56 @@ function sortGalleryImages(images: readonly GalleryImage[], order: 'newest' | 'o
   return list;
 }
 
-function switchSubTab(tab: 'all' | 'favorites'): void {
+function switchSubTab(tab: 'all' | 'favorites' | 'studio'): void {
   if (subTab.value === tab) return;
   subTab.value = tab;
+  if (tab === 'studio') {
+    const studioList = groups.value.filter(g => isStudioGalleryFolder(g.folder));
+    // 只有 1 个分类时自动展开，多分类则保持清晰折叠列表
+    if (studioList.length === 1) {
+      const only = studioList[0].folder;
+      if (!expanded.value.has(only)) {
+        const nextExp = new Set(expanded.value);
+        nextExp.add(only);
+        expanded.value = nextExp;
+      }
+      if (!mounted.value.has(only)) {
+        mounted.value = new Set(mounted.value).add(only);
+      }
+    }
+  }
   if (selecting.value) {
     selecting.value = false;
     selected.value = new Set();
   }
+}
+
+/* —— 绘台图库分类管理弹窗（与绘台右上角分类列表共享数据源） —— */
+const studioCatManageOpen = ref(false);
+const studioNewCatDraft = ref('');
+const allStudioCategoryNames = computed(() => {
+  const set = new Set<string>(ensureStudioGalleryCategories());
+  for (const g of groups.value) {
+    if (!isStudioGalleryFolder(g.folder)) continue;
+    const cat = studioCategoryFromFolder(g.folder);
+    if (cat && cat !== STUDIO_UNCLASSIFIED_LABEL) set.add(cat);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+});
+
+function handleGalleryAddStudioCat() {
+  const res = addStudioGalleryCategory(studioNewCatDraft.value);
+  if (!res.ok) {
+    toastr.warning(res.reason || '无法添加该分类', '绘台分类');
+    return;
+  }
+  studioNewCatDraft.value = '';
+  toastr.success(`已添加分类「${res.name}」`, '绘台分类');
+}
+
+function handleGalleryRemoveStudioCat(cat: string) {
+  removeStudioGalleryCategory(cat);
+  toastr.info(`已从分类列表移除「${cat}」（已保存的图片仍保留在图库中）`, '绘台分类');
 }
 
 /**
@@ -353,17 +412,37 @@ const totalSizeText = computed(() => {
 
 const favoriteKeySet = computed(() => new Set(settings.favoriteImages));
 
-/** 按当前副标签页（图库 / 已收藏）与时间排序（最新 / 最早）派生后的角色分组 */
+/** 按当前副标签页（剧情 / 已收藏 / 绘台）与时间排序（最新 / 最早）派生后的分组 */
 const tabGroups = computed<GalleryGroup[]>(() => {
   const order = sortOrder.value;
+  if (subTab.value === 'studio') {
+    const collator = new Intl.Collator('zh-Hans-CN');
+    return groups.value
+      .filter(g => isStudioGalleryFolder(g.folder))
+      .map(g => ({
+        ...g,
+        name: studioCategoryFromFolder(g.folder),
+        images: sortGalleryImages(g.images, order),
+      }))
+      .sort((a, b) => {
+        if (a.folder === STUDIO_GALLERY_FOLDER) return -1;
+        if (b.folder === STUDIO_GALLERY_FOLDER) return 1;
+        return collator.compare(a.name, b.name);
+      });
+  }
   if (subTab.value === 'all') {
-    return groups.value.map(g => ({ ...g, images: sortGalleryImages(g.images, order) }));
+    return groups.value
+      .filter(g => !isStudioGalleryFolder(g.folder))
+      .map(g => ({ ...g, images: sortGalleryImages(g.images, order) }));
   }
   const favSet = favoriteKeySet.value;
   if (!favSet.size) return [];
   return groups.value
     .map(g => ({
       ...g,
+      name: isStudioGalleryFolder(g.folder)
+        ? `绘台 · ${studioCategoryFromFolder(g.folder)}`
+        : g.name,
       images: sortGalleryImages(
         g.images.filter(img => favSet.has(img.key)),
         order,
@@ -371,6 +450,12 @@ const tabGroups = computed<GalleryGroup[]>(() => {
     }))
     .filter(g => g.images.length > 0);
 });
+
+const totalStudioCount = computed(() =>
+  groups.value
+    .filter(item => isStudioGalleryFolder(item.folder))
+    .reduce((sum, g) => sum + g.images.length, 0),
+);
 
 const totalFavoriteCount = computed(() => {
   const favSet = favoriteKeySet.value;
@@ -436,13 +521,131 @@ function toggleFold(folder: string): void {
 /* 已显示数量仅在本次页面内保留,收起后再展开无需从第一批重来。 */
 const visibleCounts = ref(new Map<string, number>());
 
-function visibleImages(group: GalleryGroup): GalleryImage[] {
-  return group.images.slice(0, visibleCounts.value.get(group.folder) ?? PREVIEW_COUNT);
+/** 绘台图库同词折叠单元：单张直接展示，同分类下完全同词 ≥ 2 张合并为一格 + 角标张数。 */
+interface GalleryGridCell {
+  id: string;
+  cover: GalleryImage;
+  items: GalleryImage[];
+  promptHash: string | null;
+}
+
+function buildGroupCells(group: GalleryGroup): GalleryGridCell[] {
+  // 仅在「绘台」浏览态启用同词折叠；管理多选态自动平铺单图以便逐张勾选下载/删除
+  if (subTab.value !== 'studio' || selecting.value) {
+    return group.images.map(image => ({
+      id: image.file,
+      cover: image,
+      items: [image],
+      promptHash: null,
+    }));
+  }
+  const byHash = new Map<string, GalleryGridCell>();
+  const out: GalleryGridCell[] = [];
+  for (const image of group.images) {
+    const hash = parseStudioPromptHashFromFile(image.file);
+    if (!hash) {
+      out.push({ id: image.file, cover: image, items: [image], promptHash: null });
+      continue;
+    }
+    const existing = byHash.get(hash);
+    if (existing) {
+      existing.items.push(image);
+    } else {
+      const cell: GalleryGridCell = {
+        id: `cluster:${hash}`,
+        cover: image,
+        items: [image],
+        promptHash: hash,
+      };
+      byHash.set(hash, cell);
+      out.push(cell);
+    }
+  }
+  return out;
+}
+
+function visibleCells(group: GalleryGroup): { shown: GalleryGridCell[]; total: number } {
+  const all = buildGroupCells(group);
+  const limit = visibleCounts.value.get(group.folder) ?? PREVIEW_COUNT;
+  return { shown: all.slice(0, limit), total: all.length };
 }
 
 function showMore(group: GalleryGroup): void {
   const count = visibleCounts.value.get(group.folder) ?? PREVIEW_COUNT;
-  visibleCounts.value.set(group.folder, Math.min(count + PREVIEW_COUNT, group.images.length));
+  const total = buildGroupCells(group).length;
+  visibleCounts.value.set(group.folder, Math.min(count + PREVIEW_COUNT, total));
+}
+
+/* —— 绘台同词折叠组弹窗（复用同槽挑图/对比样式） —— */
+const activeCluster = ref<{ folder: string; categoryName: string; promptHash: string } | null>(null);
+const clusterPromptText = ref('');
+const clusterDeleting = ref(false);
+
+const activeClusterItems = computed<GalleryImage[]>(() => {
+  const cur = activeCluster.value;
+  if (!cur) return [];
+  const grp = tabGroups.value.find(g => g.folder === cur.folder);
+  if (!grp) return [];
+  return grp.images.filter(img => parseStudioPromptHashFromFile(img.file) === cur.promptHash);
+});
+
+const clusterModalOpen = computed({
+  get: () => !!activeCluster.value && activeClusterItems.value.length > 0,
+  set: v => {
+    if (!v) activeCluster.value = null;
+  },
+});
+
+async function openStudioCluster(group: GalleryGroup, cell: GalleryGridCell): Promise<void> {
+  if (!cell.promptHash || cell.items.length < 2) {
+    await open(cell.cover, group);
+    return;
+  }
+  activeCluster.value = {
+    folder: group.folder,
+    categoryName: group.name,
+    promptHash: cell.promptHash,
+  };
+  clusterPromptText.value = '';
+  const prompt = await resolvePromptForKey(cell.cover.key);
+  if (activeCluster.value?.promptHash === cell.promptHash) {
+    clusterPromptText.value = prompt;
+  }
+}
+
+async function handleClusterDeleteKeys(keys: string[]): Promise<void> {
+  if (!keys.length || clusterDeleting.value) return;
+  clusterDeleting.value = true;
+  try {
+    const results = await mapLimit(keys, REQUEST_CONCURRENCY, async key => {
+      try {
+        await deleteImageFileOnly(key);
+        return { key, ok: true };
+      } catch (err) {
+        console.warn('[柏宝绘] 删除绘台同词图失败', key, err);
+        return { key, ok: false };
+      }
+    });
+    const done = new Set(results.filter(r => r.ok).map(r => r.key));
+    const failed = results.length - done.size;
+    if (done.size) {
+      markImagesMissing(done);
+      groups.value = groups.value
+        .map(g => ({ ...g, images: g.images.filter(img => !done.has(img.key)) }))
+        .filter(g => g.images.length > 0);
+      const nextSizes = new Map(sizes.value);
+      done.forEach(k => nextSizes.delete(k));
+      sizes.value = nextSizes;
+    }
+    if (failed) toastr.error(`${failed} 张删除失败，详情见控制台`, '图库');
+    else if (done.size) toastr.success(`已清理 ${done.size} 张图片`, '图库');
+    // 删到只剩 1 张（或全删光）时自动关闭同词挑图窗，图库网格里即刻退回普通单图
+    if (activeClusterItems.value.length <= 1) {
+      activeCluster.value = null;
+    }
+  } finally {
+    clusterDeleting.value = false;
+  }
 }
 
 /* —— 多选删除 —— */
@@ -494,10 +697,17 @@ function toggleGroup(group: GalleryGroup): void {
   selected.value = next;
 }
 
-/** 点图:选择态勾选,否则放大并携带本组全部图片队列以支持左右滑图/方向键切换。 */
-function onThumbClick(image: GalleryImage, group: GalleryGroup): void {
-  if (selecting.value) toggleSelected(image);
-  else void open(image, group);
+/** 点图:选择态勾选；绘台同词折叠组打开挑图对比弹窗；否则放大并携带本组全部图片队列。 */
+function onCellClick(cell: GalleryGridCell, group: GalleryGroup): void {
+  if (selecting.value) {
+    toggleSelected(cell.cover);
+    return;
+  }
+  if (cell.items.length >= 2 && cell.promptHash) {
+    void openStudioCluster(group, cell);
+    return;
+  }
+  void open(cell.cover, group);
 }
 
 /**
@@ -671,7 +881,9 @@ async function exportSelectedAsZip(): Promise<void> {
         ? [...groupNames][0]
         : subTab.value === 'favorites'
           ? '已收藏'
-          : '图库';
+          : subTab.value === 'studio'
+            ? '绘台'
+            : '剧情';
     const zipName = `柏宝绘_${label}_${today}.zip`;
     const link = document.createElement('a');
     link.href = url;
@@ -822,7 +1034,7 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
           :class="{ 'is-on': subTab === 'all' }"
           @click="switchSubTab('all')"
         >
-          图库
+          剧情
         </button>
         <button
           type="button"
@@ -834,6 +1046,16 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
           已收藏
           <span v-if="totalFavoriteCount" class="gal-subtab-badge">{{ totalFavoriteCount }}</span>
         </button>
+        <button
+          type="button"
+          class="gal-subtab"
+          :class="{ 'is-on': subTab === 'studio' }"
+          @click="switchSubTab('studio')"
+        >
+          <Icon name="studio" :size="14" />
+          绘台
+          <span v-if="totalStudioCount" class="gal-subtab-badge">{{ totalStudioCount }}</span>
+        </button>
       </div>
       <button class="gal-icon-btn" type="button" title="重新读取" :disabled="loading" @click="load">
         <Icon name="refresh" />
@@ -841,9 +1063,13 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
     </div>
     <hr class="bbi-rule" />
 
-    <!-- 工具条:只搜角色名(文件名是哈希,搜了没意义) -->
+    <!-- 工具条:剧情搜角色名，绘台搜分类名 -->
     <div class="gal-toolbar">
-      <input v-model="query" class="bbi-input gal-search" placeholder="搜索角色名" />
+      <input
+        v-model="query"
+        class="bbi-input gal-search"
+        :placeholder="subTab === 'studio' ? '搜索绘台分类名' : '搜索角色名'"
+      />
       <div class="bbi-segmented gal-sort-seg" role="tablist" aria-label="图库时间排序">
         <button
           class="bbi-seg"
@@ -869,18 +1095,28 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
         </button>
       </div>
       <button
+        v-if="subTab === 'studio'"
+        class="bbi-btn bbi-btn-sm"
+        type="button"
+        title="新增或移除绘台图库分类"
+        @click="studioNewCatDraft = ''; studioCatManageOpen = true"
+      >
+        <Icon name="tag" :size="13" />
+        管理分类
+      </button>
+      <button
         class="bbi-btn bbi-btn-sm gal-select-toggle"
         :class="{ 'is-on': selecting }"
         type="button"
         :disabled="!tabGroups.length"
-        :title="selecting ? '退出管理' : '管理图片（按角色或挑选下载 / 删除）'"
+        :title="selecting ? '退出管理' : '管理图片（按分组或挑选下载 / 删除）'"
         @click="toggleSelecting"
       >
         <Icon :name="selecting ? 'close' : 'checklist'" />
         {{ selecting ? '退出管理' : '管理' }}
       </button>
       <span class="gal-count">
-        {{ tabGroups.length }} 位角色 · {{ totalImages }} 张<template v-if="totalSizeText && subTab === 'all'">
+        {{ tabGroups.length }} {{ subTab === 'studio' ? '个分类' : '位角色' }} · {{ totalImages }} 张<template v-if="totalSizeText && subTab === 'all'">
           · {{ totalSizeText }}<span v-if="measuring" class="gal-measuring">+</span>
         </template>
       </span>
@@ -969,13 +1205,17 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
     </div>
 
     <div v-else-if="!tabGroups.length" class="gal-state">
-      <Icon :name="subTab === 'favorites' ? 'star' : 'gallery'" :size="34" />
-      <p class="gal-state-title">{{ subTab === 'favorites' ? '还没有收藏的图片' : '还没有图片' }}</p>
+      <Icon :name="subTab === 'favorites' ? 'star' : subTab === 'studio' ? 'studio' : 'gallery'" :size="34" />
+      <p class="gal-state-title">
+        {{ subTab === 'favorites' ? '还没有收藏的图片' : subTab === 'studio' ? '还没有存入绘台的图片' : '还没有图片' }}
+      </p>
       <p class="gal-state-hint">
         {{
           subTab === 'favorites'
-            ? '在聊天正文图片的操作菜单或点开图片放大后点击星标，即可按角色归类收藏到这里（仅存索引，不占额外空间）。'
-            : '在聊天里生成图片后，会按角色自动归类到这里。'
+            ? '在聊天正文图片的操作菜单、绘台画布或点开大图后点击星标，即可按分组收藏到这里（仅存索引，不占额外空间）。'
+            : subTab === 'studio'
+              ? '在「绘台」生成或精修图片后，点击画布下方「存图库」即可归档到这里。'
+              : '在聊天里生成图片后，会按角色自动归类到这里。'
         }}
       </p>
     </div>
@@ -1025,22 +1265,37 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
           <div class="gal-fold-inner">
             <div v-if="mounted.has(group.folder)" class="gal-fold-body">
               <ul class="gal-grid">
-                <li v-for="image in visibleImages(group)" :key="image.file" class="gal-cell">
+                <li v-for="cell in visibleCells(group).shown" :key="cell.id" class="gal-cell">
                   <button
                     class="gal-thumb"
                     :class="{
-                      'is-busy': pending === image.key,
+                      'is-busy': pending === cell.cover.key,
                       'is-selectable': selecting,
-                      'is-selected': selecting && selected.has(image.key),
+                      'is-selected': selecting && selected.has(cell.cover.key),
+                      'is-stacked': !selecting && cell.items.length >= 2,
                     }"
                     type="button"
-                    :title="selecting ? image.file : `放大 ${image.file}`"
-                    :aria-pressed="selecting ? selected.has(image.key) : undefined"
-                    @click="onThumbClick(image, group)"
+                    :title="
+                      selecting
+                        ? cell.cover.file
+                        : cell.items.length >= 2
+                          ? `同词共 ${cell.items.length} 张，点击挑图对比`
+                          : `放大 ${cell.cover.file}`
+                    "
+                    :aria-pressed="selecting ? selected.has(cell.cover.key) : undefined"
+                    @click="onCellClick(cell, group)"
                   >
-                    <img class="gal-img" :src="image.src" :alt="`${group.name} 的生成图`" loading="lazy" />
+                    <img class="gal-img" :src="cell.cover.src" :alt="`${group.name} 的生成图`" loading="lazy" />
                     <span
-                      v-if="!selecting && subTab === 'all' && isFavoriteImage(image.key)"
+                      v-if="!selecting && cell.items.length >= 2"
+                      class="gal-stack-badge"
+                      :aria-label="`同词共 ${cell.items.length} 张`"
+                    >
+                      <Icon name="columns" :size="10" />
+                      {{ cell.items.length }}
+                    </span>
+                    <span
+                      v-if="!selecting && subTab !== 'favorites' && isFavoriteImage(cell.cover.key)"
                       class="gal-fav-mark"
                       aria-hidden="true"
                     >
@@ -1048,26 +1303,132 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
                     </span>
                     <!-- 勾选角标:只在选择态出现,选中时填充主色 -->
                     <span v-if="selecting" class="gal-check" aria-hidden="true">
-                      <Icon v-if="selected.has(image.key)" name="check" :size="13" />
+                      <Icon v-if="selected.has(cell.cover.key)" name="check" :size="13" />
                     </span>
                   </button>
                 </li>
               </ul>
               <button
-                v-if="group.images.length > visibleImages(group).length"
+                v-if="visibleCells(group).total > visibleCells(group).shown.length"
                 class="bbi-btn bbi-btn-sm gal-more"
                 type="button"
                 @click="showMore(group)"
               >
                 <Icon name="plus" />
-                再显示 {{ Math.min(PREVIEW_COUNT, group.images.length - visibleImages(group).length) }} 张
+                再显示 {{ Math.min(PREVIEW_COUNT, visibleCells(group).total - visibleCells(group).shown.length) }} 项
               </button>
             </div>
           </div>
         </div>
-      </section>
+        <StudioClusterModal
+      v-model:open="clusterModalOpen"
+      :category-name="activeCluster?.categoryName ?? '绘台'"
+      :items="activeClusterItems"
+      :prompt-text="clusterPromptText"
+      :busy="clusterDeleting"
+      @delete-keys="handleClusterDeleteKeys"
+    />
+
+    <ModalMask :open="studioCatManageOpen" @close="studioCatManageOpen = false">
+      <div class="bbi-modal gal-cat-modal" role="dialog" aria-modal="true" aria-label="绘台图库分类管理">
+        <div class="bbi-modal-head">
+          <h3 class="bbi-modal-title">绘台图库分类管理</h3>
+          <button class="bbi-icon-mini" type="button" aria-label="关闭" @click="studioCatManageOpen = false">
+            <Icon name="close" :size="14" />
+          </button>
+        </div>
+        <div class="gal-cat-add-row">
+          <input
+            v-model="studioNewCatDraft"
+            class="bbi-input gal-cat-input"
+            placeholder="输入新分类名（如：圣诞壁纸 / 立绘）"
+            maxlength="32"
+            @keydown.enter.prevent="handleGalleryAddStudioCat"
+          />
+          <button class="bbi-btn bbi-btn-sm bbi-btn-primary" type="button" @click="handleGalleryAddStudioCat">
+            <Icon name="plus" :size="12" /> 添加
+          </button>
+        </div>
+        <div class="gal-cat-list">
+          <div class="gal-cat-row">
+            <Icon name="tag" :size="13" />
+            <span class="gal-cat-name">{{ STUDIO_UNCLASSIFIED_LABEL }}</span>
+            <span class="gal-badge">默认</span>
+          </div>
+          <div v-for="cat in allStudioCategoryNames" :key="cat" class="gal-cat-row">
+            <Icon name="tag" :size="13" />
+            <span class="gal-cat-name">{{ cat }}</span>
+            <button
+              class="bbi-icon-mini"
+              type="button"
+              title="从分类列表移除"
+              @click="handleGalleryRemoveStudioCat(cat)"
+            >
+              <Icon name="trash" :size="12" />
+            </button>
+          </div>
+        </div>
+        <p class="gal-cat-tip">
+          绘台未选择分类时默认存入「未分类」；移除分类仅移出快捷列表，不会删除已存入图库的图片。
+        </p>
+      </div>
+    </ModalMask>
+  </section>
     </div>
 
+    <StudioClusterModal
+      v-model:open="clusterModalOpen"
+      :category-name="activeCluster?.categoryName ?? '绘台'"
+      :items="activeClusterItems"
+      :prompt-text="clusterPromptText"
+      :busy="clusterDeleting"
+      @delete-keys="handleClusterDeleteKeys"
+    />
+
+    <ModalMask :open="studioCatManageOpen" @close="studioCatManageOpen = false">
+      <div class="bbi-modal gal-cat-modal" role="dialog" aria-modal="true" aria-label="绘台图库分类管理">
+        <div class="bbi-modal-head">
+          <h3 class="bbi-modal-title">绘台图库分类管理</h3>
+          <button class="bbi-icon-mini" type="button" aria-label="关闭" @click="studioCatManageOpen = false">
+            <Icon name="close" :size="14" />
+          </button>
+        </div>
+        <div class="gal-cat-add-row">
+          <input
+            v-model="studioNewCatDraft"
+            class="bbi-input gal-cat-input"
+            placeholder="输入新分类名（如：圣诞壁纸 / 立绘）"
+            maxlength="32"
+            @keydown.enter.prevent="handleGalleryAddStudioCat"
+          />
+          <button class="bbi-btn bbi-btn-sm bbi-btn-primary" type="button" @click="handleGalleryAddStudioCat">
+            <Icon name="plus" :size="12" /> 添加
+          </button>
+        </div>
+        <div class="gal-cat-list">
+          <div class="gal-cat-row">
+            <Icon name="tag" :size="13" />
+            <span class="gal-cat-name">{{ STUDIO_UNCLASSIFIED_LABEL }}</span>
+            <span class="gal-badge">默认</span>
+          </div>
+          <div v-for="cat in allStudioCategoryNames" :key="cat" class="gal-cat-row">
+            <Icon name="tag" :size="13" />
+            <span class="gal-cat-name">{{ cat }}</span>
+            <button
+              class="bbi-icon-mini"
+              type="button"
+              title="从分类列表移除"
+              @click="handleGalleryRemoveStudioCat(cat)"
+            >
+              <Icon name="trash" :size="12" />
+            </button>
+          </div>
+        </div>
+        <p class="gal-cat-tip">
+          绘台未选择分类时默认存入「未分类」；移除分类仅移出快捷列表，不会删除已存入图库的图片。
+        </p>
+      </div>
+    </ModalMask>
   </section>
 </template>
 
@@ -1418,6 +1779,7 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
   min-width: 0;
 }
 .gal-thumb {
+  position: relative;
   display: block;
   width: 100%;
   padding: 0;
@@ -1430,6 +1792,27 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
     border-color var(--bbi-dur) var(--bbi-ease),
     box-shadow var(--bbi-dur) var(--bbi-ease),
     transform var(--bbi-dur) var(--bbi-ease);
+}
+.gal-thumb.is-stacked {
+  cursor: pointer;
+  box-shadow: 0 2px 0 -1px var(--bbi-surface), 0 4px 0 -2px var(--bbi-line-strong);
+}
+.gal-stack-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: var(--bbi-radius-pill);
+  background: rgba(18, 20, 26, 0.76);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  pointer-events: none;
 }
 .gal-thumb:hover {
   border-color: var(--bbi-accent);
@@ -1559,5 +1942,53 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
   .gal-name {
     font-size: 13px;
   }
+}
+
+.gal-cat-modal {
+  width: min(400px, 92vw);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gal-cat-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gal-cat-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 9px;
+}
+.gal-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 44dvh;
+  overflow-y: auto;
+}
+.gal-cat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface-2);
+  font-size: 13px;
+  color: var(--bbi-ink);
+}
+.gal-cat-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gal-cat-tip {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--bbi-ink-muted);
+  line-height: 1.5;
 }
 </style>

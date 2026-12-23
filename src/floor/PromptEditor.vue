@@ -21,6 +21,7 @@ import BbiSelect from '@/components/BbiSelect.vue';
 import BbiTextarea from '@/components/BbiTextarea.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
+import NaiWeightBar from '@/components/NaiWeightBar.vue';
 import NaiArtistPicker from '@/pages/backend/panels/NaiArtistPicker.vue';
 import { artistPreviewSrc } from '@/pages/backend/panels/artistPreview';
 import {
@@ -87,7 +88,15 @@ function toEditableCharacters(list: readonly ImageCharacterPrompt[]): EditableCh
     name: character.name,
     tag: character.tag,
     nl: character.nl,
+    uc: character.uc ?? '',
   }));
+}
+
+const mainTagWrap = ref<HTMLElement | null>(null);
+const charTagWraps = new Map<number, HTMLElement>();
+function setCharTagWrap(uid: number, el: unknown) {
+  if (el instanceof HTMLElement) charTagWraps.set(uid, el);
+  else charTagWraps.delete(uid);
 }
 
 const rewriteInstruction = ref('');
@@ -320,6 +329,7 @@ function applyCharFromLib(item: CharLibPickerItem, mode: 'auto' | 'append' | 're
       target.name = item.entry.name;
       target.tag = item.tagText;
       if (item.entry.nl.trim()) target.nl = item.entry.nl.trim();
+      if (item.entry.uc?.trim()) target.uc = item.entry.uc.trim();
       const next = new Set(expandedCharUids.value);
       next.add(target.uid);
       expandedCharUids.value = next;
@@ -332,6 +342,7 @@ function applyCharFromLib(item: CharLibPickerItem, mode: 'auto' | 'append' | 're
   if (existing && mode !== 'append') {
     existing.tag = item.tagText;
     if (item.entry.nl.trim()) existing.nl = item.entry.nl.trim();
+    if (item.entry.uc?.trim()) existing.uc = item.entry.uc.trim();
     const next = new Set(expandedCharUids.value);
     next.add(existing.uid);
     expandedCharUids.value = next;
@@ -344,6 +355,7 @@ function applyCharFromLib(item: CharLibPickerItem, mode: 'auto' | 'append' | 're
     name: item.entry.name,
     tag: item.tagText,
     nl: item.entry.nl.trim(),
+    uc: item.entry.uc?.trim() ?? '',
   };
   characters.value.push(created);
   const next = new Set(expandedCharUids.value);
@@ -359,6 +371,7 @@ function syncCharFromLibDirect(character: EditableCharacter): void {
     if (found) {
       character.tag = found.tagText;
       if (found.entry.nl.trim()) character.nl = found.entry.nl.trim();
+      if (found.entry.uc?.trim()) character.uc = found.entry.uc.trim();
       toastr.success(`已从角色库同步「${name}」的外貌`, '柏宝绘');
       return;
     }
@@ -380,11 +393,15 @@ const draft = computed<ImageTagContent>(() => ({
   nl: oneLine(nl.value),
   negative: oneLine(negative.value),
   characters: characters.value
-    .map(character => ({
-      name: oneLine(character.name),
-      tag: oneLine(character.tag),
-      nl: oneLine(character.nl),
-    }))
+    .map(character => {
+      const uc = oneLine(character.uc ?? '');
+      return {
+        name: oneLine(character.name),
+        tag: oneLine(character.tag),
+        nl: oneLine(character.nl),
+        ...(uc ? { uc } : {}),
+      };
+    })
     .filter(character => character.name && character.tag),
   size: size.value,
   ...(props.content.bonus ? { bonus: props.content.bonus } : {}),
@@ -394,7 +411,10 @@ function sameCharacters(a: ImageCharacterPrompt[], b: ImageCharacterPrompt[]): b
   if (a.length !== b.length) return false;
   return a.every(
     (item, index) =>
-      item.name === b[index].name && item.tag === b[index].tag && item.nl === b[index].nl,
+      item.name === b[index].name &&
+      item.tag === b[index].tag &&
+      item.nl === b[index].nl &&
+      (item.uc ?? '') === (b[index].uc ?? ''),
   );
 }
 
@@ -651,7 +671,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 正文主提示词 -->
-        <div class="bbi-modal-field">
+        <div ref="mainTagWrap" class="bbi-modal-field">
           <span class="bbi-modal-label">画面 tag <span class="bbi-pe-sublabel">danbooru 短 tag，逗号分隔</span></span>
           <BbiTextarea
             v-model="tag"
@@ -661,6 +681,7 @@ onBeforeUnmount(() => {
             mono
             placeholder="1girl, long black hair, school uniform, classroom"
           />
+          <NaiWeightBar v-if="isNaiBackend" v-model="tag" :target-el="mainTagWrap" />
         </div>
 
         <!-- 自然语言与负面：为空时仅占 1 行 -->
@@ -855,7 +876,7 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
 
-                <div class="bbi-pe-char-sub">
+                <div :ref="el => setCharTagWrap(character.uid, el)" class="bbi-pe-char-sub">
                   <span class="bbi-pe-char-sublabel">角色 tag（外貌、服饰、表情、动作）</span>
                   <BbiTextarea
                     v-model="character.tag"
@@ -864,6 +885,25 @@ onBeforeUnmount(() => {
                     :max-rows="8"
                     mono
                     placeholder="girl, long black hair, red eyes, school uniform, smile, looking at viewer"
+                  />
+                  <NaiWeightBar
+                    v-if="isNaiBackend"
+                    v-model="character.tag"
+                    :target-el="charTagWraps.get(character.uid) ?? null"
+                    mini
+                  />
+                </div>
+
+                <div class="bbi-pe-char-sub">
+                  <span class="bbi-pe-char-sublabel">角色负面词（UC，可选，NAI 4.5 / V5 生效）</span>
+                  <BbiTextarea
+                    :model-value="character.uc ?? ''"
+                    class="bbi-prompt-area"
+                    :rows="1"
+                    :max-rows="4"
+                    mono
+                    placeholder="glasses, hat, extra accessories"
+                    @update:model-value="character.uc = $event"
                   />
                 </div>
 

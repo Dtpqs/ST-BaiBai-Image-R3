@@ -279,7 +279,8 @@ export function parseImageTagContent(raw: string): ImageTagContent {
           const name = oneLine(typeof rawItem.name === 'string' ? rawItem.name : '');
           const tag = oneLine(typeof rawItem.tag === 'string' ? rawItem.tag : '');
           const nl = oneLine(typeof rawItem.nl === 'string' ? rawItem.nl : '');
-          return name && tag ? [{ name, tag, nl }] : [];
+          const uc = oneLine(typeof rawItem.uc === 'string' ? rawItem.uc : '');
+          return name && tag ? [{ name, tag, nl, ...(uc ? { uc } : {}) }] : [];
         });
       }
     } catch {

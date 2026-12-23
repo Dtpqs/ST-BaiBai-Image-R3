@@ -79,6 +79,7 @@ import {
 import { copyText } from '@/st/clipboard';
 import { getContext } from '@/st/context';
 import { formatPromptText, parseImageTags } from '@/st/imageTagRegex';
+import { sendToStudio } from '@/state/studioBridge';
 
 /**
  * 楼层生图卡片(DESIGN-FLOOR-UI.md §8)。
@@ -951,6 +952,35 @@ onMounted(() => {
             @click="menuOpen = false; toggleFavoriteCurrent()"
           >
             <Icon :name="currentFavorited ? 'star-fill' : 'star'" :size="15" />
+          </button>
+          <button
+            v-if="shownEntry"
+            class="bbi-fab"
+            type="button"
+            title="导入绘台（图生图 / 重绘 / 修图）"
+            @click="
+              menuOpen = false;
+              sendToStudio({
+                mode: 'img2img',
+                sourceHint: 'floor',
+                baseImageUrl: shownEntry.path,
+                imageKey: shownEntry.path,
+                prompt: props.prompt,
+                nl: props.nl,
+                negative: props.negative,
+                characters: props.characters,
+                seed: shownEntry.seed ?? undefined,
+                meta: shownEntry.meta,
+                floorAnchor: {
+                  floor: props.messageId,
+                  slot: props.seq,
+                  swipe: props.swipeId,
+                  promptHash: hash,
+                },
+              });
+            "
+          >
+            <Icon name="send-studio" :size="15" />
           </button>
           <button
             v-if="shownEntry"

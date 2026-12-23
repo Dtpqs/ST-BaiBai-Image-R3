@@ -26,13 +26,28 @@ import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { comfySimpleParams, composeNegative, composePositive, validateSimpleConfig, type SimpleGenValues } from '@/backends/comfyTemplates';
 import { generateComfyImage, randomSeed, type ComfyImageResult } from '@/backends/comfyui';
 import { buildMossPrompt, type ComicLayout } from '@/backends/mossLayout';
-import { generateNaiImage, naiRandomSeed, naiSupportsCharacterPrompts } from '@/backends/nai';
+import {
+  generateNaiImage,
+  naiRandomSeed,
+  naiSupportsCharacterPrompts,
+  naiSupportsPreciseRef,
+  type NaiImg2ImgOptions,
+  type NaiInfillOptions,
+  type NaiResolvedPreciseRef,
+} from '@/backends/nai';
 import { resolvePlanForGeneration } from '@/backends/naiOverride';
+import {
+  loadRefAssetData,
+  preparePreciseRefBase64,
+  type NaiPreciseRefBinding,
+} from '@/backends/refLibraryStore';
 import { effectiveOrientation, parseSize, pickSize, type Orientation } from '@/backends/size';
 import { acquireNaiSlot } from '@/floor/genQueue';
 import type { GenerationMeta } from '@/generationMeta';
 import { imageTagKind, type ImageTagContent } from '@/st/imageTagRegex';
-import { activeComfyPreset, activeComfyServer, activeNaiEndpoint, activeNaiPlan, activeOrientationLock, effectiveComfyConn, effectiveNai, ensureDirectorPresets, naiEndpointFor, settings, type BackendId, type ComfyKind, type NaiPlan } from '@/state/settings';
+import { findCharTag } from '@/state/charTags';
+import { refreshNaiQuota } from '@/state/naiQuota';
+import { activeComfyPreset, activeComfyServer, activeNaiEndpoint, activeNaiPlan, activeOrientationLock, effectiveComfyConn, effectiveNai, ensureDirectorPresets, ensureRefAssets, naiEndpointFor, settings, type BackendId, type ComfyKind, type NaiPlan } from '@/state/settings';
 
 /** 一次生成的输入。与协议层 ImageInsertion 同形,但不含正文位置信息。 */
 export interface GenerateInput {
@@ -72,13 +87,34 @@ export interface GenerateInput {
    */
   directorModeOverride?: string;
   /**
-   * 设为 true 时不继承漫画分镜导演模式的强制分格注入（如角色编辑页试画公式照）。
+   * 设为 true 时不继承漫画分镜导演模式的强制分格注入（如角色编辑页试画公式照、绘台出图）。
    */
   ignoreComicDirector?: boolean;
+  /**
+   * 设为 true 时强制走 NAI 通道，不受全局 defaultBackend（如 ComfyUI 漫画方案）影响（专供绘台）。
+   */
+  forceNai?: boolean;
   /**
    * 可选额外叠加的负面提示词（NAI 叠加在基础负面词尾部，ComfyUI 拼接进 negative），默认空。
    */
   extraNegative?: string;
+  /** 可选直接覆盖像素宽高（绘台自定义画幅或图生图沿用原图尺寸）。 */
+  width?: number;
+  height?: number;
+  /** 可选覆盖基础负面提示词（绘台自定义负面时使用）。 */
+  negativeOverride?: string;
+  /** 可选跳过自动拼接画师串与质量词（旧字段兼容）。 */
+  rawPromptMode?: boolean;
+  /** 绘台「所见即所得」模式：正面词按绘台分区原样发送（缺质量词时按官方默认幂等补尾），不叠加后台方案画师串。 */
+  studioDirectMode?: boolean;
+  /** 可选直接传入已解析好的精准参考（如绘台自定义组合）；不传时自动读取方案挂载的 preciseRefs。 */
+  preciseRefs?: NaiResolvedPreciseRef[];
+  /** 设为 true 时忽略方案挂载的精准参考（如绘台显式清空参考列表或盲盒隔离）。 */
+  skipPlanPreciseRefs?: boolean;
+  /** 图生图配置（仅 NAI 绘台模式）。 */
+  img2img?: NaiImg2ImgOptions;
+  /** 局部重绘配置（仅 NAI 绘台模式）。 */
+  infill?: NaiInfillOptions;
 }
 
 /** 生成过程中的进度上报(卡片用它显示排队位置与退避进度)。 */
@@ -234,23 +270,29 @@ export async function generateImage(
   signal?: AbortSignal,
   progress: GenerateProgress = {},
 ): Promise<GenerateOutput> {
+  const forceNai = input.forceNai === true;
   const status = backendStatus();
   // 兜底:卡片侧已用 configured 拦在按钮上,公开接口侧也会先报 not_configured。
-  // 真漏到这里说明上游判据漂了,宁可明说也别发一个注定 401/404 的请求。
-  if (!status.configured) throw new Error(status.reason || '出图后端未配置');
-  // 同上兜底:卡片对类型不符的 tag 不给生成按钮
-  const kind = activeTagKind();
-  if (input.comic && kind !== 'comic') throw new Error('这是漫画分镜，当前出图方案不是漫画方案');
-  if (!input.comic && kind === 'comic') throw new Error('当前出图方案是漫画方案，不能画插画 tag');
+  // 绘台 forceNai 路径直接按目标 NAI 方案的接入点校验，不受全局是否选中 ComfyUI / 漫画方案影响。
+  if (!forceNai) {
+    if (!status.configured) throw new Error(status.reason || '出图后端未配置');
+    const kind = activeTagKind();
+    if (input.comic && kind !== 'comic') throw new Error('这是漫画分镜，当前出图方案不是漫画方案');
+    if (!input.comic && kind === 'comic') throw new Error('当前出图方案是漫画方案，不能画插画 tag');
+  }
 
-  const isNai = status.backend === 'nai';
+  const isNai = forceNai || status.backend === 'nai';
   const targetNaiPlan = isNai ? resolvePlanForGeneration(input.naiPlanOverride ?? activeNaiPlan()) : null;
   const targetNaiEp = targetNaiPlan ? naiEndpointFor(targetNaiPlan) : null;
   if (isNai && targetNaiEp) {
-    if (!targetNaiEp.url.trim()) throw new Error('快捷重Roll方案的 NAI 接入点未填写服务地址');
-    if (!targetNaiEp.key.trim()) throw new Error('快捷重Roll方案的 NAI 接入点未填写 API Key');
+    if (!targetNaiEp.url.trim()) throw new Error('所选 NAI 接入点未填写服务地址');
+    if (!targetNaiEp.key.trim()) throw new Error('所选 NAI 接入点未填写 API Key');
   }
-  const characters = input.characters ?? [];
+  const characters = (input.characters ?? []).map(ch => {
+    if (typeof ch.uc === 'string' && ch.uc.trim()) return ch;
+    const libUc = ch.name ? findCharTag(ch.name)?.uc?.trim() : '';
+    return libUc ? { ...ch, uc: libUc } : ch;
+  });
   // 支持与否由后端说了算:ComfyUI 恒不支持;NAI 看本次所用方案的模型是否 4.5/V5
   const charactersApplied =
     characters.length > 0 &&
@@ -275,6 +317,16 @@ export async function generateImage(
       // 提示词弹窗临时切导演模式重写时优先遵循本次覆写的模式 ID；正文默认路径保持 100% 原样。
       const effectiveDirectorModeId = input.directorModeOverride?.trim() || ensureDirectorPresets().activeModeId;
       const isComicDirector = !input.isBonus && !input.ignoreComicDirector && effectiveDirectorModeId === 'comic';
+      let resolvedPreciseRefs = input.preciseRefs;
+      if (
+        !resolvedPreciseRefs &&
+        !input.skipPlanPreciseRefs &&
+        naiSupportsPreciseRef(targetNaiPlan.model) &&
+        Array.isArray(targetNaiPlan.preciseRefs) &&
+        targetNaiPlan.preciseRefs.length > 0
+      ) {
+        resolvedPreciseRefs = await resolvePlanPreciseRefs(targetNaiPlan.preciseRefs);
+      }
       const output = await generateNaiImage(
         effectiveNai(targetNaiPlan),
         // characters 原样透传:不支持的模型由 buildNaiParameters 自己滤掉(同一口径
@@ -285,15 +337,25 @@ export async function generateImage(
           characters,
           seed: input.seed,
           size,
+          ...(typeof input.width === 'number' && typeof input.height === 'number'
+            ? { width: input.width, height: input.height }
+            : {}),
           ...(input.isBonus ? { isBonus: true } : {}),
           ...(isComicDirector ? { comicDirectorMode: true } : {}),
           ...(input.extraNegative?.trim() ? { extraNegative: input.extraNegative.trim() } : {}),
+          ...(input.negativeOverride?.trim() ? { negativeOverride: input.negativeOverride.trim() } : {}),
+          ...(input.rawPromptMode ? { rawPromptMode: true } : {}),
+          ...(input.studioDirectMode ? { studioDirectMode: true } : {}),
+          ...(resolvedPreciseRefs?.length ? { preciseRefs: resolvedPreciseRefs } : {}),
+          ...(input.img2img ? { img2img: input.img2img } : {}),
+          ...(input.infill ? { infill: input.infill } : {}),
         },
         signal,
         { onRetry: info => progress.onRetry?.({ attempt: info.attempt, max: info.max }) },
       );
       result = output.result;
       meta = { backend: 'nai', model: targetNaiPlan.model, ...output.usage };
+      if (targetNaiEp) void refreshNaiQuota(targetNaiEp);
     } else {
       let conn = effectiveComfyConn();
       // 尺寸解析口径与 generateComfyImage 一致（未解析出时 0 = 用工作流自带尺寸）。
@@ -347,8 +409,53 @@ export async function generateImage(
 
     // 退避文案到此为止:图已拿到,落盘还要一会儿,不该继续显示「稍后重试」
     progress.onRetry?.(null);
-    return { result, seed: input.seed, size, backend: status.backend, charactersApplied, meta };
+    return { result, seed: input.seed, size, backend: isNai ? 'nai' : status.backend, charactersApplied, meta };
   } finally {
     release?.();
   }
+}
+
+/** 将方案挂载的精准参考绑定解析为经过官方黑边 padding 的可执行数组（单个缺失时静默跳过）。 */
+export async function resolvePlanPreciseRefs(
+  bindings: NaiPreciseRefBinding[],
+): Promise<NaiResolvedPreciseRef[]> {
+  if (!bindings.length) return [];
+  const assets = ensureRefAssets();
+  const portraits = settings.charPortraits ?? {};
+  const out: NaiResolvedPreciseRef[] = [];
+
+  for (const item of bindings) {
+    try {
+      let src = '';
+      let name = item.refId;
+      if (item.refId.startsWith('char:')) {
+        const charName = item.refId.slice('char:'.length).trim();
+        name = charName || item.refId;
+        src = portraits[charName] ?? '';
+      } else {
+        const asset = assets.find(a => a.id === item.refId);
+        if (!asset) continue;
+        name = asset.name;
+        const data = await loadRefAssetData(asset);
+        if (data.image) {
+          src = data.image.startsWith('data:')
+            ? data.image
+            : `data:${data.mime || 'image/png'};base64,${data.image}`;
+        }
+      }
+      if (!src) continue;
+      const imageBase64 = await preparePreciseRefBase64(src);
+      out.push({
+        imageBase64,
+        refType: item.refType,
+        strength: item.strength,
+        fidelity: item.fidelity,
+        preferSameOutfit: item.preferSameOutfit,
+        name,
+      });
+    } catch (err) {
+      console.warn(`[柏宝绘] 读取精准参考「${item.refId}」失败，已跳过:`, err);
+    }
+  }
+  return out;
 }

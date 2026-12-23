@@ -6,6 +6,8 @@ import { saveImageFile } from '@/floor/download';
 import type { LightboxItem } from '@/floor/lightbox';
 import { isFavoriteImage, toggleFavoriteImage } from '@/state/settings';
 import { copyText } from '@/st/clipboard';
+import { sendToStudio } from '@/state/studioBridge';
+import { findFloorContextByImagePath } from '@/pages/studio/studioHelpers';
 import { modalHost } from '@/state/ui';
 
 /**
@@ -386,6 +388,37 @@ async function copyPrompt(): Promise<void> {
   await copyText(promptText.value, '提示词已复制');
 }
 
+function onSendToStudio(): void {
+  const item = activeItem.value;
+  const src = item?.src;
+  if (!src) return;
+  const imageKey = item.favoritePath || src;
+  const matched = findFloorContextByImagePath(imageKey);
+  emit('close');
+  if (matched) {
+    sendToStudio({
+      mode: 'img2img',
+      sourceHint: 'floor',
+      baseImageUrl: src,
+      imageKey,
+      prompt: matched.parsed.tag,
+      nl: matched.parsed.nl,
+      negative: matched.parsed.negative,
+      characters: matched.parsed.characters,
+      ...(matched.seed !== null ? { seed: matched.seed } : {}),
+      ...(matched.meta ? { meta: matched.meta } : {}),
+      floorAnchor: matched.anchor,
+    });
+    return;
+  }
+  sendToStudio({
+    mode: 'img2img',
+    sourceHint: 'gallery',
+    baseImageUrl: src,
+    imageKey,
+  });
+}
+
 function save(): void {
   saveImageFile(activeItem.value.src, activeItem.value.filename);
 }
@@ -490,6 +523,9 @@ async function onDeleteClick(): Promise<void> {
             @click="onToggleFavorite"
           >
             <Icon :name="favorited ? 'star-fill' : 'star'" :size="18" />
+          </button>
+          <button class="bbi-lb-btn" type="button" title="导入绘台" @click="onSendToStudio">
+            <Icon name="send-studio" :size="18" />
           </button>
           <button class="bbi-lb-btn" type="button" title="保存图片" @click="save">
             <Icon name="download" :size="18" />

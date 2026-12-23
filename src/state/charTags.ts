@@ -38,7 +38,7 @@ export const CHAR_TAG_FIELD_LABELS: Record<CharTagField, string> = {
 };
 
 export type CharTagSource = 'book' | 'manual' | 'ai';
-export type CharTagHistoryField = CharTagField | 'new' | 'raw' | 'nl';
+export type CharTagHistoryField = CharTagField | 'new' | 'raw' | 'nl' | 'uc';
 
 export interface CharTagChangeRecord {
   field: CharTagHistoryField;
@@ -55,6 +55,8 @@ export interface CharTagEntry {
   fields: Record<CharTagField, string>;
   raw: string;
   nl: string;
+  /** 角色专属负面提示词（UC），仅 NAI 4.5 / V5 生效。 */
+  uc?: string;
   source: CharTagSource;
   desc: string;
   history: CharTagChangeRecord[];
@@ -75,7 +77,7 @@ export interface CharTagNewOp {
 export interface CharTagSetOp {
   kind: 'set';
   name: string;
-  field: CharTagField | 'raw' | 'nl';
+  field: CharTagField | 'raw' | 'nl' | 'uc';
   value: string;
   reason: string;
   at: number;
@@ -166,11 +168,11 @@ export function buildEntryTag(entry: Pick<CharTagEntry, 'fields' | 'raw'>): stri
 }
 
 function isHistoryField(value: string): value is CharTagHistoryField {
-  return (CHAR_TAG_FIELDS as readonly string[]).includes(value) || value === 'new' || value === 'raw' || value === 'nl';
+  return (CHAR_TAG_FIELDS as readonly string[]).includes(value) || value === 'new' || value === 'raw' || value === 'nl' || value === 'uc';
 }
 
 function isSetField(value: string): value is CharTagSetOp['field'] {
-  return (CHAR_TAG_FIELDS as readonly string[]).includes(value) || value === 'raw' || value === 'nl';
+  return (CHAR_TAG_FIELDS as readonly string[]).includes(value) || value === 'raw' || value === 'nl' || value === 'uc';
 }
 
 function normalizeHistory(raw: unknown): CharTagChangeRecord[] {
@@ -212,11 +214,13 @@ function normalizeEntry(raw: unknown): CharTagEntry | null {
   const legacyTags = typeof value.tags === 'string' ? value.tags.trim() : '';
   const rawTag = typeof value.raw === 'string' ? value.raw.trim() : legacyTags;
   if (!rawTag && charFieldsEmpty(fields)) return null;
+  const uc = typeof value.uc === 'string' ? value.uc.trim() : '';
   return {
     name,
     fields,
     raw: rawTag,
     nl: typeof value.nl === 'string' ? value.nl.trim() : '',
+    ...(uc ? { uc } : {}),
     source: value.source === 'book' || value.source === 'ai' ? value.source : 'manual',
     desc: typeof value.desc === 'string' ? value.desc : '',
     history: normalizeHistory(value.history),
@@ -369,11 +373,19 @@ export function applyCharTagOps(
 
     const entry = out.find(candidate => candidate.name === op.name);
     if (!entry) continue;
-    if (op.field !== 'raw' && op.field !== 'nl' && entry.raw.trim() && charFieldsEmpty(entry.fields)) continue;
-    const current = op.field === 'raw' ? entry.raw : op.field === 'nl' ? entry.nl : entry.fields[op.field];
+    if (op.field !== 'raw' && op.field !== 'nl' && op.field !== 'uc' && entry.raw.trim() && charFieldsEmpty(entry.fields)) continue;
+    const current =
+      op.field === 'raw'
+        ? entry.raw
+        : op.field === 'nl'
+          ? entry.nl
+          : op.field === 'uc'
+            ? (entry.uc ?? '')
+            : entry.fields[op.field];
     if (current === op.value) continue;
     if (op.field === 'raw') entry.raw = op.value;
     else if (op.field === 'nl') entry.nl = op.value;
+    else if (op.field === 'uc') entry.uc = op.value;
     else entry.fields[op.field] = op.value;
     entry.source = 'ai';
     entry.desc = '';
@@ -415,11 +427,29 @@ export function makeCharTagFloorDelta(ops: CharTagAutoOp[], swipe: number): Char
   return ops.length ? { v: 1, swipe, ops } : undefined;
 }
 
+/** 供设置层注入的「角色卡已建档角色归档」回调，避免模块环依赖。 */
+let cardArchiveSink: ((cardName: string, entries: CharTagEntry[]) => void) | null = null;
+export function setCardCharArchiveSink(sink: (cardName: string, entries: CharTagEntry[]) => void): void {
+  cardArchiveSink = sink;
+}
+
 export function recomputeCharTags(): void {
-  const chat = getContext()?.chat ?? [];
+  const ctx = getContext();
+  const chat = ctx?.chat ?? [];
   charTagLib.entries = deriveCharTags(mergedSeedEntries(), chat, chat.length, lockedCharTagNames());
   charTagBaseNames.clear();
   for (const entry of baseEntries) charTagBaseNames.add(entry.name);
+  // 若当前处于某个角色卡聊天中，自动同步「卡名 → 该卡已建立的角色档案」快照，供绘台脱离聊天直接调用
+  const cardName = typeof ctx?.name2 === 'string' ? ctx.name2.trim() : '';
+  if (cardName && cardArchiveSink) {
+    const locked = lockedCharTagNames();
+    const cardEntries = charTagLib.entries.filter(
+      e => charTagBaseNames.has(e.name) || !locked.has(e.name),
+    );
+    if (cardEntries.length > 0) {
+      cardArchiveSink(cardName, cardEntries);
+    }
+  }
 }
 
 export function hydrateCharTags(): void {
@@ -500,11 +530,13 @@ export function upsertCharTag(
   const name = entry.name.trim();
   if (!name || !buildEntryTag(entry)) return false;
   const previous = findCharTag(oldName ?? name);
+  const cleanUc = typeof entry.uc === 'string' ? entry.uc.trim() : '';
   const next: CharTagEntry = {
     name,
     fields: normalizeFields(entry.fields),
     raw: entry.raw.trim(),
     nl: entry.nl.trim(),
+    ...(cleanUc ? { uc: cleanUc } : {}),
     source: entry.source,
     desc: entry.desc,
     history: entry.history.length
@@ -530,6 +562,11 @@ export function upsertCharTag(
     }
     if (previous.nl !== next.nl && (previous.nl || next.nl)) {
       pushHistory(next, { field: 'nl', from: previous.nl, to: next.nl, reason: '手动编辑', floor: -1, at });
+    }
+    const prevUc = previous.uc ?? '';
+    const nextUc = next.uc ?? '';
+    if (prevUc !== nextUc && (prevUc || nextUc)) {
+      pushHistory(next, { field: 'uc', from: prevUc, to: nextUc, reason: '手动编辑', floor: -1, at });
     }
   }
 
@@ -564,6 +601,7 @@ export function rollbackCharTag(name: string, record: CharTagChangeRecord): bool
   const next = cloneEntry(current);
   if (record.field === 'raw') next.raw = record.from;
   else if (record.field === 'nl') next.nl = record.from;
+  else if (record.field === 'uc') next.uc = record.from;
   else next.fields[record.field] = record.from;
   next.source = 'manual';
   next.desc = '';

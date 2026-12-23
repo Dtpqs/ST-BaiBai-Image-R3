@@ -1719,6 +1719,12 @@ async function confirmUpdate() {
         </p>
 
         <label class="bbi-switch-row">
+          <span class="bbi-field-label">导航栏显示「绘台」</span>
+          <input v-model="ui.showStudio" type="checkbox" class="bbi-checkbox" />
+        </label>
+        <p class="bbi-field-hint">在导航栏展示独立绘台标签（支持文生图、图生图、局部重绘与修图工具）。仅日常随聊配图可按需隐藏。</p>
+
+        <label class="bbi-switch-row">
           <span class="bbi-field-label">移动端点当前页导航关窗</span>
           <input v-model="ui.navTapClose" type="checkbox" class="bbi-checkbox" />
         </label>

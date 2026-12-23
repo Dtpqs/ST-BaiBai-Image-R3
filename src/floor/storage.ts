@@ -97,6 +97,8 @@ export interface BbiImageSidecar {
   createdAt: number;
   /** v2 起：画师串/vibe/采样参数等不在 tag 文本里的信息。老文件没有此键。 */
   meta?: GenerationMeta;
+  /** 绘台存图可选保留的前端正向分区快照（首项为主体，后续为各分区），二次导回绘台时无损还原分区结构。 */
+  studioSections?: { label: string; text: string; collapsed?: boolean }[];
 }
 
 /**

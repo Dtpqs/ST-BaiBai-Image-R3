@@ -59,8 +59,16 @@ import {
   vibeFingerprint,
   vibeMetaFromData,
 } from '@/backends/vibeStore';
+import {
+  clampRefStrength,
+  clampRefUnit,
+  normalizePreciseRefType,
+  type NaiPreciseRefBinding,
+  type NaiRefAsset,
+} from '@/backends/refLibraryStore';
 import { normalizeImagePath } from '@/floor/missingImages';
 import { getContext } from '@/st/context';
+import { normalizeCharTagStore, setCardCharArchiveSink, type CharTagEntry } from '@/state/charTags';
 import { reactive, watch } from 'vue';
 
 /**
@@ -423,6 +431,8 @@ export interface NaiPlan extends SizePair {
    * 未记录在此表中的 Vibe 出图时自动实时抓取 Vibe 库内的 strength。
    */
   vibeStrengths?: Record<string, number>;
+  /** 本方案挂载的精准参考列表（仅 NAI 4.5 / V5 生效，存入冬雪版独立文件仓）。 */
+  preciseRefs?: NaiPreciseRefBinding[];
   /**
    * 生成自然语言(仅 4.5/V5 有意义,默认开):开 = 自动 tag 为 Base 与每个角色
    * 写英文 nl;关 = 只写 tag。与 ComfyUI 方案的同名开关同一口径——**只管 AI 写不写,
@@ -462,6 +472,8 @@ export interface NaiSettings {
   quickVibeGroups?: NaiQuickVibeGroup[];
   /** Vibe 库索引；正文存在 ST user/files，设置中不存大 Base64。 */
   vibes: NaiVibe[];
+  /** 统一参考大库中的精准参考与图生图底图索引（正文存 user/files，索引落冬雪版独立文件仓）。 */
+  refAssets?: NaiRefAsset[];
   /** 出图方案库。**不变式:恒非空**(至少一条,见 normalizeNai 收尾兜底)。 */
   plans: NaiPlan[];
   /** 当前方案 id;悬空时由 normalize 回落到第一条。 */
@@ -549,6 +561,8 @@ export interface UiPrefs {
    * 点卡片外面收起;浮现时再点图片才进灯箱。关闭 = ⋯ 常驻淡显、翻页器常驻(老样子)。
    */
   immersiveImages: boolean;
+  /** 是否在导航栏显示独立「绘台」一级标签页（默认开启，并入基本设置）。 */
+  showStudio: boolean;
 }
 
 /** 楼层图片显示大小。 */
@@ -1267,6 +1281,18 @@ export interface ImageSettings {
   charPortraits: Record<string, string>;
   /** 角色公式照按构图类型保存的试画历史（key 为 global:<名> 或 chat:<chatId>:<名>）。 */
   charPortraitHistory: Record<string, Partial<Record<CharPortraitPresetKey, CharPortraitTrialRecord[]>>>;
+  /** 绘台专属角色库（完全独立于聊天/全局角色库，存冬雪版独立文件仓）。 */
+  studioChars?: CharTagEntry[];
+  /** 按酒馆角色卡名缓存的「已建立角色档案」快照，供绘台不打开聊天也能按 卡名→已建角色 调用。 */
+  cardCharArchive?: Record<string, CharTagEntry[]>;
+  /** 绘台专属接入点记忆（空串 = 跟随方案；非空时优先级高于方案内接入点）。 */
+  studioEndpointId?: string;
+  /** 绘台图库自定义分类列表（未分类固定存在，不写入此列表）。 */
+  studioGalleryCategories?: string[];
+  /** 绘台右上角当前选中的图库分类（空串 = 未分类）。 */
+  studioActiveCategory?: string;
+  /** 绘台右上角「锁定保存上次操作记录」开关（默认 true，防止误触关窗或刷新丢失当前任务）。 */
+  studioSessionLocked?: boolean;
   /** 独立美化设置：队列浮条开关与定位、队列/折叠条成套联动皮肤、盲盒与自定义美化主题包库。 */
   appearance: AppearanceSettings;
 }
@@ -1593,6 +1619,7 @@ function defaults(): ImageSettings {
       autoCollapseImages: false,
       imageDisplaySize: 'medium',
       immersiveImages: false,
+      showStudio: true,
     },
     // 出图后端默认 ComfyUI(当前唯一实现的出图后端);webui 渠道已隐藏,不再作为可选值
     defaultBackend: 'comfyui',
@@ -1626,6 +1653,12 @@ function defaults(): ImageSettings {
     favoriteImages: [],
     charPortraits: {},
     charPortraitHistory: {},
+    studioChars: [],
+    cardCharArchive: {},
+    studioEndpointId: '',
+    studioGalleryCategories: [],
+    studioActiveCategory: '',
+    studioSessionLocked: true,
     appearance: appearanceDefaults(),
   };
 }
@@ -2357,6 +2390,25 @@ function normalizeNaiPlanFields(o: LegacyNaiRaw, base: NaiPlan): NaiPlan {
       }
       return out;
     })(),
+    preciseRefs: (() => {
+      const rawRefs = (o as Partial<NaiPlan>).preciseRefs;
+      if (!Array.isArray(rawRefs)) return [];
+      const out: NaiPreciseRefBinding[] = [];
+      for (const item of rawRefs) {
+        if (!item || typeof item !== 'object') continue;
+        const r = item as Partial<NaiPreciseRefBinding>;
+        const refId = typeof r.refId === 'string' ? r.refId.trim() : '';
+        if (!refId) continue;
+        out.push({
+          refId,
+          refType: normalizePreciseRefType(r.refType),
+          strength: clampRefStrength(r.strength, 0.6),
+          fidelity: clampRefUnit(r.fidelity, 1),
+          preferSameOutfit: r.preferSameOutfit === true,
+        });
+      }
+      return out;
+    })(),
     // 老配置缺这两个字段:回落默认 = 开着自然语言、不锁方向,即改动前的行为
     naturalLanguage: typeof o.naturalLanguage === 'boolean' ? o.naturalLanguage : base.naturalLanguage,
     orientationLock: normalizeOrientationLock(o.orientationLock),
@@ -2435,6 +2487,39 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
   // 也正是那一条(看起来就是自己设的),几乎无法排查。
   const vibeIdSet = new Set(vibes.map(v => v.id));
 
+  // 统一参考大库（精准参考 / 图生图底图）索引清洗
+  const rawRefAssets: unknown[] = Array.isArray((o as Partial<NaiSettings>).refAssets)
+    ? ((o as Partial<NaiSettings>).refAssets as unknown[])
+    : [];
+  const refAssets: NaiRefAsset[] = [];
+  const refAssetIdSet = new Set<string>();
+  rawRefAssets.forEach((rawItem, idx) => {
+    if (!rawItem || typeof rawItem !== 'object') return;
+    const item = rawItem as Partial<NaiRefAsset>;
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `ref_${idx + 1}`;
+    const dataPath = typeof item.dataPath === 'string' ? item.dataPath.trim() : '';
+    if (!dataPath || refAssetIdSet.has(id)) return;
+    refAssetIdSet.add(id);
+    refAssets.push({
+      id,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : `参考图 ${idx + 1}`,
+      kind: item.kind === 'img2img' ? 'img2img' : 'precise',
+      group: typeof item.group === 'string' ? item.group.trim() : '',
+      dataPath,
+      thumbnailPath: typeof item.thumbnailPath === 'string' ? item.thumbnailPath.trim() : '',
+      width: typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0 ? Math.round(item.width) : 0,
+      height: typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0 ? Math.round(item.height) : 0,
+      refType: normalizePreciseRefType(item.refType),
+      strength: clampRefStrength(item.strength, 0.6),
+      fidelity: clampRefUnit(item.fidelity, 1),
+      preferSameOutfit: item.preferSameOutfit === true,
+      ...(typeof item.linkedCharName === 'string' && item.linkedCharName.trim()
+        ? { linkedCharName: item.linkedCharName.trim() }
+        : {}),
+      createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+    });
+  });
+
   // 快捷 Vibe 组清洗 + 剔除已删的 vibeId
   const rawQuickGroups: unknown[] = Array.isArray((o as Partial<NaiSettings>).quickVibeGroups)
     ? ((o as Partial<NaiSettings>).quickVibeGroups as unknown[])
@@ -2486,6 +2571,9 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
     } else {
       plan.vibeStrengths = {};
     }
+    plan.preciseRefs = (plan.preciseRefs ?? []).filter(
+      ref => ref.refId.startsWith('char:') || refAssetIdSet.has(ref.refId),
+    );
   }
 
   const activePlanId =
@@ -2518,6 +2606,9 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
     } else {
       p.vibeStrengths = {};
     }
+    p.preciseRefs = (p.preciseRefs ?? []).filter(
+      ref => ref.refId.startsWith('char:') || refAssetIdSet.has(ref.refId),
+    );
     quickRerollPlans.push(p);
   });
   const rawActiveQrId =
@@ -2534,6 +2625,7 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
     artistTags,
     quickVibeGroups,
     vibes,
+    refAssets,
     plans,
     activePlanId,
     quickRerollPlans,
@@ -2617,6 +2709,7 @@ function normalize(raw: unknown): ImageSettings {
       ? (ru.imageDisplaySize as ImageDisplaySize)
       : d.ui.imageDisplaySize,
     immersiveImages: typeof ru.immersiveImages === 'boolean' ? ru.immersiveImages : d.ui.immersiveImages,
+    showStudio: typeof ru.showStudio === 'boolean' ? ru.showStudio : d.ui.showStudio,
   };
   // webui 已隐藏:存量数据里的 'webui' 一律迁移到默认后端(否则规范/出图口径会落空)
   merged.defaultBackend =
@@ -2810,6 +2903,44 @@ function normalize(raw: unknown): ImageSettings {
     }
   }
   merged.charPortraitHistory = cleanHist;
+  merged.studioChars = normalizeCharTagStore({ entries: (r as Partial<ImageSettings>).studioChars });
+  const rawArchive = (r as Partial<ImageSettings>).cardCharArchive;
+  const cleanArchive: Record<string, CharTagEntry[]> = {};
+  if (rawArchive && typeof rawArchive === 'object' && !Array.isArray(rawArchive)) {
+    for (const [cardName, list] of Object.entries(rawArchive)) {
+      const cleanCard = cardName.trim();
+      if (!cleanCard) continue;
+      const entries = normalizeCharTagStore({ entries: list });
+      if (entries.length) cleanArchive[cleanCard] = entries;
+    }
+  }
+  merged.cardCharArchive = cleanArchive;
+  const rawStudioEp = typeof (r as Partial<ImageSettings>).studioEndpointId === 'string'
+    ? (r as Partial<ImageSettings>).studioEndpointId!.trim()
+    : '';
+  merged.studioEndpointId = merged.nai.endpoints.some(e => e.id === rawStudioEp) ? rawStudioEp : '';
+  const rawCats = Array.isArray((r as Partial<ImageSettings>).studioGalleryCategories)
+    ? ((r as Partial<ImageSettings>).studioGalleryCategories as unknown[])
+    : [];
+  const cleanCats: string[] = [];
+  const seenCats = new Set<string>();
+  for (const item of rawCats) {
+    if (typeof item !== 'string') continue;
+    const c = item.trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '').slice(0, 32).trim();
+    if (!c || c === '未分类' || seenCats.has(c)) continue;
+    seenCats.add(c);
+    cleanCats.push(c);
+  }
+  merged.studioGalleryCategories = cleanCats;
+  const rawActiveCat =
+    typeof (r as Partial<ImageSettings>).studioActiveCategory === 'string'
+      ? (r as Partial<ImageSettings>).studioActiveCategory!.trim()
+      : '';
+  merged.studioActiveCategory = cleanCats.includes(rawActiveCat) ? rawActiveCat : '';
+  merged.studioSessionLocked =
+    typeof (r as Partial<ImageSettings>).studioSessionLocked === 'boolean'
+      ? (r as Partial<ImageSettings>).studioSessionLocked
+      : true;
   const legacyBoxTheme = merged.autoTag.bonus?.boxTheme;
   merged.appearance = normalizeAppearanceSettings(r.appearance, legacyBoxTheme);
   // 老配置里单独开启过 bonus.boxTheme === 'random' 且尚未写入新 random 字段时，无缝迁移至统一「随机外观样式」
@@ -2849,6 +2980,11 @@ function applyInto(target: ImageSettings, src: ImageSettings): void {
   target.favoriteImages = src.favoriteImages;
   target.charPortraits = src.charPortraits;
   target.charPortraitHistory = src.charPortraitHistory;
+  target.studioChars = src.studioChars ?? [];
+  target.cardCharArchive = src.cardCharArchive ?? {};
+  target.studioEndpointId = src.studioEndpointId ?? '';
+  target.studioGalleryCategories = src.studioGalleryCategories ?? [];
+  target.studioActiveCategory = src.studioActiveCategory ?? '';
   target.appearance = src.appearance;
 }
 
@@ -3394,6 +3530,133 @@ export function ensureQuickVibeGroups(): NaiQuickVibeGroup[] {
     settings.nai.quickVibeGroups = [];
   }
   return settings.nai.quickVibeGroups;
+}
+
+/** 确保统一参考大库的精准参考/图生图底图列表存在并返回响应式引用。 */
+export function ensureRefAssets(): NaiRefAsset[] {
+  if (!Array.isArray(settings.nai.refAssets)) {
+    settings.nai.refAssets = [];
+  }
+  return settings.nai.refAssets;
+}
+
+/** 获取独立的「绘台角色库」响应式数组（不与聊天角色库互通）。 */
+export function ensureStudioChars(): CharTagEntry[] {
+  if (!Array.isArray(settings.studioChars)) {
+    settings.studioChars = [];
+  }
+  return settings.studioChars;
+}
+
+export function upsertStudioChar(entry: CharTagEntry, oldName?: string): boolean {
+  const name = entry.name.trim();
+  if (!name) return false;
+  const list = ensureStudioChars();
+  const cleanUc = typeof entry.uc === 'string' ? entry.uc.trim() : '';
+  const next: CharTagEntry = {
+    name,
+    fields: { ...entry.fields },
+    raw: entry.raw.trim(),
+    nl: entry.nl.trim(),
+    ...(cleanUc ? { uc: cleanUc } : {}),
+    source: 'manual',
+    desc: entry.desc ?? '',
+    history: [],
+  };
+  if (oldName && oldName !== name) {
+    const oldIdx = list.findIndex(e => e.name === oldName);
+    if (oldIdx >= 0) list.splice(oldIdx, 1);
+  }
+  const idx = list.findIndex(e => e.name === name);
+  if (idx >= 0) list[idx] = next;
+  else list.push(next);
+  return true;
+}
+
+export function removeStudioChar(name: string): boolean {
+  const list = ensureStudioChars();
+  const idx = list.findIndex(e => e.name === name.trim());
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  return true;
+}
+
+/** 同步某张角色卡已建立的角色快照到独立文件仓，避免重复无意义写盘。 */
+export function syncCardCharArchive(cardName: string, entries: CharTagEntry[]): void {
+  const cleanCard = cardName.trim();
+  if (!cleanCard || !entries.length) return;
+  if (!settings.cardCharArchive || typeof settings.cardCharArchive !== 'object') {
+    settings.cardCharArchive = {};
+  }
+  const compact = entries.map(e => ({
+    name: e.name,
+    fields: { ...e.fields },
+    raw: e.raw,
+    nl: e.nl,
+    ...(e.uc ? { uc: e.uc } : {}),
+    source: e.source,
+    desc: '',
+    history: [],
+  }));
+  const prev = settings.cardCharArchive[cleanCard];
+  if (prev && JSON.stringify(prev) === JSON.stringify(compact)) return;
+  settings.cardCharArchive[cleanCard] = compact;
+}
+
+setCardCharArchiveSink(syncCardCharArchive);
+
+/** 返回绘台图库自定义分类列表（确保响应式数组存在）。 */
+export function ensureStudioGalleryCategories(): string[] {
+  if (!Array.isArray(settings.studioGalleryCategories)) {
+    settings.studioGalleryCategories = [];
+  }
+  return settings.studioGalleryCategories;
+}
+
+/** 新增绘台图库分类，返回清洗后的分类名（重复或非法时仍返回清洗名或空串）。 */
+export function addStudioGalleryCategory(raw: string): { ok: boolean; name: string; reason?: string } {
+  const clean = raw.trim().replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '').slice(0, 32).trim();
+  if (!clean) return { ok: false, name: '', reason: '请输入有效的分类名称' };
+  if (clean === '未分类') return { ok: false, name: '', reason: '「未分类」为系统默认分类，无需重复添加' };
+  const list = ensureStudioGalleryCategories();
+  if (list.includes(clean)) return { ok: false, name: clean, reason: `分类「${clean}」已存在` };
+  list.push(clean);
+  return { ok: true, name: clean };
+}
+
+/** 删除绘台图库分类（不删已落盘图片，仅从快捷分类列表移除；若当前选中则回退未分类）。 */
+export function removeStudioGalleryCategory(name: string): boolean {
+  const list = ensureStudioGalleryCategories();
+  const idx = list.indexOf(name);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  if (settings.studioActiveCategory === name) {
+    settings.studioActiveCategory = '';
+  }
+  return true;
+}
+
+/** 设置当前绘台右上角选中的图库分类（空串 = 未分类）。 */
+export function setStudioActiveCategory(name: string): void {
+  const clean = name.trim();
+  if (!clean || clean === '未分类') {
+    settings.studioActiveCategory = '';
+    return;
+  }
+  const list = ensureStudioGalleryCategories();
+  if (!list.includes(clean)) list.push(clean);
+  settings.studioActiveCategory = clean;
+}
+
+/** 从所有方案中解除对某参考大库条目的引用（删库项前调用）。 */
+export function detachRefAssetFromPlans(refId: string): void {
+  const id = refId.trim();
+  if (!id) return;
+  for (const plan of [...settings.nai.plans, ...(settings.nai.quickRerollPlans ?? [])]) {
+    if (Array.isArray(plan.preciseRefs) && plan.preciseRefs.some(r => r.refId === id)) {
+      plan.preciseRefs = plan.preciseRefs.filter(r => r.refId !== id);
+    }
+  }
 }
 
 export function ensureArtistTags(): string[] {

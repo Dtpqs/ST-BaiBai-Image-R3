@@ -1,4 +1,5 @@
 import { validateComicLayout, type ComicLayout } from '@/backends/mossLayout';
+import type { CharPositionCenter } from '@/backends/naiPromptTools';
 import { normalizeOrientation, type Orientation } from '@/backends/size';
 import type { TargetSegment } from '@/autoTag/clean';
 import { FORBIDDEN_SUBTAG, serializeImageTag } from '@/st/imageTagRegex';
@@ -12,6 +13,10 @@ export interface ImageCharacterPrompt {
   name: string;
   tag: string;
   nl: string;
+  /** 可选角色级负面提示词（NAI 4.5 / V5 原生 v4_negative_prompt.char_captions）。 */
+  uc?: string;
+  /** 可选角色 5×5 位置坐标（仅绘台手动布位传入；null/undefined 表示 AI 自动）。 */
+  center?: CharPositionCenter | null;
 }
 
 export interface ImageInsertion {

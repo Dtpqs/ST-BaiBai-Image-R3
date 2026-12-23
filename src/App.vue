@@ -8,7 +8,7 @@ import QueueFloatBar from '@/components/QueueFloatBar.vue';
 import SelectionPreviewOrb from '@/components/SelectionPreviewOrb.vue';
 import { getPage } from '@/pages/registry';
 import { ensureSelectDrawSettings } from '@/state/settings';
-import { closePanel, cycleTheme, lastOpenedAt, modalHost, THEMES, ui } from '@/state/ui';
+import { closePanel, lastOpenedAt, modalHost, THEMES, ui, type ThemeName } from '@/state/ui';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
 const showSelectionOrb = computed(() => ensureSelectDrawSettings().showOrb);
@@ -18,11 +18,76 @@ function openCreateDirectorModal() {
   createDirectorModalOpen.value = true;
 }
 
-// 题首主题按钮:显示「下一个」主题的图标与名,点击即切换到它
-const nextTheme = computed(() => {
-  const i = THEMES.findIndex(t => t.value === ui.theme);
-  return THEMES[(i + 1) % THEMES.length];
-});
+// 题首主题选择菜单：点击展开全部已注册主题自由点选，不再单向轮换
+const currentTheme = computed(
+  () => THEMES.find(t => t.value === ui.theme) ?? THEMES[0],
+);
+const themeMenuOpen = ref(false);
+const themeBtnRef = ref<HTMLElement | null>(null);
+const themeMenuRef = ref<HTMLElement | null>(null);
+const themeMenuStyle = ref<Record<string, string>>({});
+
+function updateThemeMenuPosition() {
+  const el = themeBtnRef.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  const vWidth = document.documentElement.clientWidth || window.innerWidth;
+  const menuW = 136;
+  const left = Math.max(8, Math.min(rect.right - menuW, vWidth - menuW - 8));
+  themeMenuStyle.value = {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(rect.bottom + 6)}px`,
+    width: `${menuW}px`,
+  };
+}
+
+function onThemeDocPointerdown(e: PointerEvent) {
+  const path = e.composedPath();
+  if (themeBtnRef.value && path.includes(themeBtnRef.value)) return;
+  if (themeMenuRef.value && path.includes(themeMenuRef.value)) return;
+  closeThemeMenu();
+}
+
+function onThemeDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    closeThemeMenu();
+  }
+}
+
+function openThemeMenu() {
+  updateThemeMenuPosition();
+  themeMenuOpen.value = true;
+  document.addEventListener('pointerdown', onThemeDocPointerdown, true);
+  document.addEventListener('keydown', onThemeDocKeydown, true);
+  window.addEventListener('resize', updateThemeMenuPosition);
+}
+
+function closeThemeMenu() {
+  if (!themeMenuOpen.value) return;
+  themeMenuOpen.value = false;
+  document.removeEventListener('pointerdown', onThemeDocPointerdown, true);
+  document.removeEventListener('keydown', onThemeDocKeydown, true);
+  window.removeEventListener('resize', updateThemeMenuPosition);
+}
+
+function toggleThemeMenu() {
+  if (themeMenuOpen.value) closeThemeMenu();
+  else openThemeMenu();
+}
+
+function pickTheme(value: ThemeName) {
+  ui.theme = value;
+  closeThemeMenu();
+}
+
+watch(
+  () => ui.open,
+  open => {
+    if (!open) closeThemeMenu();
+  },
+);
 
 // 是否窄屏(移动端):用于 nav 'auto' 的方向判定 + 抽屉手势开关。
 // matchMedia 变化 Vue 不会自动追踪,用 ref 桥接成响应式。
@@ -97,6 +162,7 @@ onMounted(() => {
   }
 });
 onUnmounted(() => {
+  closeThemeMenu();
   isNarrow.removeEventListener('change', onMq);
   stToneObserver?.disconnect();
   stToneObserver = null;
@@ -188,7 +254,14 @@ const windowStyle = computed(() => {
              嵌套 Transition 在父子 v-if 同时翻转时,子的 leave 不会触发(实测窗口直接随父被移除,
              无任何动画)。改由遮罩 Transition 的 class 作后代选择器驱动窗口的进出场动画
              (见 <style> 里 .bbi-fade-enter-from/.bbi-fade-leave-to 下的 .bbi-window)。 -->
-        <div class="bbi-window" :style="windowStyle" role="dialog" aria-modal="true" aria-label="柏宝绘·二创冬雪版">
+        <div
+          class="bbi-window"
+          :class="{ 'is-studio': current.id === 'studio' }"
+          :style="windowStyle"
+          role="dialog"
+          aria-modal="true"
+          aria-label="柏宝绘·二创冬雪版"
+        >
             <!-- 移动端抓手:可下滑关闭 -->
             <div
               v-if="navPlacement !== 'top' || narrowFlag"
@@ -208,8 +281,17 @@ const windowStyle = computed(() => {
                 <DirectorModeCapsule @create-mode="openCreateDirectorModal" />
               </div>
               <div class="bbi-head-actions">
-                <button class="bbi-icon-btn" type="button" :title="`切换主题:${nextTheme.label}`" @click="cycleTheme">
-                  <Icon :name="nextTheme.icon" />
+                <button
+                  ref="themeBtnRef"
+                  class="bbi-icon-btn"
+                  :class="{ 'is-open': themeMenuOpen }"
+                  type="button"
+                  :title="`切换主题（当前：${currentTheme.label}）`"
+                  aria-haspopup="menu"
+                  :aria-expanded="themeMenuOpen"
+                  @click.stop="toggleThemeMenu"
+                >
+                  <Icon :name="currentTheme.icon" />
                 </button>
                 <button class="bbi-icon-btn" type="button" title="关闭" @click="closePanel">
                   <Icon name="close" />
@@ -219,7 +301,7 @@ const windowStyle = computed(() => {
 
             <NavBar v-if="navPlacement === 'top'" placement="top" :narrow="narrowFlag" />
 
-            <main class="bbi-body">
+            <main class="bbi-body" :class="{ 'is-studio-body': current.id === 'studio' }">
               <Transition name="bbi-page" mode="out-in">
                 <component :is="current.component" :key="current.id" />
               </Transition>
@@ -230,6 +312,34 @@ const windowStyle = computed(() => {
       </div>
     </Transition>
     <DirectorModeEditorModal v-model:open="createDirectorModalOpen" mode-id="new" />
+
+    <!-- 题首主题选择下拉菜单（Teleport 到 modalHost，确保高于主窗与移动端抽屉） -->
+    <Teleport :to="modalHost" :disabled="!modalHost">
+      <div
+        v-if="themeMenuOpen"
+        ref="themeMenuRef"
+        class="bbi-theme-menu"
+        role="menu"
+        aria-label="选择界面主题"
+        :style="themeMenuStyle"
+        @click.stop
+      >
+        <button
+          v-for="t in THEMES"
+          :key="t.value"
+          type="button"
+          role="menuitemradio"
+          class="bbi-theme-item"
+          :class="{ 'is-on': ui.theme === t.value }"
+          :aria-checked="ui.theme === t.value"
+          @click="pickTheme(t.value)"
+        >
+          <Icon :name="t.icon" :size="14" class="bbi-theme-icon" />
+          <span class="bbi-theme-label">{{ t.label }}</span>
+          <Icon v-if="ui.theme === t.value" name="check" :size="13" class="bbi-theme-check" />
+        </button>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -285,13 +395,68 @@ const windowStyle = computed(() => {
     color var(--bbi-dur) var(--bbi-ease),
     background var(--bbi-dur) var(--bbi-ease);
 }
-.bbi-icon-btn:hover {
+.bbi-icon-btn:hover,
+.bbi-icon-btn.is-open {
   color: var(--bbi-ink);
   background: var(--bbi-line-strong);
 }
 .bbi-icon-btn:focus-visible {
   outline: 2px solid var(--bbi-accent);
   outline-offset: 2px;
+}
+
+.bbi-theme-menu {
+  position: fixed;
+  z-index: 10060;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bbi-surface);
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius);
+  box-shadow: var(--bbi-shadow);
+}
+
+.bbi-theme-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--bbi-radius-sm);
+  background: transparent;
+  color: var(--bbi-ink);
+  font-family: var(--bbi-font-sans);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--bbi-dur) var(--bbi-ease);
+}
+
+.bbi-theme-item:hover {
+  background: var(--bbi-surface-2);
+}
+
+.bbi-theme-item.is-on {
+  color: var(--bbi-accent);
+  background: var(--bbi-accent-soft);
+  font-weight: 600;
+}
+
+.bbi-theme-icon {
+  flex: 0 0 auto;
+}
+
+.bbi-theme-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bbi-theme-check {
+  flex: 0 0 auto;
+  color: var(--bbi-accent);
 }
 
 /* —— 过渡:遮罩淡入淡出,窗口靠遮罩的过渡 class 联动(见下) —— */
@@ -333,7 +498,21 @@ const windowStyle = computed(() => {
 .bbi-window {
   transition:
     transform var(--bbi-dur) var(--bbi-ease),
-    opacity var(--bbi-dur) var(--bbi-ease);
+    opacity var(--bbi-dur) var(--bbi-ease),
+    max-width var(--bbi-dur) var(--bbi-ease);
+}
+
+@media (min-width: 781px) {
+  .bbi-window.is-studio {
+    max-width: min(1140px, 94vw);
+  }
+}
+
+.bbi-body.is-studio-body {
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ============ 移动端:抓手 + 抽屉上滑入场 ============ */

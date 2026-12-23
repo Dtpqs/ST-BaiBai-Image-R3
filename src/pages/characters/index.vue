@@ -31,6 +31,7 @@ import {
 } from '@/pages/characters/charPortrait';
 import { makeJpegThumbnail, readFileAsDataUrl } from '@/st/imageFile';
 import { CHAR_PORTRAIT_FOLDER, deleteUserImage, uploadUserImage } from '@/st/images';
+import { sendToStudio } from '@/state/studioBridge';
 import {
   CHAR_TAG_FIELDS,
   CHAR_TAG_FIELD_LABELS,
@@ -57,6 +58,7 @@ import {
   activeNaiPlan,
   appendCharPortraitHistory,
   clearCharPortraitHistory,
+  ensureStudioChars,
   getCharPortrait,
   getCharPortraitHistory,
   isRandomNaiArtistId,
@@ -64,20 +66,26 @@ import {
   naiArtistFor,
   removeCharPortrait,
   removeCharPortraitHistoryItem,
+  removeStudioChar,
   setCharPortrait,
   settings,
+  upsertStudioChar,
   type CharPortraitTrialRecord,
 } from '@/state/settings';
 import { getContext } from '@/st/context';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
-type Scope = 'chat' | 'global';
+type Scope = 'chat' | 'global' | 'studio';
+/** 角色管理页顶部分类：chatGroup = 聊天角色库（全局+本聊天），studioGroup = 独立绘台角色库 */
+const charCategoryTab = ref<'chatGroup' | 'studioGroup'>('chatGroup');
+const studioCharEntries = computed(() => ensureStudioChars());
 
 interface Draft {
   name: string;
   fields: Record<CharTagField, string>;
   raw: string;
   nl: string;
+  uc: string;
 }
 
 interface TransientTrialItem extends CharPortraitTrialRecord {
@@ -339,6 +347,7 @@ async function runPortraitTrial(): Promise<void> {
       sexField: d.fields.sex,
       tag: activeTag,
       nl: d.nl,
+      uc: d.uc,
       preset,
       extraTags: portraitExtraTags.value,
       supportsCharacters: supportsChars,
@@ -626,6 +635,7 @@ function openEntry(entry: CharTagEntry, scope: Scope) {
     fields: { ...emptyCharFields(), ...entry.fields },
     raw: entry.raw,
     nl: entry.nl,
+    uc: entry.uc ?? '',
   };
   draftSource.value = entry.source;
   draftDesc.value = entry.desc;
@@ -645,7 +655,7 @@ function addEntry(scope: Scope = 'chat') {
   editingName.value = null;
   editingScope.value = scope;
   draftScope.value = scope;
-  draft.value = { name: '', fields: emptyCharFields(), raw: '', nl: '' };
+  draft.value = { name: '', fields: emptyCharFields(), raw: '', nl: '', uc: '' };
   draftSource.value = 'manual';
   draftDesc.value = '';
   historyOpen.value = false;
@@ -659,7 +669,7 @@ function addEntry(scope: Scope = 'chat') {
 }
 
 /* —— 分区折叠 —— */
-const COLLAPSE_KEYS: Record<Scope, string> = {
+const COLLAPSE_KEYS: Record<'global' | 'chat', string> = {
   global: 'bbi.ui.charGlobalCollapsed.v1',
   chat: 'bbi.ui.charChatCollapsed.v1',
 };
@@ -679,7 +689,7 @@ function persistCollapsed(key: string, value: boolean) {
 }
 const globalCollapsed = ref(loadCollapsed(COLLAPSE_KEYS.global));
 const chatCollapsed = ref(loadCollapsed(COLLAPSE_KEYS.chat));
-function toggleFold(scope: Scope) {
+function toggleFold(scope: 'global' | 'chat') {
   const target = scope === 'global' ? globalCollapsed : chatCollapsed;
   target.value = !target.value;
   persistCollapsed(COLLAPSE_KEYS[scope], target.value);
@@ -716,6 +726,40 @@ function onFieldInput() {
   markManual();
 }
 
+function sendCurrentCharToStudio() {
+  const d = draft.value;
+  if (!d) return;
+  const charName = d.name.trim() || editingName.value || '';
+  const tagText = combinedTagText.value.trim();
+  const cover = savedPortraitPath.value;
+  closeEntry();
+  sendToStudio({
+    mode: 'txt2img',
+    sourceHint: 'character',
+    linkedCharName: charName,
+    ...(cover
+      ? {
+          preciseRefImageUrl: charPortraitSrc(cover),
+          imageKey: cover,
+          preciseRefName: `${charName || '角色'} · 公式照`,
+          preciseRefType: 'character' as const,
+        }
+      : {}),
+    ...(tagText
+      ? {
+          characters: [
+            {
+              name: charName || '角色',
+              tag: tagText,
+              nl: d.nl.trim(),
+              ...(d.uc.trim() ? { uc: d.uc.trim() } : {}),
+            },
+          ],
+        }
+      : {}),
+  });
+}
+
 function confirmEntry() {
   const d = draft.value;
   if (!d) return;
@@ -728,19 +772,23 @@ function confirmEntry() {
     toastr.warning('至少填一个外貌字段或整段外貌 tag', '柏宝绘');
     return;
   }
+  const cleanUc = d.uc.trim();
   const entryData: CharTagEntry = {
     name,
     fields: d.fields,
     raw: d.raw,
     nl: d.nl,
+    ...(cleanUc ? { uc: cleanUc } : {}),
     source: draftSource.value,
     desc: draftDesc.value,
     history: [],
   };
   const ok =
-    draftScope.value === 'global'
-      ? upsertGlobalCharTag(entryData, editingName.value ?? undefined)
-      : upsertCharTag(entryData, editingName.value ?? undefined, { recordChanges: true });
+    draftScope.value === 'studio'
+      ? upsertStudioChar(entryData, editingName.value ?? undefined)
+      : draftScope.value === 'global'
+        ? upsertGlobalCharTag(entryData, editingName.value ?? undefined)
+        : upsertCharTag(entryData, editingName.value ?? undefined, { recordChanges: true });
   if (ok) {
     if (editingName.value && editingName.value !== name) {
       const oldKey = charPortraitKey(draftScope.value, editingName.value, currentChatId());
@@ -762,7 +810,8 @@ function confirmRemove() {
   confirmDeleteOpen.value = false;
   if (!editingName.value) return;
   const oldKey = charPortraitKey(editingScope.value, editingName.value, currentChatId());
-  if (editingScope.value === 'global') removeGlobalCharTag(editingName.value);
+  if (editingScope.value === 'studio') removeStudioChar(editingName.value);
+  else if (editingScope.value === 'global') removeGlobalCharTag(editingName.value);
   else removeCharTag(editingName.value);
   if (oldKey) {
     const oldPath = removeCharPortrait(oldKey);
@@ -848,6 +897,7 @@ function fieldLabel(field: CharTagChangeRecord['field']): string {
   if (field === 'new') return '建档';
   if (field === 'raw') return '整串';
   if (field === 'nl') return '自然语言';
+  if (field === 'uc') return '角色负面词';
   return CHAR_TAG_FIELD_LABELS[field];
 }
 
@@ -870,6 +920,7 @@ function confirmRollback() {
         fields: { ...emptyCharFields(), ...latest.fields },
         raw: latest.raw,
         nl: latest.nl,
+        uc: latest.uc ?? '',
       };
       draftSource.value = latest.source;
       draftDesc.value = latest.desc;
@@ -888,10 +939,35 @@ function sourceLabel(entry: CharTagEntry): string {
 <template>
   <section class="bbi-page">
     <div class="bbi-page-head">
-      <h2 class="bbi-title bbi-title-sub">角色管理</h2>
+      <div class="bbi-char-cat-tabs" role="tablist" aria-label="角色库分类">
+        <button
+          type="button"
+          role="tab"
+          class="bbi-char-cat-tab"
+          :class="{ 'is-on': charCategoryTab === 'chatGroup' }"
+          :aria-selected="charCategoryTab === 'chatGroup'"
+          @click="charCategoryTab = 'chatGroup'"
+        >
+          聊天角色库
+          <span class="bbi-char-cat-badge">{{ globalCharTagLib.entries.length + chatEntries.length }}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="bbi-char-cat-tab"
+          :class="{ 'is-on': charCategoryTab === 'studioGroup' }"
+          :aria-selected="charCategoryTab === 'studioGroup'"
+          @click="charCategoryTab = 'studioGroup'"
+        >
+          <Icon name="studio" :size="13" />
+          绘台角色库
+          <span v-if="studioCharEntries.length" class="bbi-char-cat-badge">{{ studioCharEntries.length }}</span>
+        </button>
+      </div>
     </div>
     <hr class="bbi-rule" />
 
+    <template v-if="charCategoryTab === 'chatGroup'">
     <p class="bbi-field-hint">
       角色固定外貌库:生成 tag 时 AI 照抄库中字段,@角色名 占位符也会被替换为库中最新外貌,稳定不漂移。
     </p>
@@ -1035,6 +1111,58 @@ function sourceLabel(entry: CharTagEntry): string {
         </div>
       </div>
     </div>
+    </template>
+
+    <!-- ===== 独立绘台角色库（与聊天角色库完全隔离） ===== -->
+    <template v-else>
+      <div class="bbi-char-section">
+        <div class="bbi-char-section-head">
+          <div class="bbi-fold-head is-static">
+            <span class="bbi-field-label">绘台专属角色库</span>
+            <span v-if="studioCharEntries.length" class="bbi-count">{{ studioCharEntries.length }}</span>
+          </div>
+          <button class="bbi-add-mini" type="button" title="添加绘台角色" @click="addEntry('studio')">
+            <Icon name="plus" />
+          </button>
+        </div>
+        <p class="bbi-field-hint">
+          完全独立于聊天角色库，不会影响任何聊天正文生图；专供在「绘台」里自由创作 OC、管理外貌、角色 UC 与公式照参考。
+        </p>
+        <ul v-if="studioCharEntries.length" class="bbi-char-grid">
+          <li v-for="entry in studioCharEntries" :key="entry.name" class="bbi-char-card">
+            <button class="bbi-char-card-btn" type="button" @click="openEntry(entry, 'studio')">
+              <span class="bbi-char-card-body">
+                <img
+                  v-if="entryPortraitPath(entry.name, 'studio')"
+                  class="bbi-char-avatar"
+                  :src="charPortraitSrc(entryPortraitPath(entry.name, 'studio'))"
+                  :alt="entry.name"
+                  loading="lazy"
+                />
+                <span class="bbi-char-card-info">
+                  <span class="bbi-char-card-head">
+                    <span class="bbi-char-name">{{ entry.name }}</span>
+                    <span class="bbi-char-pills">
+                      <span class="bbi-char-pill is-global">绘台</span>
+                      <span v-if="entry.uc" class="bbi-char-pill">UC</span>
+                    </span>
+                  </span>
+                  <span v-if="chipsOf(entry).length" class="bbi-char-chips">
+                    <span v-for="chip in chipsOf(entry)" :key="chip.label" class="bbi-chip" :title="chip.label">
+                      {{ chip.value }}
+                    </span>
+                  </span>
+                  <span v-else class="bbi-char-raw">{{ entry.raw }}</span>
+                </span>
+              </span>
+            </button>
+          </li>
+        </ul>
+        <p v-else class="bbi-char-empty">
+          还没有绘台专属角色。点右上角「+」新建，即可在绘台的「角色库」中随时一键调用。
+        </p>
+      </div>
+    </template>
 
     <!-- ===== 角色编辑弹窗（顺序：角色名 → 角色公式照封面与可展开试画 → 整段总 tag → 可折叠分项字段） ===== -->
     <ModalMask :open="!!draft" @close="closeEntry">
@@ -1042,8 +1170,8 @@ function sourceLabel(entry: CharTagEntry): string {
         <header class="bbi-modal-head">
           <span class="bbi-modal-title">
             {{ editingName ? '编辑角色' : '添加角色' }}
-            <span v-if="editingName" class="bbi-char-pill" :class="editingScope === 'global' ? 'is-global' : 'is-chat'">
-              {{ editingScope === 'global' ? '全局' : '本聊天' }}
+            <span v-if="editingName" class="bbi-char-pill" :class="editingScope === 'global' || editingScope === 'studio' ? 'is-global' : 'is-chat'">
+              {{ editingScope === 'studio' ? '绘台' : editingScope === 'global' ? '全局' : '本聊天' }}
             </span>
           </span>
           <button class="bbi-icon-mini" type="button" title="关闭" aria-label="关闭" @click="closeEntry">
@@ -1061,9 +1189,18 @@ function sourceLabel(entry: CharTagEntry): string {
             <button class="bbi-seg" :class="{ 'is-on': draftScope === 'global' }" type="button" @click="draftScope = 'global'">
               全局
             </button>
+            <button class="bbi-seg" :class="{ 'is-on': draftScope === 'studio' }" type="button" @click="draftScope = 'studio'">
+              绘台
+            </button>
           </div>
           <span class="bbi-field-hint">
-            {{ draftScope === 'global' ? '全局:所有聊天生效,AI 不会修改,tag 有问题需手动改。' : '本聊天:仅当前聊天,AI 可随剧情自动变更。' }}
+            {{
+              draftScope === 'studio'
+                ? '绘台：独立于聊天角色库，专供绘台自由创作与参考，不参与聊天自动生图。'
+                : draftScope === 'global'
+                  ? '全局:所有聊天生效,AI 不会修改,tag 有问题需手动改。'
+                  : '本聊天:仅当前聊天,AI 可随剧情自动变更。'
+            }}
           </span>
         </div>
 
@@ -1132,6 +1269,16 @@ function sourceLabel(entry: CharTagEntry): string {
                     </button>
                   </div>
                 </div>
+                <button
+                  v-if="savedPortraitPath || combinedTagText.trim()"
+                  class="bbi-btn bbi-btn-sm"
+                  type="button"
+                  title="带入角色外貌、UC 与公式照一键导入绘台"
+                  @click="sendCurrentCharToStudio"
+                >
+                  <Icon name="send-studio" :size="12" />
+                  绘台
+                </button>
                 <input
                   ref="coverFileInput"
                   class="bbi-sr-only"
@@ -1313,6 +1460,22 @@ function sourceLabel(entry: CharTagEntry): string {
             placeholder="1girl, long black hair, red eyes, pale skin, petite"
           />
           <span class="bbi-field-hint">直接改总串即可点「完成」保存；也可展开下方分项字段按类别填写。</span>
+        </div>
+
+        <!-- 3.5 角色专属负面词（UC，可选，NAI 4.5 / V5 自动随角色生效） -->
+        <div class="bbi-modal-field">
+          <div class="bbi-char-total-head">
+            <span class="bbi-modal-label">角色负面词（UC，可选）</span>
+            <span class="bbi-char-preview-mode">NAI 4.5 / V5 生效</span>
+          </div>
+          <BbiTextarea
+            v-model="draft.uc"
+            :rows="1"
+            :max-rows="4"
+            mono
+            placeholder="仅排除该角色不需要的特征，如 glasses, hat, blonde hair（V5 Medium 由官方锁定忽略）"
+            @input="markManual"
+          />
         </div>
 
         <!-- 4. 可折叠单项外貌字段与自然语言（默认收起，面板简洁且功能零丢失） -->
@@ -2358,6 +2521,46 @@ function sourceLabel(entry: CharTagEntry): string {
   color: var(--bbi-danger);
   border-color: var(--bbi-danger);
   background: var(--bbi-danger-soft);
+}
+
+.bbi-char-cat-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bbi-char-cat-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--bbi-radius-pill);
+  background: transparent;
+  color: var(--bbi-ink-soft);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color var(--bbi-dur) var(--bbi-ease),
+    background var(--bbi-dur) var(--bbi-ease),
+    border-color var(--bbi-dur) var(--bbi-ease);
+}
+.bbi-char-cat-tab:hover {
+  color: var(--bbi-ink);
+  background: var(--bbi-surface-2);
+}
+.bbi-char-cat-tab.is-on {
+  color: var(--bbi-ink);
+  background: var(--bbi-surface);
+  border-color: var(--bbi-line-strong);
+}
+.bbi-char-cat-badge {
+  padding: 0 6px;
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-accent-soft);
+  color: var(--bbi-accent);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 @media (max-width: 640px) {
