@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const openBonusDrawModalMock = vi.fn();
+const sendToStudioMock = vi.fn();
+const deleteImageFileOnlyMock = vi.fn();
+const saveImageResultMock = vi.fn();
+const hydrateMessageMock = vi.fn();
 
 const mockContext: {
   name2: string;
@@ -60,20 +64,41 @@ vi.mock('@/floor/bonusDraw', () => ({
   openBonusDrawModal: (...args: unknown[]) => openBonusDrawModalMock(...args),
 }));
 
+vi.mock('@/state/studioBridge', () => ({
+  sendToStudio: (...args: unknown[]) => sendToStudioMock(...args),
+}));
+
+vi.mock('@/floor/storage', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/floor/storage')>();
+  return {
+    ...actual,
+    deleteImageFileOnly: (...args: unknown[]) => deleteImageFileOnlyMock(...args),
+    saveImageResult: (...args: unknown[]) => saveImageResultMock(...args),
+  };
+});
+
+vi.mock('@/floor/hydrate', () => ({
+  hydrateMessage: (...args: unknown[]) => hydrateMessageMock(...args),
+}));
+
 vi.stubGlobal('window', new EventTarget());
 
 const {
   WINTER_SNOW_BONUS_BRIDGE_VERSION,
   WINTER_SNOW_BONUS_GENERATED_EVENT,
+  WINTER_SNOW_BONUS_IMAGES_DELETED_EVENT,
   WINTER_SNOW_BONUS_LIBRARY_CHANGED_EVENT,
   WINTER_SNOW_BONUS_READY_EVENT,
   isStampAlbumConnected,
   notifyBonusImageGenerated,
+  notifyBonusImagesDeleted,
   openRegisteredStampAlbum,
   registerWinterSnowBonusBridge,
   resetStampAlbumBridgeForTest,
   stampAlbumState,
 } = await import('@/public/stampAlbumBridge');
+const { markImageMissing, resetMissingImages } = await import('@/floor/missingImages');
+const { writeStudioImageBackToFloor } = await import('@/pages/studio/studioHelpers');
 const { ensureBonusSettings } = await import('@/state/settings');
 
 function bridge() {
@@ -90,7 +115,12 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   resetStampAlbumBridgeForTest();
+  resetMissingImages();
   openBonusDrawModalMock.mockReset();
+  sendToStudioMock.mockReset();
+  deleteImageFileOnlyMock.mockReset();
+  saveImageResultMock.mockReset();
+  hydrateMessageMock.mockReset();
 });
 
 describe('registerWinterSnowBonusBridge', () => {
@@ -237,5 +267,136 @@ describe('registerWinterSnowBonusBridge', () => {
     const ok = bridge().openBonusDraw({ presetId: 'winter_love_song' });
     expect(ok).toBe(true);
     expect(openBonusDrawModalMock).toHaveBeenCalledWith(1, { initialPresetId: 'winter_love_song' });
+  });
+
+  it('skips missing 404 bonus images in current chat scan and notifies album safely on deletion', () => {
+    // 1) 未安装集邮册时调用删除通知绝不报错
+    const winDelSpy = vi.fn();
+    window.addEventListener(WINTER_SNOW_BONUS_IMAGES_DELETED_EVENT, winDelSpy);
+    expect(() =>
+      notifyBonusImagesDeleted([
+        '/user/images/%E6%9F%8F%E5%AE%9D%E7%BB%98_%E9%9B%AA%E9%B8%AE/bbi_a_0_abc-g1.png',
+        'user/images/柏宝绘_雪鸮/bbi_a_0_abc-g1.png',
+      ]),
+    ).not.toThrow();
+    expect(winDelSpy).toHaveBeenCalledTimes(1);
+
+    // 2) 安装集邮册后能实时收到归一化去重后的删除列表并刷新角标
+    const onDelSpy = vi.fn();
+    const subDelSpy = vi.fn();
+    let unlocked = 2;
+    const offSub = bridge().subscribeImagesDeleted(subDelSpy);
+    const unregister = bridge().registerAlbum({
+      id: 'st-bonus-stamp-album',
+      name: '特典集邮册',
+      open: () => {},
+      onImagesDeleted: event => {
+        onDelSpy(event);
+        unlocked = Math.max(0, unlocked - event.paths.length);
+      },
+      getBadgeSummary: () => ({ unlockedCount: unlocked, totalCount: 32 }),
+    });
+
+    notifyBonusImagesDeleted(['/user/images/柏宝绘_雪鸮/bbi_a_0_abc-g1.png']);
+    expect(onDelSpy).toHaveBeenCalledTimes(1);
+    expect(onDelSpy.mock.calls[0][0].paths).toEqual(['user/images/柏宝绘_雪鸮/bbi_a_0_abc-g1.png']);
+    expect(subDelSpy).toHaveBeenCalledTimes(1);
+    expect(stampAlbumState.badge?.unlockedCount).toBe(1);
+
+    offSub();
+    unregister();
+
+    // 3) 图库删图标记 missing 后，当前聊天扫描自动跳过破指针
+    expect(bridge().getCurrentChatBonusEntries()).toHaveLength(1);
+    markImageMissing('/user/images/柏宝绘_雪鸮/bbi_a_0_abc-g1.png');
+    expect(bridge().getCurrentChatBonusEntries()).toHaveLength(0);
+  });
+
+  it('hands off album images to Studio and deletes user/images files cleanly via bridge', async () => {
+    // 1) 非当前聊天图片 -> gallery 模式并携带中文编码 URL 与角色名
+    const okGallery = bridge().openInStudio({
+      path: 'user/images/柏宝绘_雪鸮/bbi_other-x1.png',
+      character: '雪鸮',
+    });
+    expect(okGallery).toBe(true);
+    expect(sendToStudioMock).toHaveBeenCalledTimes(1);
+    expect(sendToStudioMock.mock.calls[0][0]).toMatchObject({
+      mode: 'img2img',
+      sourceHint: 'gallery',
+      imageKey: 'user/images/柏宝绘_雪鸮/bbi_other-x1.png',
+      baseImageUrl: '/user/images/%E6%9F%8F%E5%AE%9D%E7%BB%98_%E9%9B%AA%E9%B8%AE/bbi_other-x1.png',
+      linkedCharName: '雪鸮',
+    });
+
+    // 2) deleteImageFile：user/images/ 删除磁盘文件并标记 missing；user/files/ 历史图不删原文件
+    deleteImageFileOnlyMock.mockResolvedValue(undefined);
+    const delUserImg = await bridge().deleteImageFile('/user/images/柏宝绘_雪鸮/bbi_a_0_abc-g1.png');
+    expect(delUserImg).toEqual({
+      deletedFile: true,
+      normalizedPath: 'user/images/柏宝绘_雪鸮/bbi_a_0_abc-g1.png',
+    });
+    expect(deleteImageFileOnlyMock).toHaveBeenCalledWith('user/images/柏宝绘_雪鸮/bbi_a_0_abc-g1.png');
+    expect(bridge().getCurrentChatBonusEntries()).toHaveLength(0);
+
+    deleteImageFileOnlyMock.mockClear();
+    const delLegacy = await bridge().deleteImageFile('user/files/old_history.png');
+    expect(delLegacy).toEqual({
+      deletedFile: false,
+      normalizedPath: 'user/files/old_history.png',
+    });
+    expect(deleteImageFileOnlyMock).not.toHaveBeenCalled();
+  });
+
+  it('notifies connected album immediately when Studio backfills a bonus floor slot (and ignores normal story slots)', async () => {
+    const bonusTag =
+      '<bbi_image><bonus>{"presetId":"winter_love_song","title":"冬日恋歌","category":"editorial"}</bonus>1girl, snow</bbi_image>';
+    const storyTag = '<bbi_image>1girl, indoor</bbi_image>';
+    const prevMes = mockContext.chat[1].mes;
+    mockContext.chat[1].mes = `窗外下雪了\n${bonusTag}\n${storyTag}`;
+
+    const onGenSpy = vi.fn();
+    const unregister = bridge().registerAlbum({
+      id: 'st-bonus-stamp-album',
+      name: '特典集邮册',
+      open: () => {},
+      onBonusGenerated: onGenSpy,
+    });
+
+    try {
+      // 1) 回填盲盒槽位（slot 0）-> 立即实时推给集邮册
+      saveImageResultMock.mockResolvedValueOnce({
+        path: '/user/images/柏宝绘_雪鸮/bbi_backfill_bonus.png',
+        createdAt: 1700000999000,
+      });
+      const bonusPath = await writeStudioImageBackToFloor(
+        { floor: 1, slot: 0, swipe: 0 },
+        'data:image/png;base64,AAAA',
+        777,
+      );
+      expect(bonusPath).toBe('/user/images/柏宝绘_雪鸮/bbi_backfill_bonus.png');
+      expect(onGenSpy).toHaveBeenCalledTimes(1);
+      expect(onGenSpy.mock.calls[0][0]).toMatchObject({
+        path: 'user/images/柏宝绘_雪鸮/bbi_backfill_bonus.png',
+        character: '雪鸮',
+        floor: 1,
+        seed: 777,
+        bonus: { presetId: 'winter_love_song', title: '冬日恋歌' },
+      });
+
+      // 2) 回填普通正文槽位（slot 1）-> 绝不触发集邮册收录
+      saveImageResultMock.mockResolvedValueOnce({
+        path: '/user/images/柏宝绘_雪鸮/bbi_backfill_story.png',
+        createdAt: 1700000999500,
+      });
+      await writeStudioImageBackToFloor(
+        { floor: 1, slot: 1, swipe: 0 },
+        'data:image/png;base64,BBBB',
+        888,
+      );
+      expect(onGenSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+      mockContext.chat[1].mes = prevMes;
+    }
   });
 });

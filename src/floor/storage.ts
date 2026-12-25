@@ -10,6 +10,37 @@ import { isBonusImageTag } from '@/st/imageTagRegex';
 import { deleteUserImage, uploadUserImage } from '@/st/images';
 import { removeFavoriteImages, settings } from '@/state/settings';
 
+type ImagesDeletedHook = (paths: string[]) => void;
+const imagesDeletedHooks = new Set<ImagesDeletedHook>();
+
+/** 注册图片删除通知钩子（供盲盒联动桥等外部模块监听，零循环依赖）。 */
+export function addImagesDeletedListener(listener: ImagesDeletedHook): () => void {
+  imagesDeletedHooks.add(listener);
+  return () => {
+    imagesDeletedHooks.delete(listener);
+  };
+}
+
+function emitImagesDeleted(rawPaths: Iterable<string>): void {
+  if (!imagesDeletedHooks.size) return;
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  for (const p of rawPaths) {
+    const norm = normalizeImagePath(p);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    paths.push(norm);
+  }
+  if (!paths.length) return;
+  for (const hook of imagesDeletedHooks) {
+    try {
+      hook(paths);
+    } catch (error) {
+      console.warn('[柏宝绘] 图片删除通知钩子异常', error);
+    }
+  }
+}
+
 /**
  * 楼层卡片结果存储层（DESIGN-FLOOR-UI.md §7）。
  *
@@ -605,6 +636,7 @@ export async function deleteImageFileOnly(path: string): Promise<void> {
   const target = normalizeImagePath(path);
   await deleteUserImage(target);
   removeFavoriteImages([target]);
+  emitImagesDeleted([target]);
   const sidecar = sidecarPathFor(target);
   if (!sidecar) return;
   try {
@@ -722,6 +754,10 @@ export async function deleteImageResults(
 
   if (!saved) return { removedCount: 0, ok: false };
 
+  if (pathsToDelete.length) {
+    emitImagesDeleted(pathsToDelete);
+  }
+
   const userImagePaths = pathsToDelete.filter(p => /^\/?user\/images\//.test(p));
   if (userImagePaths.length) {
     removeFavoriteImages(userImagePaths);
@@ -778,6 +814,9 @@ export async function deleteImageResult(
     return next;
   });
   if (!removed) return false;
+  if (pathToDelete) {
+    emitImagesDeleted([pathToDelete]);
+  }
   if (/^\/?user\/images\//.test(pathToDelete)) {
     removeFavoriteImages([pathToDelete]);
     try {

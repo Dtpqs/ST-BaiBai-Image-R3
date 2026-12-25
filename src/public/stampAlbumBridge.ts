@@ -8,13 +8,15 @@ import {
   type BonusTagMeta,
 } from '@/autoTag/bonusPresets';
 import { openBonusDrawModal } from '@/floor/bonusDraw';
-import { normalizeImagePath } from '@/floor/missingImages';
-import { readStore } from '@/floor/storage';
+import { isImageMissing, markImagesMissing, normalizeImagePath } from '@/floor/missingImages';
+import { addImagesDeletedListener, deleteImageFileOnly, readStore } from '@/floor/storage';
 import type { GenerationMeta } from '@/generationMeta';
+import { addBonusFloorBackfillListener, findFloorContextByImagePath } from '@/pages/studio/studioHelpers';
 import { clonePublic } from '@/public/api';
 import { getContext } from '@/st/context';
 import { isBonusImageTag, parseImageTagContent } from '@/st/imageTagRegex';
 import { ensureBonusSettings } from '@/state/settings';
+import { sendToStudio } from '@/state/studioBridge';
 import { PLUGIN_VERSION } from '@/version';
 
 /**
@@ -32,6 +34,7 @@ export const WINTER_SNOW_BONUS_BRIDGE_VERSION = 1 as const;
 export const WINTER_SNOW_BONUS_READY_EVENT = 'st-baibai-winter-snow-bonus:ready';
 export const WINTER_SNOW_BONUS_LIBRARY_CHANGED_EVENT = 'st-baibai-winter-snow-bonus:library-changed';
 export const WINTER_SNOW_BONUS_GENERATED_EVENT = 'st-baibai-winter-snow-bonus:generated';
+export const WINTER_SNOW_BONUS_IMAGES_DELETED_EVENT = 'st-baibai-winter-snow-bonus:images-deleted';
 
 export interface PublicBonusCategory {
   id: BonusCategory;
@@ -106,6 +109,24 @@ export interface PublicBonusChatEntry {
   meta?: GenerationMeta;
 }
 
+export interface PublicBonusImagesDeletedEvent {
+  /** 已归一化的被删除图片路径（如 user/images/柏宝绘_角色/bbi_xxx.png） */
+  paths: string[];
+  deletedAt: number;
+}
+
+export interface PublicBonusStudioOpenOptions {
+  path: string;
+  character?: string;
+  prompt?: string;
+  seed?: number | null;
+}
+
+export interface PublicBonusDeleteFileResult {
+  deletedFile: boolean;
+  normalizedPath: string;
+}
+
 export interface StampAlbumOpenOptions {
   character?: string;
   presetId?: string;
@@ -124,11 +145,13 @@ export interface StampAlbumAdapter {
   version?: string;
   open: (options?: StampAlbumOpenOptions) => void;
   onBonusGenerated?: (event: PublicBonusGeneratedEvent) => void;
+  onImagesDeleted?: (event: PublicBonusImagesDeletedEvent) => void;
   getBadgeSummary?: () => StampAlbumBadgeSummary | null;
 }
 
 export type BonusLibraryListener = (snapshot: PublicBonusLibrarySnapshot) => void;
 export type BonusGeneratedListener = (event: PublicBonusGeneratedEvent) => void;
+export type BonusImagesDeletedListener = (event: PublicBonusImagesDeletedEvent) => void;
 
 export interface STBaiBaiWinterSnowBonusBridge {
   readonly bridgeVersion: typeof WINTER_SNOW_BONUS_BRIDGE_VERSION;
@@ -141,7 +164,10 @@ export interface STBaiBaiWinterSnowBonusBridge {
   notifyAlbumUpdated(): void;
   subscribeLibraryChange(listener: BonusLibraryListener): () => void;
   subscribeBonusGenerated(listener: BonusGeneratedListener): () => void;
+  subscribeImagesDeleted(listener: BonusImagesDeletedListener): () => void;
   openBonusDraw(options?: { presetId?: string; floor?: number }): boolean;
+  openInStudio(options: PublicBonusStudioOpenOptions): boolean;
+  deleteImageFile(rawPath: string): Promise<PublicBonusDeleteFileResult>;
 }
 
 /** 供冬雪版自身 UI 响应的集邮册连接态（未装插件时 connected=false）。 */
@@ -167,6 +193,9 @@ let activeAdapter: StampAlbumAdapter | null = null;
 
 const libraryListeners = new Set<BonusLibraryListener>();
 const generatedListeners = new Set<BonusGeneratedListener>();
+const deletedListeners = new Set<BonusImagesDeletedListener>();
+let storageDeleteHookBound = false;
+let bonusBackfillHookBound = false;
 
 function safeWindowDispatch(eventName: string, detail: unknown): void {
   if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return;
@@ -266,7 +295,7 @@ export function getCurrentChatBonusEntries(): PublicBonusChatEntry[] {
         for (const entry of list) {
           if (!entry?.path || !entry.prompt || !isBonusImageTag(entry.prompt)) continue;
           const normPath = normalizeImagePath(entry.path);
-          if (!normPath || seenPath.has(normPath)) continue;
+          if (!normPath || seenPath.has(normPath) || isImageMissing(normPath)) continue;
           const parsed = parseImageTagContent(entry.prompt);
           if (!parsed.bonus) continue;
           seenPath.add(normPath);
@@ -331,6 +360,7 @@ export function registerStampAlbumAdapter(adapter: StampAlbumAdapter): () => voi
     version: typeof adapter.version === 'string' ? adapter.version.trim() : '',
     open: adapter.open,
     onBonusGenerated: adapter.onBonusGenerated,
+    onImagesDeleted: adapter.onImagesDeleted,
     getBadgeSummary: adapter.getBadgeSummary,
   };
   activeAdapter = normalized;
@@ -422,6 +452,62 @@ export function notifyBonusImageGenerated(input: {
   return activeAdapter !== null;
 }
 
+/**
+ * 柏宝绘删除图片（楼层单删 / 批量清废片 / 图库删图）后通知联动集邮册同步清理。
+ * 未安装集邮册时仅零开销空转，绝不干扰删图主流程。
+ */
+export function notifyBonusImagesDeleted(rawPaths: Iterable<string>): void {
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawPaths) {
+    const norm = normalizeImagePath(raw);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    paths.push(norm);
+  }
+  if (!paths.length) return;
+
+  const payload: PublicBonusImagesDeletedEvent = {
+    paths,
+    deletedAt: Date.now(),
+  };
+
+  if (activeAdapter?.onImagesDeleted) {
+    try {
+      activeAdapter.onImagesDeleted(clonePublic(payload));
+      refreshAlbumBadge();
+    } catch (error) {
+      console.warn('[柏宝绘] 联动集邮册 onImagesDeleted 回调异常', error);
+    }
+  }
+
+  for (const listener of deletedListeners) {
+    try {
+      listener(clonePublic(payload));
+    } catch (error) {
+      console.warn('[柏宝绘] 图片删除订阅回调异常', error);
+    }
+  }
+  safeWindowDispatch(WINTER_SNOW_BONUS_IMAGES_DELETED_EVENT, payload);
+}
+
+function bindStorageDeleteHook(): void {
+  if (!storageDeleteHookBound && typeof addImagesDeletedListener === 'function') {
+    storageDeleteHookBound = true;
+    addImagesDeletedListener(paths => notifyBonusImagesDeleted(paths));
+  }
+  if (!bonusBackfillHookBound && typeof addBonusFloorBackfillListener === 'function') {
+    bonusBackfillHookBound = true;
+    addBonusFloorBackfillListener(payload => {
+      const autoCollect = !!ensureBonusSettings().autoFavorite;
+      notifyBonusImageGenerated({
+        ...payload,
+        autoCollect,
+      });
+    });
+  }
+}
+
 function queueLibraryChangedNotice(): void {
   if (libraryNotifyQueued) return;
   libraryNotifyQueued = true;
@@ -454,6 +540,81 @@ function openBonusDrawFromBridge(options?: { presetId?: string; floor?: number }
   return true;
 }
 
+function toBrowserImageUrl(normalizedPath: string): string {
+  const clean = normalizeImagePath(normalizedPath);
+  if (!clean) return '';
+  return (
+    '/' +
+    clean
+      .split('/')
+      .filter(Boolean)
+      .map(seg => encodeURIComponent(seg))
+      .join('/')
+  );
+}
+
+/** 从集邮册一键送入柏宝绘绘台（与图库灯箱同一口径：命中当前楼层自动携带回填锚点与配方）。 */
+function openInStudioFromBridge(options: PublicBonusStudioOpenOptions): boolean {
+  const normPath = normalizeImagePath(options?.path || '');
+  if (!normPath) return false;
+  const src = toBrowserImageUrl(normPath);
+  if (!src) return false;
+  const linkedChar =
+    typeof options?.character === 'string' &&
+    options.character.trim() &&
+    options.character.trim() !== '未命名角色'
+      ? options.character.trim()
+      : undefined;
+
+  try {
+    const matched = findFloorContextByImagePath(normPath);
+    if (matched) {
+      sendToStudio({
+        mode: 'img2img',
+        sourceHint: 'floor',
+        baseImageUrl: src,
+        imageKey: normPath,
+        prompt: matched.parsed.tag,
+        nl: matched.parsed.nl,
+        negative: matched.parsed.negative,
+        characters: matched.parsed.characters,
+        ...(matched.seed !== null ? { seed: matched.seed } : {}),
+        ...(matched.meta ? { meta: matched.meta } : {}),
+        floorAnchor: matched.anchor,
+        ...(linkedChar ? { linkedCharName: linkedChar } : {}),
+      });
+      return true;
+    }
+    sendToStudio({
+      mode: 'img2img',
+      sourceHint: 'gallery',
+      baseImageUrl: src,
+      imageKey: normPath,
+      ...(linkedChar ? { linkedCharName: linkedChar } : {}),
+    });
+    return true;
+  } catch (error) {
+    console.warn('[柏宝绘] 从集邮册打开绘台失败', error);
+    return false;
+  }
+}
+
+/**
+ * 供集邮册直接执行图片管理删除：
+ * - user/images/ 下的图片：同步删服务器原图 + 删侧写 json + 移出图库收藏 + 标记楼层 missing 隐藏破图；
+ * - 早期 user/files/ 历史图：遵守 ST 约定不删磁盘原文件，仅返回 deletedFile: false。
+ */
+async function deleteImageFileFromBridge(rawPath: string): Promise<PublicBonusDeleteFileResult> {
+  const norm = normalizeImagePath(rawPath || '');
+  if (!norm) return { deletedFile: false, normalizedPath: '' };
+  if (!/^user\/images\//i.test(norm)) {
+    return { deletedFile: false, normalizedPath: norm };
+  }
+  await deleteImageFileOnly(norm);
+  markImagesMissing([norm]);
+  return { deletedFile: true, normalizedPath: norm };
+}
+
 function createWinterSnowBonusBridge(): STBaiBaiWinterSnowBonusBridge {
   return Object.freeze({
     bridgeVersion: WINTER_SNOW_BONUS_BRIDGE_VERSION,
@@ -474,11 +635,19 @@ function createWinterSnowBonusBridge(): STBaiBaiWinterSnowBonusBridge {
       generatedListeners.add(listener);
       return () => generatedListeners.delete(listener);
     },
+    subscribeImagesDeleted(listener: BonusImagesDeletedListener) {
+      if (typeof listener !== 'function') throw new TypeError('subscribeImagesDeleted listener 必须是函数');
+      deletedListeners.add(listener);
+      return () => deletedListeners.delete(listener);
+    },
     openBonusDraw: (options?: { presetId?: string; floor?: number }) => openBonusDrawFromBridge(options),
+    openInStudio: (options: PublicBonusStudioOpenOptions) => openInStudioFromBridge(options),
+    deleteImageFile: (rawPath: string) => deleteImageFileFromBridge(rawPath),
   });
 }
 
 export function registerWinterSnowBonusBridge(): void {
+  bindStorageDeleteHook();
   if (bridgeRegistered) return;
   bridgeRegistered = true;
 
@@ -514,4 +683,5 @@ export function resetStampAlbumBridgeForTest(): void {
   stampAlbumState.badge = null;
   libraryListeners.clear();
   generatedListeners.clear();
+  deletedListeners.clear();
 }

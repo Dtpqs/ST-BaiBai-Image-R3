@@ -3,6 +3,7 @@
  * 一键回填原楼层槽位（直通同槽版本对比）、图片转 base64 以及副 API 轻量写词润色。
  */
 
+import type { BonusTagMeta } from '@/autoTag/bonusPresets';
 import { requestCompletion } from '@/api/client';
 import {
   extractStudioRecipeFromBlob,
@@ -1394,6 +1395,30 @@ export async function setStudioImageAsCharCover(
   return path;
 }
 
+export interface BonusFloorBackfillPayload {
+  rawPath: string;
+  character: string;
+  chatId: string | null;
+  floor: number;
+  swipeId: number;
+  bonus: BonusTagMeta;
+  prompt: string;
+  seed: number | null;
+  createdAt: number;
+  meta?: GenerationMeta;
+}
+
+type BonusFloorBackfillHook = (payload: BonusFloorBackfillPayload) => void;
+const bonusFloorBackfillHooks = new Set<BonusFloorBackfillHook>();
+
+/** 注册盲盒楼层回填实时通知钩子（供盲盒联动桥监听，零循环依赖）。 */
+export function addBonusFloorBackfillListener(listener: BonusFloorBackfillHook): () => void {
+  bonusFloorBackfillHooks.add(listener);
+  return () => {
+    bonusFloorBackfillHooks.delete(listener);
+  };
+}
+
 /** 一键将绘台精修成品回填为来源楼层槽位的新版本（保留历史，直通同槽 A/B 对比）。 */
 export async function writeStudioImageBackToFloor(
   anchor: StudioFloorAnchor,
@@ -1425,6 +1450,34 @@ export async function writeStudioImageBackToFloor(
     meta,
   );
   hydrateMessage(anchor.floor, ctx);
+
+  // 若回填目标是盲盒槽位（含 <bonus> 元数据），立即实时通知集邮册同步收入同款
+  const parsed = parseImageTagContent(tagText);
+  if (parsed.bonus && bonusFloorBackfillHooks.size > 0) {
+    const rawChar = (msg.name || ctx.name2 || '').trim();
+    const character =
+      rawChar && rawChar.toLowerCase() !== 'sillytavern system' ? rawChar : '未命名角色';
+    const payload: BonusFloorBackfillPayload = {
+      rawPath: saved.path,
+      character,
+      chatId: ctx.getCurrentChatId?.() ?? null,
+      floor: anchor.floor,
+      swipeId,
+      bonus: parsed.bonus,
+      prompt: tagText,
+      seed: typeof seed === 'number' ? seed : null,
+      createdAt: saved.createdAt || Date.now(),
+      ...(meta ? { meta } : {}),
+    };
+    for (const hook of bonusFloorBackfillHooks) {
+      try {
+        hook(payload);
+      } catch (error) {
+        console.warn('[柏宝绘] 盲盒回填通知集邮册钩子异常', error);
+      }
+    }
+  }
+
   return saved.path;
 }
 
