@@ -178,6 +178,8 @@ onBeforeUnmount(() => closeMenu());
   display: inline-flex;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
 .dm-capsule {
@@ -194,7 +196,8 @@ onBeforeUnmount(() => closeMenu());
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  max-width: 210px;
+  min-width: 0;
+  max-width: min(210px, 100%);
   transition:
     background var(--bbi-dur) var(--bbi-ease),
     border-color var(--bbi-dur) var(--bbi-ease),
@@ -403,7 +406,7 @@ onBeforeUnmount(() => closeMenu());
     display: none;
   }
   .dm-capsule {
-    max-width: 148px;
+    max-width: min(148px, 100%);
     height: 30px;
     padding: 0 9px;
     font-size: 12px;

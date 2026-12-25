@@ -378,6 +378,7 @@ const windowStyle = computed(() => {
 .bbi-head-actions {
   display: flex;
   gap: 8px;
+  flex: 0 0 auto;
 }
 .bbi-icon-btn {
   width: 36px;
@@ -547,5 +548,25 @@ const windowStyle = computed(() => {
     transition: opacity 0.16s var(--bbi-ease) 0.18s;
   }
   /* 窗口滑回底部要走完整 --bbi-dur,不被上面遮罩的短时长牵连(各自 transition 独立,这里仅强调) */
+}
+
+@media (max-width: 420px) {
+  .bbi-head {
+    padding: 4px 12px 10px;
+    gap: 6px;
+  }
+  .bbi-head-brand {
+    gap: 6px;
+  }
+  .bbi-brand-name {
+    font-size: 14.5px;
+  }
+  .bbi-head-actions {
+    gap: 6px;
+  }
+  .bbi-icon-btn {
+    width: 32px;
+    height: 32px;
+  }
 }
 </style>

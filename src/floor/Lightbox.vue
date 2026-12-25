@@ -498,9 +498,9 @@ async function onDeleteClick(): Promise<void> {
             aria-label="上一张"
             @click="goPrev"
           >
-            <Icon name="chevron" :size="15" class="bbi-lb-nav-icon is-prev" />
+            <Icon name="chevron" class="bbi-lb-nav-icon is-prev" />
           </button>
-          <span class="bbi-lb-counter">{{ currentIndex + 1 }} / {{ totalCount }}</span>
+          <span class="bbi-lb-counter">{{ currentIndex + 1 }}/{{ totalCount }}</span>
           <button
             class="bbi-lb-nav-btn"
             type="button"
@@ -509,7 +509,7 @@ async function onDeleteClick(): Promise<void> {
             aria-label="下一张"
             @click="goNext"
           >
-            <Icon name="chevron" :size="15" class="bbi-lb-nav-icon is-next" />
+            <Icon name="chevron" class="bbi-lb-nav-icon is-next" />
           </button>
         </div>
 
@@ -522,13 +522,13 @@ async function onDeleteClick(): Promise<void> {
             :aria-pressed="favorited"
             @click="onToggleFavorite"
           >
-            <Icon :name="favorited ? 'star-fill' : 'star'" :size="18" />
+            <Icon :name="favorited ? 'star-fill' : 'star'" />
           </button>
           <button class="bbi-lb-btn" type="button" title="导入绘台" @click="onSendToStudio">
-            <Icon name="send-studio" :size="18" />
+            <Icon name="send-studio" />
           </button>
           <button class="bbi-lb-btn" type="button" title="保存图片" @click="save">
-            <Icon name="download" :size="18" />
+            <Icon name="download" />
           </button>
           <button
             v-if="promptText"
@@ -537,7 +537,7 @@ async function onDeleteClick(): Promise<void> {
             title="复制提示词"
             @click="copyPrompt"
           >
-            <Icon name="copy" :size="18" />
+            <Icon name="copy" />
           </button>
           <button
             v-if="deletable"
@@ -547,10 +547,10 @@ async function onDeleteClick(): Promise<void> {
             title="删除这张图"
             @click="onDeleteClick"
           >
-            <Icon name="trash" :size="18" />
+            <Icon name="trash" />
           </button>
           <button class="bbi-lb-btn" type="button" title="关闭 (Esc)" @click="emit('close')">
-            <Icon name="close" :size="18" />
+            <Icon name="close" />
           </button>
         </div>
       </div>
@@ -598,29 +598,35 @@ async function onDeleteClick(): Promise<void> {
   /* 与 base.css 的遮罩同款:部分移动端 WebView 不认 inset/百分比链,显式给视口高 */
   height: 100vh;
   height: 100dvh;
+  box-sizing: border-box;
   z-index: 10050;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 16px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px));
   background: oklch(0 0 0 / 0.82);
   backdrop-filter: blur(6px);
 }
 
 .bbi-lightbox__bar {
   flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .bbi-lightbox__actions {
   margin-left: auto;
+  max-width: 100%;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  flex-shrink: 0;
 }
 
 .bbi-lb-nav {
@@ -647,6 +653,7 @@ async function onDeleteClick(): Promise<void> {
   border-radius: var(--bbi-radius-pill);
   background: transparent;
   color: inherit;
+  font-size: 15px;
   cursor: pointer;
   transition: background var(--bbi-dur) var(--bbi-ease);
 }
@@ -679,42 +686,19 @@ async function onDeleteClick(): Promise<void> {
   white-space: nowrap;
 }
 
-@media (max-width: 480px) {
-  .bbi-lightbox {
-    padding: 12px;
-  }
-  .bbi-lightbox__actions {
-    gap: 6px;
-  }
-  .bbi-lb-btn {
-    width: 35px;
-    height: 35px;
-  }
-  .bbi-lb-nav {
-    height: 35px;
-    padding: 0 3px;
-    gap: 1px;
-  }
-  .bbi-lb-nav-btn {
-    width: 27px;
-    height: 27px;
-  }
-  .bbi-lb-counter {
-    font-size: 12px;
-    padding: 0 3px;
-  }
-}
-
 .bbi-lb-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: 0 0 auto;
   width: 38px;
   height: 38px;
+  padding: 0;
   border: 1px solid oklch(1 0 0 / 0.18);
   border-radius: var(--bbi-radius-pill);
   background: oklch(1 0 0 / 0.1);
   color: oklch(1 0 0 / 0.92);
+  font-size: 18px;
   cursor: pointer;
   transition:
     background var(--bbi-dur) var(--bbi-ease),
@@ -736,6 +720,62 @@ async function onDeleteClick(): Promise<void> {
   color: #f6c453;
   border-color: oklch(0.84 0.14 85 / 0.55);
   background: oklch(0.84 0.14 85 / 0.16);
+}
+
+/* 响应式规则必须放在默认样式之后，避免被后置的 .bbi-lb-btn 声明覆盖；
+   精算手机窄屏尺寸让 6 钮 + 页码稳定单行收齐，同时配合 flex-wrap 在超极端字号/分屏下绝不挤出屏外。 */
+@media (max-width: 540px) {
+  .bbi-lightbox {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    gap: 10px;
+  }
+  .bbi-lightbox__bar {
+    gap: 6px;
+  }
+  .bbi-lightbox__actions {
+    gap: 5px;
+  }
+  .bbi-lb-btn {
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+  }
+  .bbi-lb-nav {
+    height: 32px;
+    padding: 0 2px;
+    gap: 0;
+  }
+  .bbi-lb-nav-btn {
+    width: 24px;
+    height: 24px;
+    font-size: 13px;
+  }
+  .bbi-lb-counter {
+    font-size: 11.5px;
+    padding: 0 2px;
+  }
+}
+
+@media (max-width: 365px) {
+  .bbi-lightbox__actions {
+    gap: 4px;
+  }
+  .bbi-lb-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 15px;
+  }
+  .bbi-lb-nav {
+    height: 30px;
+  }
+  .bbi-lb-nav-btn {
+    width: 22px;
+    height: 22px;
+  }
+  .bbi-lb-counter {
+    font-size: 11px;
+    padding: 0 1px;
+  }
 }
 
 /* 居中不用 justify-content/align-items:center:放大后图片比容器宽时,flex 居中
