@@ -1,18 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import {
+  BONUS_MANUAL_DRAW_PICK_OPTIONS,
   extractBonusCastFromEntries,
   listAllBonusCategories,
   listAllBonusPresets,
   type BonusCastMember,
   type BonusCategory,
   type BonusCategoryMeta,
+  type BonusManualDrawPick,
   type BonusPreset,
 } from '@/autoTag/bonusPresets';
 import BbiSelect from '@/components/BbiSelect.vue';
 import Icon from '@/components/Icon.vue';
 import ModalMask from '@/components/ModalMask.vue';
-import { resolveInitialBonusCast, saveBonusCastMemory } from '@/floor/bonusCastMemory';
+import {
+  resolveManualBonusDrawInitial,
+  saveManualBonusDrawMemory,
+} from '@/floor/bonusCastMemory';
 import { ensureBonusSettings, settings } from '@/state/settings';
 import type { CharTagEntry } from '@/state/charTags';
 
@@ -37,6 +42,7 @@ const emit = defineEmits<{
       category: BonusCategory | 'all';
       pickedPresets: BonusPreset[];
       castMembers: BonusCastMember[];
+      castPickMode: BonusManualDrawPick;
       useStoryMood: boolean;
       channelId: string;
     },
@@ -65,14 +71,43 @@ const expandedPickCats = ref<Set<string>>(new Set());
 const useStoryMood = ref(true);
 const channelId = ref(bonusCfg.channelId);
 
-// 自动提取角色库当前形象，并优先沿用本聊天上次手动开盒勾选记录
+// 自动提取角色库当前形象；手动开盒独立记忆名单与出镜方式，绝不反写覆盖全局设置
 const libraryCast = computed(() => extractBonusCastFromEntries(props.entries));
 const selectedNames = ref<string[]>([]);
 const customCast = ref<BonusCastMember[]>([]);
+const castPickMode = ref<BonusManualDrawPick>('all');
 const castFromMemory = ref(false);
 const customName = ref('');
 const customAppearance = ref('');
 const showAddCustom = ref(false);
+
+const castPickModeSel = computed<string>({
+  get: () => castPickMode.value,
+  set: v => {
+    castPickMode.value = (
+      v === 'ai_pick' || v === 'random_1_2' || v === 'random_1' || v === 'random_2' ? v : 'all'
+    ) as BonusManualDrawPick;
+  },
+});
+
+const castPickHint = computed(() => {
+  if (!finalCast.value.length) {
+    return `当前未勾选任何角色：提交时将默认以「${props.userName || '玩家主控'}」（U）保底出镜，绝不拉取未选 NPC。`;
+  }
+  if (finalCast.value.length === 1 || castPickMode.value === 'all') {
+    return '手动生成时，仅所选人物会出现在本轮盲盒中。';
+  }
+  if (castPickMode.value === 'ai_pick') {
+    return '手动生成时，每张盲盒根据勾选范围由 AI 结合提示词随机挑选出镜人物（仅对手动开盒生效，不覆盖全局设置）。';
+  }
+  if (castPickMode.value === 'random_1_2') {
+    return '手动生成时，每张盲盒将从所选人物中随机抽取 1～2 位出镜（仅对手动开盒生效，不覆盖全局设置）。';
+  }
+  if (castPickMode.value === 'random_1') {
+    return '手动生成时，每张盲盒将从所选人物中随机抽取 1 位出镜（仅对手动开盒生效，不覆盖全局设置）。';
+  }
+  return '手动生成时，每张盲盒将从所选人物中随机抽取 2 位同框出镜（仅对手动开盒生效，不覆盖全局设置）。';
+});
 
 const categories = computed<BonusCategoryMeta[]>(() => listAllBonusCategories(bonusCfg));
 const allPresets = computed(() => listAllBonusPresets(bonusCfg));
@@ -221,30 +256,33 @@ function togglePickPreset(id: string): void {
 function submit(): void {
   if (!canSubmit.value) return;
   normalizeCount();
-  // 记住本次选中的人物与临时加人，下一次同聊天打开直接沿用
-  saveBonusCastMemory(props.chatKey || 'default', selectedNames.value, customCast.value);
+  // 仅写入「楼层手动开盒」独立记忆，严禁反写覆盖设置页全局名单与自动逻辑
+  saveManualBonusDrawMemory(props.chatKey || 'default', selectedNames.value, customCast.value, castPickMode.value);
   emit('submit', {
     drawMode: drawMode.value,
     count: count.value,
     category: category.value,
     pickedPresets: pickedPresetObjs.value,
     castMembers: finalCast.value,
+    castPickMode: castPickMode.value,
     useStoryMood: useStoryMood.value,
     channelId: channelId.value,
   });
 }
 
 onMounted(() => {
-  const initial = resolveInitialBonusCast({
+  const initial = resolveManualBonusDrawInitial({
     chatKey: props.chatKey || 'default',
     libraryCast: libraryCast.value,
     charName: props.charName,
     userName: props.userName,
     floorText: props.floorText,
-    autoMatchFloor: bonusCfg.castMode !== 'manual',
+    globalCastMode: bonusCfg.castMode,
+    globalPickMode: bonusCfg.manualCastPick,
   });
   selectedNames.value = initial.selectedNames;
   customCast.value = initial.customCast;
+  castPickMode.value = initial.castPickMode;
   castFromMemory.value = initial.fromMemory;
   if (props.initialPresetId) {
     const matched = allPresets.value.find(p => p.id === props.initialPresetId);
@@ -274,11 +312,11 @@ onMounted(() => {
       </div>
 
       <div class="bbi-modal-body bbi-bonus-modal__body">
-        <!-- 1. 参演人物（严格所见即所得白名单：与设置页双向同步，新入库 NPC 默认不勾选，全空时以 U 保底） -->
+        <!-- 1. 参演人物（楼层手动开盒独立记忆与出镜方式，绝不反写覆盖全局设置，全空时以 U 保底） -->
         <section class="bbi-bm-section">
           <div class="bbi-bm-head">
             <span class="bbi-bm-label">
-              参演人物（{{ finalCast.length ? `${finalCast.length} 位` : '默认 U 保底' }}<span v-if="castFromMemory" class="bbi-bm-mem-tag"> · 已记住</span>）
+              参演人物（{{ finalCast.length ? `${finalCast.length} 位` : '默认 U 保底' }}<span v-if="castFromMemory" class="bbi-bm-mem-tag"> · 已记住手动设置</span>）
             </span>
             <div class="bbi-bm-mini-ops">
               <button
@@ -315,11 +353,18 @@ onMounted(() => {
               <button type="button" class="bbi-bm-chip-x" title="移除" @click="removeCustomChar(idx)">×</button>
             </span>
           </div>
-          <p v-if="!finalCast.length" class="bbi-bm-hint">
-            当前未勾选任何角色：提交时将默认以「{{ userName || '玩家主控' }}」（U）保底出镜，绝不拉取未选 NPC。
-          </p>
-          <p v-else class="bbi-bm-hint">
-            严格所见即所得：仅上方高亮人物会出现在本轮盲盒中，新入库 NPC 默认不勾选。
+
+          <div v-if="finalCast.length >= 2" class="bbi-bm-chan-row bbi-bm-pick-row">
+            <span class="bbi-bm-sub">出镜方式</span>
+            <BbiSelect
+              v-model="castPickModeSel"
+              :options="BONUS_MANUAL_DRAW_PICK_OPTIONS"
+              aria-label="手动开盒出镜方式"
+            />
+          </div>
+
+          <p class="bbi-bm-hint">
+            {{ castPickHint }}
           </p>
 
           <div v-if="showAddCustom" class="bbi-bm-add-box">
@@ -799,6 +844,10 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+.bbi-bm-pick-row {
+  padding-top: 6px;
+  border-top: 1px dashed var(--bbi-line);
 }
 .bbi-bm-chan-row :deep(.bbi-select-box) {
   width: 180px;

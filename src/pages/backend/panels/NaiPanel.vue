@@ -2791,8 +2791,18 @@ async function executeBackupImport(
         </section>
 
         <footer class="bbi-modal-foot">
-          <span v-if="plan.id === active.id" class="plan-current"><Icon name="check" :size="13" /> 当前方案</span>
-          <button v-else class="bbi-btn" type="button" @click="switchTo(plan)">设为当前方案</button>
+          <template v-if="editingOtherKind">
+            <span v-if="activeOtherPlanOf(editingOtherKind)?.id === plan.id" class="plan-current">
+              <Icon name="check" :size="13" /> 当前启用
+            </span>
+            <button v-else class="bbi-btn" type="button" @click="switchOtherPlanTo(editingOtherKind, plan)">
+              设为当前启用
+            </button>
+          </template>
+          <template v-else>
+            <span v-if="plan.id === active.id" class="plan-current"><Icon name="check" :size="13" /> 当前方案</span>
+            <button v-else class="bbi-btn" type="button" @click="switchTo(plan)">设为当前方案</button>
+          </template>
           <span class="bbi-modal-foot-spacer"></span>
           <button class="bbi-btn bbi-btn-primary" type="button" @click="closePlan">完成</button>
         </footer>

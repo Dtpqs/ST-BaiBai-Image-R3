@@ -89,6 +89,7 @@ export function openBonusDrawModal(floor: number, opts: OpenBonusDrawOptions = {
             count: payload.count,
             category: payload.category,
             castMembers: payload.castMembers,
+            castPickMode: payload.castPickMode,
             useStoryMood: payload.useStoryMood,
             channelId: payload.channelId || undefined,
             auto: false,

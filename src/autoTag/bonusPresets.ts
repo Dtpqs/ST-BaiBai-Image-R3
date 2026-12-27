@@ -23,13 +23,23 @@ export type BonusCategory = BonusBuiltinCategory | (string & {});
 export type BonusTriggerMode = 'off' | 'random' | 'always';
 export type BonusApiMode = 'same_round' | 'separate_round';
 export type BonusDedupeMode = 'global' | 'character' | 'recent';
-/** 盲盒参演选人模式：auto=AI 智能选人（自动同步角色库、按剧情自然挑人） | manual=所见即所得（严格白名单 + 可选所选随机） */
+/** 盲盒参演选人模式：auto=AI 智能选人（在勾选名单范围内按剧情与题材自由挑选） | manual=手动勾选（严格白名单 + 精确出镜方式） */
 export type BonusCastMode = 'auto' | 'manual';
-/** 所见即所得模式下的出镜方式：全部同框 / 所选随机 1～2 人 / 所选随机 1 人 / 所选随机 2 人 */
+/** 全局手动勾选模式下的出镜方式：全部同框 / 所选随机 1～2 人 / 所选随机 1 人 / 所选随机 2 人 */
 export type BonusManualCastPick = 'all' | 'random_1_2' | 'random_1' | 'random_2';
+/** 楼层手动开盒弹窗的出镜方式：额外包含 ai_pick（所选随机出镜：每张根据勾选范围由 AI 结合提示词自由挑选） */
+export type BonusManualDrawPick = BonusManualCastPick | 'ai_pick';
 
 export const BONUS_MANUAL_CAST_PICK_OPTIONS: Array<{ value: BonusManualCastPick; label: string }> = [
   { value: 'all', label: '所选全部出镜' },
+  { value: 'random_1_2', label: '所选随机 1～2 人' },
+  { value: 'random_1', label: '所选随机 1 人' },
+  { value: 'random_2', label: '所选随机 2 人' },
+];
+
+export const BONUS_MANUAL_DRAW_PICK_OPTIONS: Array<{ value: BonusManualDrawPick; label: string }> = [
+  { value: 'all', label: '所选全部出镜' },
+  { value: 'ai_pick', label: '所选随机出镜' },
   { value: 'random_1_2', label: '所选随机 1～2 人' },
   { value: 'random_1', label: '所选随机 1 人' },
   { value: 'random_2', label: '所选随机 2 人' },
@@ -167,9 +177,9 @@ export interface BonusSettings {
   channelId: string;
   /** 随机保底去重策略：全局库不重复 / 角色库不重复 / 近期轻量避重 */
   dedupeMode: BonusDedupeMode;
-  /** 参演选人模式：auto=AI 智能选人 | manual=所见即所得手动名单 */
+  /** 参演选人模式：auto=AI 智能选人 | manual=手动勾选 */
   castMode: BonusCastMode;
-  /** 所见即所得模式下的出镜方式：全部出镜 / 所选随机 1～2 人 / 所选随机 1 人 / 所选随机 2 人 */
+  /** 手动勾选模式下的出镜方式：全部出镜 / 所选随机 1～2 人 / 所选随机 1 人 / 所选随机 2 人 */
   manualCastPick: BonusManualCastPick;
   /** 全局本轮已开/已抽盲盒 ID（独立文件仓持久化，不进词库备份） */
   drawnGlobalIds: string[];
@@ -1717,10 +1727,84 @@ export function extractBonusCastFromEntries(
   return out;
 }
 
+function dedupeCastMembers(groups: readonly (readonly BonusCastMember[])[]): BonusCastMember[] {
+  const seen = new Set<string>();
+  const out: BonusCastMember[] = [];
+  for (const group of groups) {
+    for (const member of group) {
+      const key = member.name.trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(member);
+    }
+  }
+  return out;
+}
+
+function arePerSlotCastsDifferent(perPresetCast?: readonly (readonly BonusCastMember[])[]): boolean {
+  if (!perPresetCast || perPresetCast.length <= 1) return false;
+  const sig = (list: readonly BonusCastMember[]) =>
+    list
+      .map(c => c.name.trim())
+      .filter(Boolean)
+      .join('\u0000');
+  const first = sig(perPresetCast[0]);
+  return perPresetCast.some(list => sig(list) !== first);
+}
+
+function buildSampleTagPrefix(memberCount: number): string {
+  if (memberCount <= 1) return '((detailed editorial composition)), ...';
+  if (memberCount === 2) return '2people, interactive composition, ((detailed editorial composition)), ...';
+  return `${memberCount}people, group composition, ((detailed editorial composition)), ...`;
+}
+
+function buildSampleCharactersForSlot(
+  members: readonly BonusCastMember[],
+  nlOn: boolean,
+  strictExactAll: boolean,
+  slotIndex = 0,
+): Array<{ name: string; tag: string; nl?: string }> {
+  let targets: readonly BonusCastMember[];
+  if (strictExactAll) {
+    targets = members;
+  } else if (members.length <= 1) {
+    targets = members;
+  } else {
+    // AI 自由挑人（含勾选范围内「所选随机出镜」）：按张轮换示范 1～2 位不同角色，避免锚定首位单人也不强塞全员
+    const start = (slotIndex * 2) % members.length;
+    const count = slotIndex % 2 === 0 ? 2 : 1;
+    const picked: BonusCastMember[] = [];
+    for (let k = 0; k < count && picked.length < members.length; k++) {
+      const m = members[(start + k) % members.length];
+      if (!picked.some(x => x.name === m.name)) picked.push(m);
+    }
+    targets = picked;
+  }
+  if (!targets.length) {
+    return [
+      {
+        name: '角色名',
+        tag: 'girl/boy, fixed core appearance, themed outfit/accessories and pose, ...',
+        ...(nlOn ? { nl: 'Concise English appearance, outfit, accessories and pose.' } : {}),
+      },
+    ];
+  }
+  return targets.map((member, idx) => ({
+    name: member.name,
+    tag:
+      idx === 0
+        ? 'girl/boy, fixed core appearance from profile, themed outfit/accessories and pose, ...'
+        : 'girl/boy, fixed core appearance from profile, themed outfit/accessories and interactive pose, ...',
+    ...(nlOn ? { nl: 'Concise English appearance, outfit, accessories and pose.' } : {}),
+  }));
+}
+
 function formatCastBlock(
   cast: readonly BonusCastMember[],
   hasAuRestyle: boolean,
   strictWhitelist = true,
+  hasPerSlotDiff = false,
+  aiPickFromWhitelist = false,
 ): string {
   if (!cast.length) {
     return strictWhitelist
@@ -1743,16 +1827,32 @@ function formatCastBlock(
     ? '标记为【需换装/形态变身】的特典，必须严格保留上述角色的同人身份、性别、发色发型、瞳色、肤色与标志特征，但**剥离其“原常服”**，彻底替换为该特典题材对应的精美服装/变身形态，并按题材自然搭配耳饰、发饰、围巾、披肩、手套或按需头饰等层次细节（未明确要求戴帽子的题材请保留角色自然发型，勿千篇一律扣帽子）；未标记换装的特典则保留其当前着装并按画报媒介微调细节。'
     : '严格保留上述角色的固定核心外貌与原常服，围绕特典媒介风格精修构图、姿态、材质与光影。';
   if (!strictWhitelist) {
-    return `【可选参演角色档案（已从柏宝绘角色库同步）】\n${lines.join('\n')}\n（选人规则：请结合本楼剧情与人物关系，从中挑选最契合本轮特典题材的 1～3 位核心角色出镜，不必强行塞入全员大合照。${outfitRule}）`;
+    return `【可选参演角色档案（已从柏宝绘角色库同步）】\n${lines.join('\n')}\n（选人规则：请结合本楼剧情与人物关系，从中挑选最契合本轮特典题材的 1～3 位核心角色出镜，可按氛围灵活安排单人特写或双人/多人互动，不必千篇一律只画第一位，也不必强行塞入全员大合照。${outfitRule}）`;
   }
-  return `【本轮特典唯一允许出镜人物（严格白名单，共 ${cast.length} 位）】\n${lines.join('\n')}\n（严格白名单铁律：本轮特典**只允许上述名单内的角色出镜**，严禁把角色库里未列入此名单的其他角色、本楼过场配角或路人 NPC 拉入画面！${outfitRule}）`;
+  if (aiPickFromWhitelist && cast.length >= 2) {
+    return `【本轮特典严格允许出镜范围（共 ${cast.length} 位 · 勾选范围内 AI 自由挑选）】\n${lines.join('\n')}\n（范围与选人铁律：本轮特典**只允许从上述勾选名单内挑选出镜人物**，严禁把角色库里未列入此名单或已取消勾选的角色、本楼过场配角或路人 NPC 拉入画面！同时，**每张盲盒请独立根据该张特典的提示词题材与本楼剧情氛围，从上述范围中自由挑选最契合的 1～3 位角色出镜**（可单人特写、双人互动或多人同框，不必强行全员同框；多张盲盒请尽量错开人选，不要每张都只画第一位）。${outfitRule}）`;
+  }
+  if (hasPerSlotDiff) {
+    return `【本轮特典唯一允许出镜人物（严格白名单，共 ${cast.length} 位）】\n${lines.join('\n')}\n（逐张严格出镜铁律：每张特典的精确必出名单已在下方各条特典里逐一指定！每张画面必须**恰好画齐**该条指定的全部角色——指定 1 位即单人特写，指定 2 位及以上必须全员同框互动、Base 写准对应总人数且 characters 数组缺一不可，即使题材描述为单数口吻也不得只画 1 人或漏画任何指定成员；严禁把角色库里未列入此名单的其他角色、本楼过场配角或路人 NPC 拉入画面！${outfitRule}）`;
+  }
+  if (cast.length >= 2) {
+    return `【本轮特典唯一允许出镜人物（严格白名单，共 ${cast.length} 位）】\n${lines.join('\n')}\n（全员必出同框铁律：本轮每张特典**必须让上述全部 ${cast.length} 位角色共同同框出镜**——Base(tag) 必须准确写明对应总人数，characters 数组必须恰好包含这 ${cast.length} 位角色、缺一不可！即使特典题材原文为单数口吻，也必须自然编排这 ${cast.length} 位的同框互动与站位构图，严禁偷懒只画 1 人或漏掉任何一位，同时严禁把角色库里未列入此名单的其他角色、本楼过场配角或路人 NPC 拉入画面！${outfitRule}）`;
+  }
+  return `【本轮特典唯一允许出镜人物（严格白名单，共 1 位）】\n${lines.join('\n')}\n（严格白名单铁律：本轮特典**必须且仅允许上述「${cast[0].name}」单人出镜**，严禁把角色库里未列入此名单的其他角色、本楼过场配角或路人 NPC 拉入画面！${outfitRule}）`;
 }
 
 /* ============ 双轨副 API 提示词组装 ============ */
 
 function formatRolledPresetList(
   presets: readonly BonusPreset[],
-  opts: { castNames?: readonly string[]; rng?: () => number; cfg?: BonusSettings | null } = {},
+  opts: {
+    castNames?: readonly string[];
+    perPresetCast?: readonly (readonly BonusCastMember[])[];
+    strictWhitelist?: boolean;
+    aiPickFromWhitelist?: boolean;
+    rng?: () => number;
+    cfg?: BonusSettings | null;
+  } = {},
 ): string {
   return presets
     .map((p, idx) => {
@@ -1763,18 +1863,37 @@ function formatRolledPresetList(
           : p.orientation === 'landscape'
             ? '固定建议横屏(landscape)'
             : '按构图与人数自选横竖(portrait 或 landscape)';
+      const slotCast = opts.perPresetCast?.[idx];
+      const slotNames =
+        slotCast && slotCast.length
+          ? slotCast.map(c => c.name).filter(Boolean)
+          : (opts.castNames?.filter(Boolean) ?? []);
+      let castDirective = '';
+      if (opts.strictWhitelist && slotNames.length) {
+        if (opts.aiPickFromWhitelist && slotNames.length >= 2) {
+          castDirective = `\n本张出镜范围（请由 AI 根据本题材提示词与剧情从以下勾选范围中自由挑选 1～3 位，严禁越界）：${slotNames
+            .map(n => `「${n}」`)
+            .join('、')}`;
+        } else {
+          castDirective =
+            slotNames.length === 1
+              ? `\n本张必出人物（严格 1 位单人）：「${slotNames[0]}」`
+              : `\n本张必出人物（严格 ${slotNames.length} 位必须全部同框，characters 须恰好写齐这 ${slotNames.length} 位，缺一不可）：${slotNames
+                  .map(n => `「${n}」`)
+                  .join('、')}`;
+        }
+      }
       let extraDirective = '';
       if (p.id === 'bn_fluffy_animal') {
-        const names = opts.castNames?.filter(Boolean) ?? [];
-        const speciesCount = Math.max(2, names.length);
+        const speciesCount = Math.max(2, slotNames.length);
         const assigned = rollFluffyAnimalSpecies(speciesCount, opts.rng);
-        const mapping = names.length
-          ? names.map((n, i) => `${n} → ${assigned[i % assigned.length]}`).join('；')
+        const mapping = slotNames.length
+          ? slotNames.map((n, i) => `${n} → ${assigned[i % assigned.length]}`).join('；')
           : assigned.map((s, i) => `角色${i + 1} → ${s}`).join('；');
         extraDirective = `\n本轮随机动物抽签（请按此物种变身并结合角色发色瞳色与神态保留辨识度）：${mapping}`;
       }
       const catLabel = getBonusCategoryLabel(opts.cfg, p.category);
-      return `特典 ${idx + 1}｜id="${p.id}"｜名称「${p.name}」｜类型:${catLabel}｜${restyleTag}｜${orientHint}\n指令：${p.prompt}${extraDirective}`;
+      return `特典 ${idx + 1}｜id="${p.id}"｜名称「${p.name}」｜类型:${catLabel}｜${restyleTag}｜${orientHint}\n指令：${p.prompt}${castDirective}${extraDirective}`;
     })
     .join('\n\n');
 }
@@ -1833,30 +1952,52 @@ export function buildSameRoundBonusInstruction(
     nlOn: boolean;
     naiCharPrompts: boolean;
     cfg?: BonusSettings | null;
-    /** 本轮特典严格出镜白名单（所见即所得，严禁把名单外的角色库/正文 NPC 拉入特典画面） */
+    /** 本轮特典严格出镜白名单（兼容单份名单传入，自动展开给每张特典） */
     cast?: readonly BonusCastMember[];
+    /** 逐张特典精确必出名单（支持多张随机轮换不同人物；传入时优先于 cast） */
+    perPresetCast?: readonly (readonly BonusCastMember[])[];
+    /** true=勾选范围内由 AI 根据剧情与各特典提示词自由挑选（不强迫全员同框，严禁画出名单外角色） */
+    aiPickFromWhitelist?: boolean;
+    /** 当前全局选人模式（用于未传白名单时明示 AI 智能选人独立规则） */
+    castMode?: BonusCastMode;
     /** 本轮正文是否处于 NAI 漫画分镜导演模式（仅用于精准提醒作用域隔离，绝不削弱正文分镜要求） */
     comicDirectorActive?: boolean;
   },
 ): string {
   if (!rolledPresets.length) return '';
-  const charFieldHint = opts.naiCharPrompts
-    ? `"characters":[{"name":"角色名","tag":"girl/boy + 固定外貌 + 特典造型与配饰"${opts.nlOn ? ',"nl":"English concise sentence"' : ''}}]`
-    : '';
-  const sampleItems = rolledPresets.map((p, i) =>
-    `{${[
-      `"presetId":"${p.id}"`,
-      `"title":"${p.name}"`,
-      `"note":"一句10~22字精致中文画册题记"`,
-      `"size":"${p.orientation === 'landscape' ? 'landscape' : 'portrait'}"`,
-      `"tag":"第${i + 1}张特典的精美高权重英文生图提示词"`,
-      opts.nlOn ? `"nl":"Concise vivid English visual sentence"` : '',
-      `"negative":""`,
-      charFieldHint,
-    ]
-      .filter(Boolean)
-      .join(',')}}`,
-  );
+
+  const resolvedPerPresetCast: BonusCastMember[][] | undefined =
+    opts.perPresetCast && opts.perPresetCast.some(list => list.length > 0)
+      ? rolledPresets.map((_, i) => [...(opts.perPresetCast![i] ?? opts.perPresetCast![0] ?? [])])
+      : opts.cast && opts.cast.length
+        ? rolledPresets.map(() => [...opts.cast!])
+        : undefined;
+  const allCastList = resolvedPerPresetCast ? dedupeCastMembers(resolvedPerPresetCast) : [];
+  const strictWhitelist = allCastList.length > 0;
+  const aiPickFromWhitelist = Boolean(opts.aiPickFromWhitelist && strictWhitelist);
+  const strictExactAll = strictWhitelist && !aiPickFromWhitelist;
+  const hasPerSlotDiff = !aiPickFromWhitelist && arePerSlotCastsDifferent(resolvedPerPresetCast);
+
+  const sampleItems = rolledPresets.map((p, i) => {
+    const slotCast = resolvedPerPresetCast?.[i] ?? [];
+    const sampleObj: Record<string, unknown> = {
+      presetId: p.id,
+      title: p.name,
+      note: '一句10~22字精致中文画册题记',
+      size: p.orientation === 'landscape' ? 'landscape' : 'portrait',
+      tag: strictExactAll
+        ? `第${i + 1}张特典(${slotCast.length}人)的精美高权重英文生图提示词`
+        : `第${i + 1}张特典的精美高权重英文生图提示词`,
+      ...(opts.nlOn ? { nl: 'Concise vivid English visual sentence' } : {}),
+      negative: '',
+      ...(opts.naiCharPrompts
+        ? {
+            characters: buildSampleCharactersForSlot(slotCast, opts.nlOn, strictExactAll, i),
+          }
+        : {}),
+    };
+    return JSON.stringify(sampleObj);
+  });
 
   const hasSingleFrameBonus = rolledPresets.some(p => !isMultiPanelBonusPreset(p));
   const comicScopeNote =
@@ -1864,16 +2005,32 @@ export function buildSameRoundBonusInstruction(
       ? '（作用域隔离提醒：本轮仅正文 "images" 执行漫画分镜；"bonus" 中凡未注明多格连拍/剪贴簿的样式一律写为完整单幅画集插画，勿向这些单幅 bonus 写入 comic / multiple panels / multiple views 等分格词。）'
       : '';
 
-  const castList = opts.cast ?? [];
-  const castNames = castList.map(c => c.name).filter(Boolean);
-  const castWhitelistRule = castList.length
-    ? `5. 【本轮特典严格出镜白名单（共 ${castList.length} 位）】本轮 "bonus" **只允许以下人物出镜**：${castList
-        .map(c => (c.appearanceTag && c.appearanceTag !== c.name ? `「${c.name}」` : `「${c.name}」`))
-        .join('、')}。严禁从上方【角色固定外貌库】或本楼正文中把名单之外的任何配角、反派或路人 NPC 拉入 "bonus" 画面（正文 "images" 仍按剧情正常选人，不受此限）。${castList
-        .filter(c => c.appearanceTag && c.appearanceTag !== c.name)
-        .map(c => `（参考：${c.name} = ${c.appearanceTag}）`)
-        .join('')}`
-    : '';
+  const castNames = allCastList.map(c => c.name).filter(Boolean);
+  const castRefNotes = allCastList
+    .filter(c => (c.appearanceTag && c.appearanceTag !== c.name) || c.fandomTag)
+    .map(c => {
+      const desc = [c.fandomTag, c.appearanceTag].filter(Boolean).join(', ');
+      return `（参考：${c.name} = ${desc}）`;
+    })
+    .join('');
+
+  const castRule = strictWhitelist
+    ? aiPickFromWhitelist && allCastList.length >= 2
+      ? `5. 【本轮特典严格允许出镜范围（共 ${allCastList.length} 位 · 勾选范围内 AI 自由挑选）】本轮 "bonus" **只允许从以下人物范围中挑选出镜**：${allCastList
+          .map(c => `「${c.name}」`)
+          .join('、')}。每张特典请独立结合本题材提示词与本楼剧情氛围，从中自由挑选最契合的 1～3 位角色出镜（可单人特写、双人互动或多人同框，不必强塞全员，多张尽量错开人选），且不受正文导演模式的单人/视角锁死约束；严禁从上方【角色固定外貌库】或本楼正文中把名单之外或已取消勾选的任何配角、反派或路人 NPC 拉入 "bonus" 画面（正文 "images" 仍按剧情正常选人，不受此限）。${castRefNotes}`
+      : hasPerSlotDiff
+        ? `5. 【本轮特典严格出镜白名单（共 ${allCastList.length} 位）】本轮 "bonus" **只允许以下人物出镜**：${allCastList
+            .map(c => `「${c.name}」`)
+            .join('、')}，且每张特典的具体必出名单已在下方逐条指定——每张必须**恰好画齐**该条指定的全部角色（指定 2 位及以上必须全员同框、characters 数组缺一不可，严禁只画 1 人或漏画）；严禁从上方【角色固定外貌库】或本楼正文中把名单之外的任何配角、反派或路人 NPC 拉入 "bonus" 画面（正文 "images" 仍按剧情正常选人，不受此限）。${castRefNotes}`
+        : allCastList.length >= 2
+          ? `5. 【本轮特典严格出镜白名单（共 ${allCastList.length} 位）】本轮 "bonus" **只允许以下人物出镜，且每张都必须让这 ${allCastList.length} 位全部同框出镜**（Base 须写明对应总人数、characters 数组必须恰好包含这 ${allCastList.length} 位、缺一不可，即使题材描述为单数口吻也不得只画 1 人）：${allCastList
+              .map(c => `「${c.name}」`)
+              .join('、')}。严禁从上方【角色固定外貌库】或本楼正文中把名单之外的任何配角、反派或路人 NPC 拉入 "bonus" 画面（正文 "images" 仍按剧情正常选人，不受此限）。${castRefNotes}`
+          : `5. 【本轮特典严格出镜白名单（共 1 位）】本轮 "bonus" **必须且只允许以下人物单人出镜**：${allCastList
+              .map(c => `「${c.name}」`)
+              .join('、')}。严禁从上方【角色固定外貌库】或本楼正文中把名单之外的任何配角、反派或路人 NPC 拉入 "bonus" 画面（正文 "images" 仍按剧情正常选人，不受此限）。${castRefNotes}`
+    : `5. 【本轮特典 AI 智能选人规则】请结合本楼剧情互动与人物关系，从上方角色库与核心人物中自然挑选最契合各特典题材的 1～3 位角色出镜（可单人特写也可双人/多人互动，不必强塞全员大合照），且 "bonus" 选人不受正文导演模式的单人/视角锁死约束（正文 "images" 仍 100% 严格遵循主规则与当前导演模式）。`;
 
   return [
     `【附加任务：画集特典盲盒（共 ${rolledPresets.length} 张，与正文插画完全独立）】`,
@@ -1884,9 +2041,15 @@ export function buildSameRoundBonusInstruction(
     `2. 对标记为「需换装/形态变身」的特典：必须锁定角色库中的核心辨识度（同人身份、发色发型、瞳色、标志特征），**彻底替换掉原常服**为该特典的精美造型/变身形态，并按题材自然搭配契合的配饰（如耳饰、发饰、围巾、披肩、手套等；未要求戴帽子的题材保持自然发型，勿强行戴帽）。`,
     `3. 提示词采用精细英文长短句结合 NAI 权重语法（如 ((...))、1.3::...::），细节刻画构图、材质、光影与氛围；**严禁宽泛 warm colors（防偏黄）、严禁 split screen / white border、严禁商业商标文字**。`,
     `4. "note" 为 10~22 字优雅克制的中文诗意短题记，像实体特典明信片底部的留白寄语或文学氛围句；**严禁写成画面说明书或直白复述衣着/肢体变形描写**（禁止出现“长袍化作……”“发丝变成……”“额角长出……”等直白白描），应聚焦意境、情绪或羁绊。`,
-    ...(castWhitelistRule ? [castWhitelistRule] : []),
+    castRule,
     '',
-    formatRolledPresetList(rolledPresets, { castNames, cfg: opts.cfg }),
+    formatRolledPresetList(rolledPresets, {
+      castNames,
+      perPresetCast: resolvedPerPresetCast,
+      strictWhitelist,
+      aiPickFromWhitelist,
+      cfg: opts.cfg,
+    }),
   ].join('\n');
 }
 
@@ -1896,10 +2059,14 @@ export function buildSameRoundBonusInstruction(
 export function buildSeparateBonusMessages(params: {
   presets: readonly BonusPreset[];
   cast: readonly BonusCastMember[];
+  /** 逐张特典精确必出名单（支持多张随机轮换不同人物；传入时优先于 cast 决定每张示例与逐条要求） */
+  perPresetCast?: readonly (readonly BonusCastMember[])[];
   storyExcerpt?: string;
   useStoryMood?: boolean;
-  /** true=严格白名单（手动名单/楼层开盒默认）；false=AI 智能选人（从角色库按剧情自然挑选） */
+  /** true=严格白名单（手动勾选/楼层开盒/已过滤名单）；false=全库 AI 智能选人 */
   strictCastWhitelist?: boolean;
+  /** true=在严格白名单范围内由 AI 根据每张盲盒提示词自由挑选出镜人物（不强迫全员同框，严禁画出名单外角色） */
+  aiPickFromWhitelist?: boolean;
   nlOn: boolean;
   naiCharPrompts: boolean;
   lockedSize: Orientation | null;
@@ -1909,9 +2076,11 @@ export function buildSeparateBonusMessages(params: {
   const {
     presets,
     cast,
+    perPresetCast,
     storyExcerpt,
     useStoryMood,
     strictCastWhitelist = true,
+    aiPickFromWhitelist = false,
     nlOn,
     naiCharPrompts,
     lockedSize,
@@ -1919,27 +2088,39 @@ export function buildSeparateBonusMessages(params: {
     cfg,
   } = params;
   const hasAu = presets.some(p => p.restyleOutfit);
+  const effectiveAiPickFromWhitelist = Boolean(strictCastWhitelist && aiPickFromWhitelist);
+  const strictExactAll = strictCastWhitelist && !effectiveAiPickFromWhitelist;
+  const resolvedPerPresetCast: BonusCastMember[][] | undefined =
+    strictCastWhitelist && perPresetCast && perPresetCast.some(list => list.length > 0)
+      ? presets.map((_, i) => [...(perPresetCast[i] ?? perPresetCast[0] ?? cast)])
+      : strictCastWhitelist && cast.length > 0
+        ? presets.map(() => [...cast])
+        : undefined;
+  const effectiveCastBlockList = resolvedPerPresetCast
+    ? dedupeCastMembers(resolvedPerPresetCast)
+    : cast;
+  const hasPerSlotDiff = strictExactAll && arePerSlotCastsDifferent(resolvedPerPresetCast);
+
   const sampleBonus = {
-    bonus: presets.map(p => ({
-      presetId: p.id,
-      title: p.name,
-      note: '一句10~22字克制优雅的中文画册短题记',
-      size: lockedSize ?? (p.orientation === 'landscape' ? 'landscape' : 'portrait'),
-      tag: '((detailed editorial composition)), ...',
-      ...(nlOn ? { nl: 'A vivid concise English description of the bonus artwork.' } : {}),
-      negative: '',
-      ...(naiCharPrompts
-        ? {
-            characters: [
-              {
-                name: cast[0]?.name || '角色名',
-                tag: 'girl, long silver hair, blue eyes, layered outfit and delicate accessories, ...',
-                ...(nlOn ? { nl: 'Concise English appearance, outfit, accessories and pose.' } : {}),
-              },
-            ],
-          }
-        : {}),
-    })),
+    bonus: presets.map((p, idx) => {
+      const slotCast = resolvedPerPresetCast?.[idx] ?? cast;
+      return {
+        presetId: p.id,
+        title: p.name,
+        note: '一句10~22字克制优雅的中文画册短题记',
+        size: lockedSize ?? (p.orientation === 'landscape' ? 'landscape' : 'portrait'),
+        tag: strictExactAll
+          ? buildSampleTagPrefix(slotCast.length)
+          : '((detailed editorial composition)), ...',
+        ...(nlOn ? { nl: 'A vivid concise English description of the bonus artwork.' } : {}),
+        negative: '',
+        ...(naiCharPrompts
+          ? {
+              characters: buildSampleCharactersForSlot(slotCast, nlOn, strictExactAll, idx),
+            }
+          : {}),
+      };
+    }),
   };
 
   const sizeRule = lockedSize
@@ -1947,7 +2128,9 @@ export function buildSeparateBonusMessages(params: {
     : 'size 须遵守各特典标注的「固定建议横屏/竖屏」；标注为「按构图自选横竖」的则依据人数与构图自由填写 "portrait" 或 "landscape"。';
 
   const charRule = naiCharPrompts
-    ? 'NAI 4.5/V5 结构：Base(tag) 写人数总纲（如 1girl / 1boy, 1girl / 2boys）、构图、媒介风格、背景与光影；每个参演角色的发色、瞳色、标志特征、特典换装与配饰/形态及个人动作表情放进各自的 characters[].tag（首词用 girl/boy 而非 1girl/1boy，同人身份 tag 放最前），严禁混写进 Base。'
+    ? strictExactAll
+      ? 'NAI 4.5/V5 结构：Base(tag) 写准确的总人数（如 1girl / 1boy, 1girl / 2girls / 4people 等）、构图、媒介风格、背景与光影；本张指定的每一位必出角色都必须各占一条 characters[]（数量与下方指定人数严格一致，缺一不可），把各自的发色、瞳色、标志特征、特典换装与配饰/形态及个人动作表情放进各自的 characters[].tag（首词用 girl/boy 而非 1girl/1boy，同人身份 tag 放最前），严禁混写进 Base，更严禁偷懒漏画任何指定角色。'
+      : 'NAI 4.5/V5 结构：Base(tag) 写人数总纲（如 1girl / 1boy, 1girl / 2boys）、构图、媒介风格、背景与光影；每个参演角色的发色、瞳色、标志特征、特典换装与配饰/形态及个人动作表情放进各自的 characters[].tag（首词用 girl/boy 而非 1girl/1boy，同人身份 tag 放最前），严禁混写进 Base。'
     : '将参演角色外貌、特典造型与配饰、姿态表情、场景与媒介风格清晰融进 tag 中，用精准英文短语与权重语法表达。';
 
   const systemPrompt = [
@@ -1967,10 +2150,22 @@ export function buildSeparateBonusMessages(params: {
   ].join('\n');
 
   const userParts: string[] = [
-    formatCastBlock(cast, hasAu, strictCastWhitelist),
+    formatCastBlock(
+      effectiveCastBlockList,
+      hasAu,
+      strictCastWhitelist,
+      hasPerSlotDiff,
+      effectiveAiPickFromWhitelist,
+    ),
     '',
     '【本次抽中的特典盲盒样式】',
-    formatRolledPresetList(presets, { castNames: strictCastWhitelist ? cast.map(c => c.name) : [], cfg }),
+    formatRolledPresetList(presets, {
+      castNames: strictCastWhitelist ? effectiveCastBlockList.map(c => c.name) : [],
+      perPresetCast: resolvedPerPresetCast,
+      strictWhitelist: strictCastWhitelist,
+      aiPickFromWhitelist: effectiveAiPickFromWhitelist,
+      cfg,
+    }),
   ];
   if (useStoryMood && storyExcerpt?.trim()) {
     userParts.push(
@@ -2060,6 +2255,10 @@ export function parseBonusCards(
     lockedSize?: Orientation | null;
     nlOn?: boolean;
     castNames?: readonly string[];
+    /** 逐张特典对应的必出角色名列表（用于非 NAI 角色块场景回退标注，及可选漏人重试校验） */
+    perPresetCastNames?: readonly (readonly string[])[];
+    /** 开启时（通常仅在尚有重试余量且 NAI 4.5/V5 时）：若指定 ≥2 人必出但副 API 漏画人数，抛错触发重试 */
+    enforceMinCharacters?: boolean;
     cfg?: BonusSettings | null;
     /**
      * 同轮漫画分镜导演模式兜底：为 true 时，对非多格/非漫画类盲盒剥离副 API 惯性泄露的漫画分格词；
@@ -2138,11 +2337,24 @@ export function parseBonusCards(
       stripSubtagsForSafety(typeof item.title === 'string' ? item.title : '') ||
       '画集特典';
     const note = stripSubtagsForSafety(typeof item.note === 'string' ? item.note : '').slice(0, 60);
+    const slotExpectedNames = opts.perPresetCastNames?.[cards.length];
+    if (
+      opts.enforceMinCharacters &&
+      slotExpectedNames &&
+      slotExpectedNames.length >= 2 &&
+      characters.length < slotExpectedNames.length
+    ) {
+      throw new Error(
+        `特典「${title}」指定 ${slotExpectedNames.length} 位角色同框（${slotExpectedNames.join('、')}），副 API 仅返回 ${characters.length} 位`,
+      );
+    }
     const cast = characters.length
       ? characters.map(c => c.name)
-      : opts.castNames?.length
-        ? [...opts.castNames]
-        : undefined;
+      : slotExpectedNames?.length
+        ? [...slotExpectedNames]
+        : opts.castNames?.length
+          ? [...opts.castNames]
+          : undefined;
 
     const resolvedCat = matchedPreset?.category || 'editorial';
     const resolvedCatLabel = isBuiltinBonusCategory(resolvedCat)

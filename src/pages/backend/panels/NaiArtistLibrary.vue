@@ -24,6 +24,7 @@ import { makeJpegThumbnail, readFileAsDataUrl } from '@/st/imageFile';
 import { ARTIST_PREVIEW_FOLDER, deleteUserImage, uploadUserImage } from '@/st/images';
 import {
   activeNaiPlan,
+  allOtherNaiPlans,
   applyQuickVibeGroupToPlan,
   ensureArtistTags,
   ensureDirectorPresets,
@@ -504,7 +505,7 @@ const deleting = ref(false);
 
 const deleteAffects = computed<NaiPlan[]>(() => {
   const ids = new Set(deleteList.value.map(p => p.id));
-  return settings.nai.plans.filter(p => ids.has(p.artistId));
+  return [...settings.nai.plans, ...allOtherNaiPlans()].filter(p => ids.has(p.artistId));
 });
 
 function askDelete(presets: NaiArtistPreset[]) {
@@ -531,7 +532,7 @@ async function removeArtists(presets: NaiArtistPreset[]): Promise<{ removed: num
     }
   }
   settings.nai.artistPresets = settings.nai.artistPresets.filter(a => !ids.has(a.id));
-  for (const p of settings.nai.plans) {
+  for (const p of [...settings.nai.plans, ...allOtherNaiPlans()]) {
     if (ids.has(p.artistId)) p.artistId = '';
   }
   const nextSelected = new Set(selected.value);

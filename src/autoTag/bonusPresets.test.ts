@@ -902,4 +902,161 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
       manualCastPick: 'random_1_2',
     });
   });
+
+  it('多人必出动态示例与逐张独立分配：4 人全员同框示例列齐 4 人，2 张随机各 2 人逐张指定不同角色，并校验防偷懒漏人', () => {
+    const presets = [BUILTIN_BONUS_PRESETS[0], BUILTIN_BONUS_PRESETS[1]];
+    const fourCast = [
+      { name: '角色A', appearanceTag: '1girl, black hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色B', appearanceTag: '1boy, silver hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色C', appearanceTag: '1girl, blonde hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色D', appearanceTag: '1boy, brown hair', outfitTag: '', fandomTag: '', nl: '' },
+    ];
+
+    // 1. 4 人全员同框：系统示例 JSON 中每张的 characters 必须实打实包含 4 人，且规则锁死全员必出
+    const allMsgs = buildSeparateBonusMessages({
+      presets,
+      cast: fourCast,
+      perPresetCast: [fourCast, fourCast],
+      strictCastWhitelist: true,
+      nlOn: true,
+      naiCharPrompts: true,
+      lockedSize: null,
+    });
+    const sysAll = allMsgs[0]?.content ?? '';
+    const userAll = allMsgs[allMsgs.length - 1]?.content ?? '';
+    expect(sysAll).toContain('"name":"角色A"');
+    expect(sysAll).toContain('"name":"角色B"');
+    expect(sysAll).toContain('"name":"角色C"');
+    expect(sysAll).toContain('"name":"角色D"');
+    expect(sysAll).toContain('4people');
+    expect(userAll).toContain('全员必出同框铁律');
+    expect(userAll).toContain('严禁偷懒只画 1 人');
+
+    // 2. 逐张分派不同人物：第 1 张 [A, B]，第 2 张 [C, D]
+    const splitMsgs = buildSeparateBonusMessages({
+      presets,
+      cast: fourCast,
+      perPresetCast: [
+        [fourCast[0], fourCast[1]],
+        [fourCast[2], fourCast[3]],
+      ],
+      strictCastWhitelist: true,
+      nlOn: true,
+      naiCharPrompts: true,
+      lockedSize: null,
+    });
+    const sysSplit = splitMsgs[0]?.content ?? '';
+    const userSplit = splitMsgs[splitMsgs.length - 1]?.content ?? '';
+    const sampleMatch = sysSplit.match(/\{\"bonus\":\[[\s\S]*\]\}/);
+    expect(sampleMatch).toBeTruthy();
+    const parsedSample = JSON.parse(sampleMatch![0]) as { bonus: Array<{ characters: Array<{ name: string }> }> };
+    expect(parsedSample.bonus[0].characters.map(c => c.name)).toEqual(['角色A', '角色B']);
+    expect(parsedSample.bonus[1].characters.map(c => c.name)).toEqual(['角色C', '角色D']);
+    expect(userSplit).toContain('逐张严格出镜铁律');
+    expect(userSplit).toContain('「角色A」、「角色B」');
+    expect(userSplit).toContain('「角色C」、「角色D」');
+
+    // 3. 同轮并出：AI 智能选人模式补齐第 5 条独立选人规则，不受正文导演模式单人锁死约束
+    const aiSameRound = buildSameRoundBonusInstruction(presets, {
+      nlOn: true,
+      naiCharPrompts: true,
+      castMode: 'auto',
+    });
+    expect(aiSameRound).toContain('本轮特典 AI 智能选人规则');
+    expect(aiSameRound).toContain('不受正文导演模式的单人/视角锁死约束');
+
+    // 4. 解析层漏人校验：指定 2 人必出但副 API 只返回 1 人时，enforceMinCharacters=true 抛错触发重试，false 宽容落盘
+    const lazyRaw = JSON.stringify({
+      bonus: [
+        {
+          presetId: presets[0].id,
+          title: presets[0].name,
+          note: '雪夜窗前的留白瞬间',
+          size: 'portrait',
+          tag: '1girl, solo, studio portrait',
+          characters: [{ name: '角色A', tag: 'girl, black hair' }],
+        },
+        {
+          presetId: presets[1].id,
+          title: presets[1].name,
+          note: '纸页间的温柔剪影',
+          size: 'portrait',
+          tag: '2people, scrapbook',
+          characters: [
+            { name: '角色C', tag: 'girl, blonde hair' },
+            { name: '角色D', tag: 'boy, brown hair' },
+          ],
+        },
+      ],
+    });
+    expect(() =>
+      parseBonusCards(lazyRaw, presets, {
+        strict: true,
+        perPresetCastNames: [
+          ['角色A', '角色B'],
+          ['角色C', '角色D'],
+        ],
+        enforceMinCharacters: true,
+      }),
+    ).toThrow(/指定 2 位角色同框/);
+
+    const fallbackCards = parseBonusCards(lazyRaw, presets, {
+      strict: true,
+      perPresetCastNames: [
+        ['角色A', '角色B'],
+        ['角色C', '角色D'],
+      ],
+      enforceMinCharacters: false,
+    });
+    expect(fallbackCards).toHaveLength(2);
+  });
+
+  it('勾选范围内 AI 自由挑选（所选随机出镜 aiPickFromWhitelist）：严禁越界且按张轮换示范，不强迫全员同框', () => {
+    const presets = [BUILTIN_BONUS_PRESETS[0], BUILTIN_BONUS_PRESETS[1]];
+    const sixCast = [
+      { name: '角色A', appearanceTag: '1girl, black hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色B', appearanceTag: '1boy, silver hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色C', appearanceTag: '1girl, blonde hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色D', appearanceTag: '1boy, brown hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色E', appearanceTag: '1girl, red hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '角色F', appearanceTag: '1boy, blue hair', outfitTag: '', fandomTag: '', nl: '' },
+    ];
+
+    // 1. 单独轮 / 手动开盒「所选随机出镜」
+    const sepAiPick = buildSeparateBonusMessages({
+      presets,
+      cast: sixCast,
+      perPresetCast: [sixCast, sixCast],
+      strictCastWhitelist: true,
+      aiPickFromWhitelist: true,
+      nlOn: true,
+      naiCharPrompts: true,
+      lockedSize: null,
+    });
+    const sysText = sepAiPick[0]?.content ?? '';
+    const userText = sepAiPick[sepAiPick.length - 1]?.content ?? '';
+    expect(userText).toContain('勾选范围内 AI 自由挑选');
+    expect(userText).toContain('严禁把角色库里未列入此名单或已取消勾选的角色');
+    expect(userText).toContain('每张盲盒请独立根据该张特典的提示词题材与本楼剧情氛围');
+    expect(userText).not.toContain('全员必出同框铁律');
+    // 示例 JSON 两张错开轮换示范，不再强塞 6 人也不再每张锁死首位单人
+    const sampleMatch = sysText.match(/\{\"bonus\":\[[\s\S]*\]\}/);
+    expect(sampleMatch).toBeTruthy();
+    const parsedSample = JSON.parse(sampleMatch![0]) as { bonus: Array<{ characters: Array<{ name: string }> }> };
+    expect(parsedSample.bonus[0].characters.map(c => c.name)).toEqual(['角色A', '角色B']);
+    expect(parsedSample.bonus[1].characters.map(c => c.name)).toEqual(['角色C']);
+
+    // 2. 同轮并出：全局 AI 智能选人取消不想出镜人物后的过滤白名单
+    const sameRoundFiltered = buildSameRoundBonusInstruction(presets, {
+      nlOn: true,
+      naiCharPrompts: true,
+      cast: sixCast.slice(0, 3),
+      aiPickFromWhitelist: true,
+      castMode: 'auto',
+    });
+    expect(sameRoundFiltered).toContain('本轮特典严格允许出镜范围（共 3 位 · 勾选范围内 AI 自由挑选）');
+    expect(sameRoundFiltered).toContain('「角色A」、「角色B」、「角色C」');
+    expect(sameRoundFiltered).toContain('不受正文导演模式的单人/视角锁死约束');
+    expect(sameRoundFiltered).not.toContain('角色D');
+  });
 });

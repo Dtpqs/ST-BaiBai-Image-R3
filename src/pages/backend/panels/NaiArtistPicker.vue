@@ -7,8 +7,8 @@ import ModalMask from '@/components/ModalMask.vue';
 import ArtistTile from '@/pages/backend/panels/ArtistTile.vue';
 import {
   activeNaiPlan,
+  allOtherNaiPlans,
   ensureArtistTags,
-  ensureQuickRerollPlans,
   isRandomNaiArtistId,
   naiArtistFor,
   newNaiArtist,
@@ -110,16 +110,16 @@ function toggleTagFilter(tag: string) {
   activeTag.value = activeTag.value === tag ? '' : tag;
 }
 
-/** 目标方案是否为快捷重Roll方案（命中时不联动切换顶栏导演模式）。 */
-const isQuickRerollTarget = computed(() =>
-  ensureQuickRerollPlans().some(p => p.id === props.planId),
+/** 目标方案是否为「其他方案配置区」子方案（快捷重Roll / 画集特典盲盒 / 剧情道具卡；命中时不联动切换顶栏导演模式）。 */
+const isOtherPlanTarget = computed(() =>
+  allOtherNaiPlans().some(p => p.id === props.planId),
 );
 
-/** 目标方案:指定的那套(兼容主出图方案与快捷重Roll方案);已被删 → 当前主方案(弹窗关着时也恒有对象可读)。 */
+/** 目标方案:指定的那套(兼容主出图方案与其他方案配置区全部子方案);已被删 → 当前主方案(弹窗关着时也恒有对象可读)。 */
 const targetPlan = computed<NaiPlan>(
   () =>
     settings.nai.plans.find(p => p.id === props.planId) ??
-    ensureQuickRerollPlans().find(p => p.id === props.planId) ??
+    allOtherNaiPlans().find(p => p.id === props.planId) ??
     activeNaiPlan(),
 );
 /** 按解析后的引用判定选中:保留随机占位 id;其余悬空 id 视同「不使用」,与出图实际取值同口径。 */
@@ -148,7 +148,7 @@ function pick(id: string) {
     close();
     return;
   }
-  selectNaiArtist(targetPlan.value, id, { syncDirectorMode: !isQuickRerollTarget.value });
+  selectNaiArtist(targetPlan.value, id, { syncDirectorMode: !isOtherPlanTarget.value });
   close();
 }
 

@@ -11,6 +11,7 @@ import {
   shouldTriggerAutoBonus,
   type BonusCastMember,
   type BonusCategory,
+  type BonusManualDrawPick,
   type BonusPreset,
   type ParsedBonusCard,
 } from '@/autoTag/bonusPresets';
@@ -81,7 +82,7 @@ import {
 } from '@/floor/autoGenerate';
 import {
   ensureBonusCastOrUserFallback,
-  pickBonusCastSubset,
+  pickBonusCastPerPreset,
   resolveBonusChatKey,
   resolveEffectiveBonusCast,
 } from '@/floor/bonusCastMemory';
@@ -105,7 +106,9 @@ import {
 import { hydrateMessage } from '@/floor/hydrate';
 import { remapBonusEntriesSlotSeqs, type BbiImageStore } from '@/floor/storage';
 import {
+  activeBonusNaiPlan,
   activeComfyPreset,
+  activePropCardNaiPlan,
   DEFAULT_JAILBREAK_PROMPT,
   effectivePropCardMode,
   effectivePropCardStylePool,
@@ -644,25 +647,44 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       ? buildSlotTaskNote(rawSource, slot.seq, undefined, slot.instruction ?? '', slotDirectorModeLabel)
       : '';
     const bonusChatKey = resolveBonusChatKey(context);
-    const sameRoundBonusCast: BonusCastMember[] =
-      sameRoundBonus && bonusCfg.castMode === 'manual'
-        ? pickBonusCastSubset(
-            resolveEffectiveBonusCast({
-              chatKey: bonusChatKey,
-              libraryCast: extractBonusCastFromEntries(entriesBefore),
-              charName: context.name2,
-              userName: context.name1,
-            }).cast,
-            bonusCfg.manualCastPick,
-            { chatKey: bonusChatKey },
-          )
+    // 自动同轮并出：严格优先遵循全局设置（bonusCfg.castMode / manualCastPick / 全局角色池），绝不受手动开盒设置影响。
+    // - 手动勾选模式：按出镜方式逐张独立抽签精确必出（新聊天首楼尚未建档时自动将 {{char}} 与 {{user}} 均列入主角默认池）；
+    // - AI 智能选人模式：若用户在设置页过滤/取消过不想出镜的角色（fromMemory=true），则严格限定在勾选范围内由 AI 自由挑选；未动过名单时放行全库 AI 自由选人。
+    const sameRoundLibraryCast = sameRoundBonus ? extractBonusCastFromEntries(entriesBefore) : [];
+    const sameRoundGlobalResolved = sameRoundBonus
+      ? resolveEffectiveBonusCast({
+          chatKey: bonusChatKey,
+          libraryCast: sameRoundLibraryCast,
+          charName: context.name2,
+          userName: context.name1,
+          defaultSelectAll: bonusCfg.castMode === 'auto',
+          includeUnarchivedLead: bonusCfg.castMode === 'manual',
+        })
+      : null;
+    const sameRoundAiFilteredWhitelist = Boolean(
+      sameRoundBonus && bonusCfg.castMode === 'auto' && sameRoundGlobalResolved?.fromMemory,
+    );
+    const sameRoundPerPresetCast: BonusCastMember[][] =
+      sameRoundBonus && sameRoundGlobalResolved
+        ? bonusCfg.castMode === 'manual'
+          ? pickBonusCastPerPreset(
+              sameRoundGlobalResolved.cast,
+              rolledAutoBonus.length,
+              bonusCfg.manualCastPick,
+              { chatKey: bonusChatKey },
+            )
+          : sameRoundAiFilteredWhitelist
+            ? rolledAutoBonus.map(() => [...sameRoundGlobalResolved.cast])
+            : []
         : [];
     const sameRoundTaskNote = sameRoundBonus
       ? buildSameRoundBonusInstruction(rolledAutoBonus, {
           nlOn: profile.nl,
           naiCharPrompts: profile.naiCharPrompts,
           cfg: bonusCfg,
-          cast: sameRoundBonusCast.length ? sameRoundBonusCast : undefined,
+          perPresetCast: sameRoundPerPresetCast.length ? sameRoundPerPresetCast : undefined,
+          aiPickFromWhitelist: sameRoundAiFilteredWhitelist,
+          castMode: bonusCfg.castMode,
           comicDirectorActive: comicDirectorSnapshot,
         })
       : '';
@@ -732,7 +754,10 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
               strict: false,
               lockedSize: profile.lockedSize,
               nlOn: profile.nl,
-              castNames: sameRoundBonusCast.length ? sameRoundBonusCast.map(c => c.name) : undefined,
+              perPresetCastNames:
+                sameRoundPerPresetCast.length && !sameRoundAiFilteredWhitelist
+                  ? sameRoundPerPresetCast.map(list => list.map(c => c.name))
+                  : undefined,
               cfg: bonusCfg,
               stripLeakedComicTags: comicDirectorSnapshot,
             });
@@ -1735,8 +1760,10 @@ export interface BonusRequestOptions {
   presets?: BonusPreset[];
   count?: number;
   category?: BonusCategory | 'all';
-  /** 手动勾选/增删后的人物阵容；未传时自动提取本楼角色库当前形象。 */
+  /** 手动开盒弹窗勾选/增删后的人物阵容；未传时表示自动触发，严格按全局设置选人。 */
   castMembers?: BonusCastMember[];
+  /** 手动开盒弹窗选择的出镜方式（全部 / 所选随机出镜 ai_pick / 随机 1～2 / 1 / 2 人）；仅手动开盒生效，绝不影响全局设置。 */
+  castPickMode?: BonusManualDrawPick;
   /** 是否携带本楼精简剧情氛围（默认 true）。 */
   useStoryMood?: boolean;
   /** 可选覆盖渠道 ID；未传则走设置的特典专用渠道（空则回落生图副 API / 主 API）。 */
@@ -1793,31 +1820,56 @@ export async function requestFloorBonus(
   const entries = charTagsBeforeFloor(floor + 1);
   const libraryCast = extractBonusCastFromEntries(entries);
   const bonusChatKey = resolveBonusChatKey(context);
-  const hasExplicitManualCast = opts.castMembers !== undefined;
-  const strictCastWhitelist = hasExplicitManualCast || bonusCfg.castMode === 'manual';
-  const cast: BonusCastMember[] = hasExplicitManualCast
-    ? ensureBonusCastOrUserFallback(opts.castMembers!, libraryCast, context.name1).cast
+  // 自动触发（opts.auto === true 或未传 castMembers）严格只读全局设置；
+  // 手动开盒（opts.castMembers !== undefined 且非 auto）严格按手动弹窗选定的名单与出镜方式执行，绝不读/写全局设置。
+  const hasExplicitManualCast = !opts.auto && opts.castMembers !== undefined;
+  const globalResolved = hasExplicitManualCast
+    ? null
+    : resolveEffectiveBonusCast({
+        chatKey: bonusChatKey,
+        libraryCast,
+        charName: context.name2,
+        userName: context.name1,
+        defaultSelectAll: bonusCfg.castMode === 'auto',
+      });
+  const globalAutoFiltered = Boolean(
+    !hasExplicitManualCast && bonusCfg.castMode === 'auto' && globalResolved?.fromMemory,
+  );
+  const effectivePickMode: BonusManualDrawPick = hasExplicitManualCast
+    ? (opts.castPickMode ?? 'all')
     : bonusCfg.castMode === 'manual'
-      ? pickBonusCastSubset(
-          resolveEffectiveBonusCast({
-            chatKey: bonusChatKey,
-            libraryCast,
-            charName: context.name2,
-            userName: context.name1,
-          }).cast,
-          bonusCfg.manualCastPick,
-          { chatKey: bonusChatKey },
-        )
+      ? bonusCfg.manualCastPick
+      : 'ai_pick';
+  const strictCastWhitelist =
+    hasExplicitManualCast || bonusCfg.castMode === 'manual' || globalAutoFiltered;
+  const aiPickFromWhitelist = strictCastWhitelist && effectivePickMode === 'ai_pick';
+  const basePool: BonusCastMember[] = hasExplicitManualCast
+    ? ensureBonusCastOrUserFallback(opts.castMembers!, libraryCast, context.name1).cast
+    : bonusCfg.castMode === 'manual' || globalAutoFiltered
+      ? globalResolved!.cast
       : libraryCast;
+  const perPresetCast: BonusCastMember[][] | undefined = strictCastWhitelist
+    ? effectivePickMode === 'ai_pick'
+      ? presets.map(() => [...basePool])
+      : pickBonusCastPerPreset(basePool, presets.length, effectivePickMode, { chatKey: bonusChatKey })
+    : undefined;
+  const cast: BonusCastMember[] = perPresetCast
+    ? Array.from(
+        new Map(perPresetCast.flat().map(member => [member.name, member])).values(),
+      )
+    : basePool;
 
-  const profile = autoTagProfile();
+  // 协议形态对齐「画集特典盲盒专用方案」（启用时按盲盒方案的模型与画幅锁写词，未启用则自动回落主出图方案）
+  const profile = autoTagProfile(activeBonusNaiPlan());
   const jailbreak = (settings.autoTag.prompts?.jailbreak ?? '').trim() || DEFAULT_JAILBREAK_PROMPT;
   const messages = buildSeparateBonusMessages({
     presets,
     cast,
+    perPresetCast,
     storyExcerpt: cleanedStory,
     useStoryMood: opts.useStoryMood ?? true,
     strictCastWhitelist,
+    aiPickFromWhitelist,
     nlOn: profile.nl,
     naiCharPrompts: profile.naiCharPrompts,
     lockedSize: profile.lockedSize,
@@ -1843,7 +1895,14 @@ export async function requestFloorBonus(
             strict: true,
             lockedSize: profile.lockedSize,
             nlOn: profile.nl,
-            castNames: strictCastWhitelist ? cast.map(c => c.name) : undefined,
+            perPresetCastNames:
+              perPresetCast && !aiPickFromWhitelist
+                ? perPresetCast.map(list => list.map(c => c.name))
+                : undefined,
+            castNames: strictCastWhitelist && !aiPickFromWhitelist ? cast.map(c => c.name) : undefined,
+            enforceMinCharacters: Boolean(
+              strictCastWhitelist && !aiPickFromWhitelist && profile.naiCharPrompts && attempt < retries,
+            ),
             cfg: bonusCfg,
           });
         };
@@ -1935,7 +1994,7 @@ export async function requestFloorPropMedia(
     return false;
   }
 
-  const profile = autoTagProfile();
+  const profile = autoTagProfile(activePropCardNaiPlan());
   if (profile.comic) {
     if (opts.manual) toastr.warning('ComfyUI 整楼漫画方案暂不支持剧情道具卡配图', '柏宝绘');
     return false;

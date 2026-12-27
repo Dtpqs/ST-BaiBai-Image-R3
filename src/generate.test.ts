@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { autoTagProfile } from '@/autoTag/prompt';
 import { simpleDefaults } from '@/backends/comfyTemplates';
 import { generateComfyImage } from '@/backends/comfyui';
 import { generateNaiImage } from '@/backends/nai';
@@ -8,15 +9,20 @@ import { activeTagKind, backendStatus, decideSeed, generateImage, resolveEffecti
 import {
   activateBonusPlan,
   activatePropCardPlan,
+  activeBonusNaiPlan,
   activeNaiEndpoint,
   activeNaiPlan,
+  activePropCardNaiPlan,
+  allOtherNaiPlans,
   ensureBonusPlans,
   ensureDirectorPresets,
   ensurePropCardPlans,
   newBonusPlan,
+  newNaiArtist,
   newNaiEndpoint,
   newNaiPlan,
   newPropCardPlan,
+  selectNaiArtist,
   setActiveDirectorMode,
   settings,
   type NaiModel,
@@ -510,6 +516,65 @@ describe('comic routing', () => {
       settings.nai.activeBonusPlanId = prevActiveBonusId;
       settings.nai.propCardPlans = prevPropPlans;
       settings.nai.activePropCardPlanId = prevActivePropId;
+    }
+  });
+
+  it('其他方案配置区：盲盒/道具卡新建方案选画师串不污染主方案与导演模式，且独立写词协议对齐各自专用方案', () => {
+    naiReady('nai-diffusion-3');
+    activeNaiPlan().orientationLock = 'portrait';
+    const prevBonusPlans = settings.nai.bonusPlans;
+    const prevActiveBonusId = settings.nai.activeBonusPlanId;
+    const prevPropPlans = settings.nai.propCardPlans;
+    const prevActivePropId = settings.nai.activePropCardPlanId;
+    const prevArtists = [...settings.nai.artistPresets];
+    const prevMode = ensureDirectorPresets().activeModeId;
+    try {
+      setActiveDirectorMode('default');
+      const mainArtist = newNaiArtist('主方案画师');
+      const bonusArtist = newNaiArtist('盲盒专用画师');
+      bonusArtist.boundDirectorMode = 'comic';
+      const propArtist = newNaiArtist('道具卡画师');
+      propArtist.boundDirectorMode = 'momo';
+      settings.nai.artistPresets.push(mainArtist, bonusArtist, propArtist);
+      activeNaiPlan().artistId = mainArtist.id;
+
+      const bonusPlan = newBonusPlan('盲盒专用 V5', activeNaiPlan());
+      bonusPlan.model = 'nai-diffusion-5-full';
+      bonusPlan.orientationLock = 'landscape';
+      ensureBonusPlans().push(bonusPlan);
+      activateBonusPlan(bonusPlan.id);
+
+      const propPlan = newPropCardPlan('道具卡专用 4.5', activeNaiPlan());
+      propPlan.model = 'nai-diffusion-4-5-full';
+      propPlan.orientationLock = 'auto';
+      ensurePropCardPlans().push(propPlan);
+      activatePropCardPlan(propPlan.id);
+
+      // 1. allOtherNaiPlans 精准查到盲盒与道具卡方案（与 NaiArtistPicker 同口径）
+      const foundBonus = allOtherNaiPlans().find(p => p.id === bonusPlan.id);
+      const foundProp = allOtherNaiPlans().find(p => p.id === propPlan.id);
+      expect(foundBonus?.id).toBe(bonusPlan.id);
+      expect(foundProp?.id).toBe(propPlan.id);
+
+      // 2. 给盲盒/道具卡方案换画师串（syncDirectorMode: false）：只改目标方案，不动主方案画师串，也不切导演模式
+      selectNaiArtist(foundBonus!, bonusArtist.id, { syncDirectorMode: false });
+      selectNaiArtist(foundProp!, propArtist.id, { syncDirectorMode: false });
+      expect(bonusPlan.artistId).toBe(bonusArtist.id);
+      expect(propPlan.artistId).toBe(propArtist.id);
+      expect(activeNaiPlan().artistId).toBe(mainArtist.id);
+      expect(ensureDirectorPresets().activeModeId).toBe('default');
+
+      // 3. autoTagProfile 对齐各自专用方案的模型代际与画幅锁
+      expect(autoTagProfile()).toMatchObject({ naiCharPrompts: false, lockedSize: 'portrait' });
+      expect(autoTagProfile(activeBonusNaiPlan())).toMatchObject({ naiCharPrompts: true, lockedSize: 'landscape' });
+      expect(autoTagProfile(activePropCardNaiPlan())).toMatchObject({ naiCharPrompts: true, lockedSize: null });
+    } finally {
+      settings.nai.bonusPlans = prevBonusPlans;
+      settings.nai.activeBonusPlanId = prevActiveBonusId;
+      settings.nai.propCardPlans = prevPropPlans;
+      settings.nai.activePropCardPlanId = prevActivePropId;
+      settings.nai.artistPresets = prevArtists;
+      setActiveDirectorMode(prevMode);
     }
   });
 });

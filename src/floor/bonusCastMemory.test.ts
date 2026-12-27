@@ -4,11 +4,16 @@ import {
   bonusCastVersion,
   clearBonusCastMemoryForTest,
   ensureBonusCastOrUserFallback,
+  loadBonusCastMemory,
+  loadManualBonusDrawMemory,
+  pickBonusCastPerPreset,
   pickBonusCastSubset,
   resolveBonusChatKey,
   resolveEffectiveBonusCast,
   resolveInitialBonusCast,
+  resolveManualBonusDrawInitial,
   saveBonusCastMemory,
+  saveManualBonusDrawMemory,
 } from '@/floor/bonusCastMemory';
 
 const makeLib = (names: string[]): BonusCastMember[] =>
@@ -169,5 +174,141 @@ describe('bonusCastMemory（严格所见即所得选人池 + 默认 U 保底）'
       autoMatchFloor: true,
     });
     expect(autoInit.selectedNames).toEqual(['配角甲']);
+  });
+
+  it('楼层手动开盒记忆与全局设置完全物理隔离：手动改动绝不覆盖全局名单，切换自动仍严格走全局', () => {
+    const lib = makeLib(['角色1', '角色2', '角色3', '角色4']);
+    // 1. 设置页配置全局 4 人池
+    saveBonusCastMemory('chat_iso', ['角色1', '角色2', '角色3', '角色4'], []);
+    const verAfterGlobal = bonusCastVersion.value;
+
+    // 2. 首次打开手动开盒弹窗（全局处于手动勾选 + 随机 2 人）：礼貌预载全局 4 人与 random_2
+    const firstManual = resolveManualBonusDrawInitial({
+      chatKey: 'chat_iso',
+      libraryCast: lib,
+      charName: '角色1',
+      userName: '角色2',
+      globalCastMode: 'manual',
+      globalPickMode: 'random_2',
+    });
+    expect(firstManual.fromMemory).toBe(false);
+    expect(firstManual.selectedNames).toEqual(['角色1', '角色2', '角色3', '角色4']);
+    expect(firstManual.castPickMode).toBe('random_2');
+
+    // 3. 用户在手动开盒里改为仅选「角色3」+「全部出镜」并提交：仅写入手动独立记忆，全局名单与版本号纹丝不动
+    saveManualBonusDrawMemory('chat_iso', ['角色3'], [], 'all');
+    expect(bonusCastVersion.value).toBe(verAfterGlobal);
+    expect(loadBonusCastMemory('chat_iso')?.selectedNames).toEqual(['角色1', '角色2', '角色3', '角色4']);
+    expect(loadManualBonusDrawMemory('chat_iso')).toMatchObject({
+      selectedNames: ['角色3'],
+      castPickMode: 'all',
+    });
+
+    // 4. 再次打开手动开盒弹窗：保留手动自己的设置（角色3 + all）
+    const secondManual = resolveManualBonusDrawInitial({
+      chatKey: 'chat_iso',
+      libraryCast: lib,
+      charName: '角色1',
+      userName: '角色2',
+      globalCastMode: 'manual',
+      globalPickMode: 'random_2',
+    });
+    expect(secondManual.fromMemory).toBe(true);
+    expect(secondManual.selectedNames).toEqual(['角色3']);
+    expect(secondManual.castPickMode).toBe('all');
+
+    // 5. 自动触发（同轮/单独轮）只读全局：仍拿到完整 4 人池，完全不受手动开盒的「仅角色3」影响
+    const autoEffective = resolveEffectiveBonusCast({
+      chatKey: 'chat_iso',
+      libraryCast: lib,
+      charName: '角色1',
+      userName: '角色2',
+    });
+    expect(autoEffective.cast.map(c => c.name)).toEqual(['角色1', '角色2', '角色3', '角色4']);
+  });
+
+  it('pickBonusCastPerPreset 逐张独立抽签：4 人池抽 2 张随机 2 人两张互不重叠，全部出镜则每张 4 人全员同框', () => {
+    const pool = makeLib(['角色1', '角色2', '角色3', '角色4']);
+
+    const allSlots = pickBonusCastPerPreset(pool, 2, 'all', { chatKey: 'c_per_all' });
+    expect(allSlots).toHaveLength(2);
+    expect(allSlots[0].map(c => c.name)).toEqual(['角色1', '角色2', '角色3', '角色4']);
+    expect(allSlots[1].map(c => c.name)).toEqual(['角色1', '角色2', '角色3', '角色4']);
+
+    const duoSlots = pickBonusCastPerPreset(pool, 2, 'random_2', { chatKey: 'c_per_duo', rng: () => 0.15 });
+    expect(duoSlots).toHaveLength(2);
+    expect(duoSlots[0]).toHaveLength(2);
+    expect(duoSlots[1]).toHaveLength(2);
+    const union = new Set([...duoSlots[0].map(c => c.name), ...duoSlots[1].map(c => c.name)]);
+    expect(union.size).toBe(4);
+  });
+
+  it('同轮首楼 includeUnarchivedLead：未手动保存时兼容尚未建档的主角与主控；用户显式清空后仍严守 U 保底', () => {
+    const firstFloor = resolveEffectiveBonusCast({
+      chatKey: 'chat_brand_new',
+      libraryCast: [],
+      charName: '林雾',
+      userName: '星辰',
+      includeUnarchivedLead: true,
+    });
+    expect(firstFloor.cast.map(c => c.name)).toEqual(['林雾', '星辰']);
+
+    saveBonusCastMemory('chat_explicit_clear', [], []);
+    const cleared = resolveEffectiveBonusCast({
+      chatKey: 'chat_explicit_clear',
+      libraryCast: [],
+      charName: '林雾',
+      userName: '星辰',
+      includeUnarchivedLead: true,
+    });
+    expect(cleared.usedUserFallback).toBe(true);
+    expect(cleared.cast.map(c => c.name)).toEqual(['星辰']);
+  });
+
+  it('AI 智能选人默认显示全库便于取消不想出镜的角色，且手动开盒独立支持所选随机出镜 ai_pick', () => {
+    const lib = makeLib(['主角A', '主控U', '配角B', '反派C']);
+    // 1. AI 智能选人无保存记录时默认全选当前库，方便直接取消不想出镜的反派C
+    const aiInit = resolveInitialBonusCast({
+      chatKey: 'chat_ai_filter',
+      libraryCast: lib,
+      charName: '主角A',
+      userName: '主控U',
+      defaultSelectAll: true,
+    });
+    expect(aiInit.fromMemory).toBe(false);
+    expect(aiInit.selectedNames).toEqual(['主角A', '主控U', '配角B', '反派C']);
+
+    // 2. 用户在设置页取消反派C后落盘，此后新增路人D默认不勾选，且反派C被过滤出局
+    saveBonusCastMemory('chat_ai_filter', ['主角A', '主控U', '配角B'], []);
+    const expanded = makeLib(['主角A', '主控U', '配角B', '反派C', '路人D']);
+    const afterFilter = resolveEffectiveBonusCast({
+      chatKey: 'chat_ai_filter',
+      libraryCast: expanded,
+      charName: '主角A',
+      userName: '主控U',
+      defaultSelectAll: true,
+    });
+    expect(afterFilter.fromMemory).toBe(true);
+    expect(afterFilter.cast.map(c => c.name)).toEqual(['主角A', '主控U', '配角B']);
+
+    // 3. 手动开盒首次打开沿用过滤后的名单且支持保存 ai_pick（所选随机出镜），绝不污染全局名单
+    const firstManual = resolveManualBonusDrawInitial({
+      chatKey: 'chat_ai_filter',
+      libraryCast: expanded,
+      charName: '主角A',
+      userName: '主控U',
+      globalCastMode: 'auto',
+      globalPickMode: 'all',
+    });
+    expect(firstManual.selectedNames).toEqual(['主角A', '主控U', '配角B']);
+    expect(firstManual.castPickMode).toBe('ai_pick');
+
+    saveManualBonusDrawMemory('chat_ai_filter', ['主角A', '配角B'], [], 'ai_pick');
+    expect(loadManualBonusDrawMemory('chat_ai_filter')).toMatchObject({
+      selectedNames: ['主角A', '配角B'],
+      castPickMode: 'ai_pick',
+    });
+    // 全局名单纹丝不动
+    expect(loadBonusCastMemory('chat_ai_filter')?.selectedNames).toEqual(['主角A', '主控U', '配角B']);
   });
 });

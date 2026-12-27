@@ -120,6 +120,7 @@ import {
   ensureSelectDrawSettings,
   IMAGE_DISPLAY_SIZES,
   newChannel,
+  onSettingsReady,
   PROP_CARD_STYLE_POOL_OPTIONS,
   sanitizeTagName,
   SELECT_DRAW_CONTEXT_OPTIONS,
@@ -1215,12 +1216,13 @@ const bonusDedupeProgress = computed(() =>
   getBonusDedupeProgress(bonusSettings.value, getContext()?.name2 ?? ''),
 );
 
-/* —— 当前聊天盲盒「所见即所得」参演角色池（与楼层开盒弹窗双向同步，新入库 NPC 默认不勾选，全空时 U 保底） —— */
+/* —— 当前聊天盲盒「手动勾选」参演角色池（全局设置专属，供自动盲盒读取；与楼层手动开盒记忆独立，新入库 NPC 默认不勾选，全空时 U 保底） —— */
 const bonusChatEpoch = ref(0);
 const bonusChatContext = computed(() => {
   void bonusChatEpoch.value;
   void bonusCastVersion.value;
-  void charTagLib.entries.length;
+  // 订阅 entries 数组引用本身（recomputeCharTags 每次都会替换为新数组），避免同角色数跨聊天不触发更新
+  void charTagLib.entries;
   const ctx = getContext();
   return {
     chatKey: resolveBonusChatKey(ctx),
@@ -1229,6 +1231,12 @@ const bonusChatContext = computed(() => {
   };
 });
 const bonusLibraryCast = computed(() => extractBonusCastFromEntries(charTagLib.entries));
+const bonusCastModeSel = computed<BonusCastMode>({
+  get: () => (bonusSettings.value.castMode === 'manual' ? 'manual' : 'auto'),
+  set: v => {
+    bonusSettings.value.castMode = v === 'manual' ? 'manual' : 'auto';
+  },
+});
 const bonusCastState = computed(() => {
   void bonusCastVersion.value;
   return resolveInitialBonusCast({
@@ -1236,18 +1244,13 @@ const bonusCastState = computed(() => {
     libraryCast: bonusLibraryCast.value,
     charName: bonusChatContext.value.charName,
     userName: bonusChatContext.value.userName,
+    defaultSelectAll: bonusCastModeSel.value === 'auto',
   });
 });
 const bonusSelectedNameSet = computed(() => new Set(bonusCastState.value.selectedNames));
 const bonusTotalSelectedCount = computed(
   () => bonusCastState.value.selectedNames.length + bonusCastState.value.customCast.length,
 );
-const bonusCastModeSel = computed<BonusCastMode>({
-  get: () => (bonusSettings.value.castMode === 'manual' ? 'manual' : 'auto'),
-  set: v => {
-    bonusSettings.value.castMode = v === 'manual' ? 'manual' : 'auto';
-  },
-});
 const bonusManualCastPickSel = computed<string>({
   get: () => bonusSettings.value.manualCastPick || 'all',
   set: v => {
@@ -1259,15 +1262,15 @@ const bonusManualCastPickSel = computed<string>({
 const bonusManualCastPickHint = computed(() => {
   const mode = bonusManualCastPickSel.value;
   if (mode === 'random_1_2') {
-    return '多人候选池推荐：每次自动从上方已选角色中随机抽取 1～2 位出镜（带轮转冷却防连续撞人），避免多人同框过挤。';
+    return '每次自动从上方已选角色中随机抽取1~2位出镜（带轮转冷却）。';
   }
   if (mode === 'random_1') {
-    return '每次自动从上方已选角色中随机抽取 1 位拍单人特写大片（带轮转冷却雨露均沾）。';
+    return '每次自动从上方已选角色中随机抽取1位出镜（带轮转冷却）。';
   }
   if (mode === 'random_2') {
-    return '每次自动从上方已选角色中随机抽取 2 位双人互动出镜（仅选 1 人时自动出单人）。';
+    return '每次自动从上方已选角色中随机抽取2位出镜（带轮转冷却，仅1人时自动单人）。';
   }
-  return '名单里勾选的几位角色将全部一起出镜；若勾选人数较多（如 4 位以上），可切换上方「所选随机」按次抽取 1～2 人。';
+  return '名单里勾选的角色将全部一起出镜，可切换上方所选随机按次抽取1~2人。';
 });
 
 function toggleBonusCastMember(name: string): void {
@@ -1737,8 +1740,8 @@ function handleBonusBackupConfirm(payload: {
 
 const updateConfirmOpen = ref(false);
 let detachBonusChatListener: (() => void) | null = null;
-onMounted(() => {
-  void checkForUpdate(true);
+function attachBonusChatListener(): void {
+  if (detachBonusChatListener) return;
   const ctx = getContext();
   const ev = ctx?.eventTypes?.CHAT_CHANGED;
   if (ev && ctx?.eventSource?.on) {
@@ -1747,7 +1750,13 @@ onMounted(() => {
     };
     ctx.eventSource.on(ev, onChatChanged);
     detachBonusChatListener = () => ctx.eventSource?.off?.(ev, onChatChanged);
+    bonusChatEpoch.value += 1;
   }
+}
+onMounted(() => {
+  void checkForUpdate(true);
+  attachBonusChatListener();
+  onSettingsReady(() => attachBonusChatListener());
 });
 onUnmounted(() => {
   detachBonusChatListener?.();
@@ -2433,93 +2442,99 @@ async function confirmUpdate() {
                 :aria-selected="bonusCastModeSel === 'manual'"
                 @click="bonusCastModeSel = 'manual'"
               >
-                所见即所得
+                固定出镜
+              </button>
+            </div>
+          </div>
+          <p class="bbi-field-hint" style="margin: 0">
+            此处只影响同轮并出，手动生成以小图标面板内为准，互不影响。
+          </p>
+
+          <div class="bbi-bonus-cast-head">
+            <span class="bbi-field-label">
+              当前聊天参演角色池
+              <span class="bbi-bonus-cast-badge">
+                {{ bonusTotalSelectedCount ? `已选 ${bonusTotalSelectedCount} 位` : '默认 U 保底' }}
+              </span>
+            </span>
+            <div class="bbi-bonus-cast-ops">
+              <button
+                v-if="bonusLibraryCast.length"
+                class="bbi-bonus-cast-link"
+                type="button"
+                title="仅勾选当前聊天的角色卡主角与用户主控"
+                @click="resetBonusCastToLeads"
+              >
+                仅主角
+              </button>
+              <button
+                v-if="bonusLibraryCast.length"
+                class="bbi-bonus-cast-link"
+                type="button"
+                @click="selectAllBonusCast"
+              >
+                全选
+              </button>
+              <button
+                v-if="bonusTotalSelectedCount"
+                class="bbi-bonus-cast-link"
+                type="button"
+                @click="clearAllBonusCast"
+              >
+                清空
               </button>
             </div>
           </div>
 
+          <div v-if="bonusLibraryCast.length || bonusCastState.customCast.length" class="bbi-bonus-cast-chips">
+            <button
+              v-for="member in bonusLibraryCast"
+              :key="member.name"
+              type="button"
+              class="bbi-bonus-cast-chip"
+              :class="{ 'is-active': bonusSelectedNameSet.has(member.name) }"
+              :title="member.appearanceTag || member.name"
+              @click="toggleBonusCastMember(member.name)"
+            >
+              <span>{{ member.name }}</span>
+            </button>
+            <span
+              v-for="(cm, idx) in bonusCastState.customCast"
+              :key="`set-custom-${idx}`"
+              class="bbi-bonus-cast-chip is-active is-custom"
+            >
+              <span>{{ cm.name }}</span>
+              <button
+                type="button"
+                class="bbi-bonus-cast-chip-x"
+                title="移除临时人物"
+                @click="removeBonusCustomCastMember(idx)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          <p v-else class="bbi-field-hint" style="margin: 0">
+            当前聊天角色库暂无建档角色，进入角色聊天并建档后将自动显示于此处。
+          </p>
+          <p v-if="!bonusTotalSelectedCount" class="bbi-field-hint" style="margin: 0">
+            当前未勾选任何角色：自动盲盒将默认以「{{ bonusChatContext.userName || '玩家主控' }}」（U）保底出镜，绝不拉取未选 NPC。
+          </p>
+          <p v-else class="bbi-field-hint" style="margin: 0">
+            出镜人物按照勾选，仅所选人物可进入聊天盲盒，后续新增NPC需手动勾选。
+          </p>
+
           <p v-if="bonusCastModeSel === 'auto'" class="bbi-field-hint" style="margin: 0">
-            自动同步当前聊天角色库，由副 API 结合本楼剧情与人物关系自行挑选最契合特典题材的核心角色出镜，无需手动维护名单；楼层礼盒手动开盒时仍可随时临时点选人物。
+            AI 智能选人：副 API 将在上方勾选范围内，结合本楼剧情与特典提示词自由挑选出镜人物；点击上方角色可随时取消不想出镜的人。
           </p>
 
           <template v-else>
-            <div class="bbi-bonus-cast-head">
-              <span class="bbi-field-label">
-                当前聊天参演角色池
-                <span class="bbi-bonus-cast-badge">
-                  {{ bonusTotalSelectedCount ? `已选 ${bonusTotalSelectedCount} 位` : '默认 U 保底' }}
-                </span>
-              </span>
-              <div class="bbi-bonus-cast-ops">
-                <button
-                  v-if="bonusLibraryCast.length"
-                  class="bbi-bonus-cast-link"
-                  type="button"
-                  title="仅勾选当前聊天的角色卡主角与用户主控"
-                  @click="resetBonusCastToLeads"
-                >
-                  仅主角
-                </button>
-                <button
-                  v-if="bonusLibraryCast.length"
-                  class="bbi-bonus-cast-link"
-                  type="button"
-                  @click="selectAllBonusCast"
-                >
-                  全选
-                </button>
-                <button
-                  v-if="bonusTotalSelectedCount"
-                  class="bbi-bonus-cast-link"
-                  type="button"
-                  @click="clearAllBonusCast"
-                >
-                  清空
-                </button>
-              </div>
-            </div>
-
-            <div v-if="bonusLibraryCast.length || bonusCastState.customCast.length" class="bbi-bonus-cast-chips">
-              <button
-                v-for="member in bonusLibraryCast"
-                :key="member.name"
-                type="button"
-                class="bbi-bonus-cast-chip"
-                :class="{ 'is-active': bonusSelectedNameSet.has(member.name) }"
-                :title="member.appearanceTag || member.name"
-                @click="toggleBonusCastMember(member.name)"
-              >
-                <span>{{ member.name }}</span>
-              </button>
-              <span
-                v-for="(cm, idx) in bonusCastState.customCast"
-                :key="`set-custom-${idx}`"
-                class="bbi-bonus-cast-chip is-active is-custom"
-              >
-                <span>{{ cm.name }}</span>
-                <button
-                  type="button"
-                  class="bbi-bonus-cast-chip-x"
-                  title="移除临时人物"
-                  @click="removeBonusCustomCastMember(idx)"
-                >
-                  ×
-                </button>
-              </span>
-            </div>
-            <p v-if="!bonusTotalSelectedCount" class="bbi-field-hint" style="margin: 0">
-              当前未勾选任何角色：自动与手动盲盒均默认以「{{ bonusChatContext.userName || '玩家主控' }}」（U）保底出镜，绝不拉取未选 NPC。
-            </p>
-            <p v-else class="bbi-field-hint" style="margin: 0">
-              严格所见即所得：仅上方高亮人物可进入本聊天盲盒，后续新入库 NPC 默认不勾选。
-            </p>
-
             <div class="bbi-select-row bbi-bonus-cast-pick-row">
               <span class="bbi-field-label">出镜方式</span>
               <BbiSelect
                 v-model="bonusManualCastPickSel"
                 :options="BONUS_MANUAL_CAST_PICK_OPTIONS"
-                aria-label="所见即所得出镜方式"
+                aria-label="固定出镜出镜方式"
               />
             </div>
             <p class="bbi-field-hint" style="margin: 0">

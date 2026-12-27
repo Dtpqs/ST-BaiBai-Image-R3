@@ -38,7 +38,7 @@ import {
   isMomoModeId,
 } from '@/autoTag/momoDirector';
 import { isAiStoryMessage, isStoryMessage, type STContext } from '@/st/context';
-import type { AutoTagSettings } from '@/state/settings';
+import type { AutoTagSettings, NaiPlan } from '@/state/settings';
 import {
   activeComfyPreset,
   activeComfyPromptSet,
@@ -85,16 +85,18 @@ export function isNaiComicDirectorActive(): boolean {
   );
 }
 
-export function autoTagProfile(): AutoTagProfile {
+export function autoTagProfile(naiPlanOverride?: NaiPlan | null): AutoTagProfile {
   const backend = settings.defaultBackend;
-  const naiCharPrompts = backend === 'nai' && naiSupportsCharacterPrompts(activeNaiPlan().model);
+  const effectivePlan = backend === 'nai' ? (naiPlanOverride ?? activeNaiPlan()) : null;
+  const naiCharPrompts =
+    backend === 'nai' && Boolean(effectivePlan && naiSupportsCharacterPrompts(effectivePlan.model));
   // 两项都取自同一个当前方案 / 渠道:切方案即同时切走自然语言与画幅锁的口径。
   // 漫画方案不看自然语言开关(面板上也不显示它):开关藏起来却仍生效就成了改不了的暗格
   const preset = backend === 'comfyui' ? activeComfyPreset() : null;
   const nl = preset
     ? preset.kind === 'illustration' && preset.naturalLanguage
     : naiCharPrompts;
-  const lock = activeOrientationLock();
+  const lock = effectivePlan ? effectivePlan.orientationLock : activeOrientationLock();
   return { naiCharPrompts, nl, lockedSize: lock === 'auto' ? null : lock, comic: preset?.kind === 'comic' };
 }
 
