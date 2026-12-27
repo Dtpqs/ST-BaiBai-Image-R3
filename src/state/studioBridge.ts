@@ -11,10 +11,12 @@ import type { GenerationMeta } from '@/generationMeta';
 import { openPanel, ui } from '@/state/ui';
 import { reactive } from 'vue';
 
-export type StudioWorkMode = 'txt2img' | 'img2img' | 'infill' | 'augment';
+export type StudioWorkMode = 'txt2img' | 'img2img' | 'infill' | 'augment' | 'clean';
 
-/** 来源楼层槽位锚点：绘台精修完成后可直接一键回填到原楼层槽位（进入同槽版本对比）。 */
+/** 来源楼层槽位锚点：绘台精修完成后可直接一键回填到原楼层槽位（严格绑定 chatId 防跨对话串台）。 */
 export interface StudioFloorAnchor {
+  /** 归属聊天 ID（必填校验：仅在同源聊天内允许显示与执行回填，切聊天自动失效）。 */
+  chatId?: string;
   floor: number;
   slot: number;
   swipe?: number;

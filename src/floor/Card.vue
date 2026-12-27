@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { getBonusCategoryLabel, type BonusTagMeta } from '@/autoTag/bonusPresets';
+import { propCardSummaryTitle, type PropCardMeta } from '@/autoTag/immersiveDirector';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { cancelFloorTags, requestFloorTags } from '@/autoTag/runner';
 import type { ComicLayout } from '@/backends/mossLayout';
@@ -10,7 +11,7 @@ import BuiltinOrnament from '@/components/BuiltinOrnament.vue';
 import CustomThemeStage from '@/components/CustomThemeStage.vue';
 import Icon from '@/components/Icon.vue';
 import { confirmDialog } from '@/components/confirm';
-import { backendStatus, decideSeed, generateImage, tagBlockReason } from '@/generate';
+import { backendStatus, decideSeed, generateImage, resolveEffectiveNaiPlanForInput, tagBlockReason } from '@/generate';
 import {
   autoGenerateTick,
   consumeAutoGenerate,
@@ -21,6 +22,8 @@ import {
 } from '@/floor/autoGenerate';
 import { isCollapsed, setCollapsed } from '@/floor/collapseState';
 import { imageDownloadFileName, saveImageFile } from '@/floor/download';
+import { exportPropCardPng } from '@/floor/propCardExport';
+import PropCardShell from '@/floor/PropCardShell.vue';
 import {
   beginGen,
   cancelGen,
@@ -112,6 +115,8 @@ const props = defineProps<{
   layout: ComicLayout | null;
   /** 画集特典盲盒元数据(非空时切换为独立的特典画片美化样式并支持出图自动收藏)。 */
   bonus?: BonusTagMeta | null;
+  /** 实体媒介卡元数据(非空时在展开态自动套用原生实体媒介卡外壳，折叠态兼容全套折叠挂件)。 */
+  prop?: PropCardMeta | null;
   /** true = 嵌入在 BonusDeckCard 盲盒容器内部，外框与顶部眉标/折叠栏由父容器统一呈现。 */
   embeddedBonus?: boolean;
   /** tag 原文(含 <bbi_image> 壳):生成提交与 promptHash 的输入。 */
@@ -163,6 +168,13 @@ watch(
 );
 
 const promptOpen = ref(false);
+/** 实体媒介卡临时「脱壳」开关（仅本卡内存切换，不改原文、不卸载 <img>）。 */
+const propShellHidden = ref(false);
+const exportingPropCard = ref(false);
+const hasPropCard = computed(() => Boolean(props.prop && !props.bonus));
+/** 实载图片真实横竖方向（自动兜住存量卡或画幅覆写图，确保横图恒走宽卡不踩左右分栏空洞）。 */
+const loadedOrientation = ref<Orientation | null>(null);
+const propShellOrientation = computed<Orientation>(() => loadedOrientation.value ?? effectiveSize.value);
 
 /**
  * 折叠态:存模块级 store 按槽位 key 认领(组件随时被水合重建,ref 会丢),
@@ -281,6 +293,8 @@ const promptText = computed(() =>
     characters: props.characters,
     kind: props.kind,
     layout: props.layout,
+    bonus: props.bonus,
+    prop: props.prop,
   }),
 );
 /**
@@ -289,6 +303,14 @@ const promptText = computed(() =>
  */
 const shownEntry = computed(() => (liveHistory.value.length ? current.value : liveStale.value));
 const imageSrc = computed(() => shownEntry.value?.path ?? '');
+watch(imageSrc, () => {
+  loadedOrientation.value = null;
+});
+function onImageLoad(event: Event): void {
+  const img = event.target as HTMLImageElement | null;
+  if (!img || !img.naturalWidth || !img.naturalHeight) return;
+  loadedOrientation.value = img.naturalWidth > img.naturalHeight * 1.08 ? 'landscape' : 'portrait';
+}
 /**
  * 灯箱展示用:提示词 + 只读元信息(画师串/vibe/采样参数)。
  * 与卡片内可编辑的 `promptText` 分开 —— 元信息只读,绝不能混进可写回的 tag 文本。
@@ -345,6 +367,7 @@ const barText = computed(() => {
   if (planning.value) return 'AI 重写提示词…';
   if (busy.value) return statusLabel.value;
   if (phase.value === 'error') return error.value || '生成失败';
+  if (props.prop && !props.bonus) return propCardSummaryTitle(props.prop);
   if (shownEntry.value) return props.kind === 'comic' ? props.layout?.summary || '漫画' : props.prompt || props.nl || '图片';
   if (filesGone.value) return '图片文件已删除';
   return '待生成';
@@ -387,7 +410,7 @@ const foldBarTokens = computed(() => {
     title: props.bonus ? `画集特典 · ${props.bonus.title}` : barText.value,
     status: statusText,
     count: liveHistory.value.length > 1 && !busy.value ? `${liveHistory.value.length} 张` : '',
-    badge: props.bonus ? '特典' : props.kind === 'comic' ? '漫画' : '插画',
+    badge: props.bonus ? '特典' : hasPropCard.value ? '道具卡' : props.kind === 'comic' ? '漫画' : '插画',
     phase: planning.value ? 'generating' : phase.value,
   };
 });
@@ -429,6 +452,7 @@ async function generate(
         ...validOverride,
         vibeIds: [...validOverride.vibeIds],
         vibeStrengths: validOverride.vibeStrengths ? { ...validOverride.vibeStrengths } : {},
+        preciseRefs: validOverride.preciseRefs ? validOverride.preciseRefs.map(r => ({ ...r })) : [],
       }
     : undefined;
   // 本次任务的输入全部就地取值:请求在途时本组件很可能已被重水合销毁
@@ -440,6 +464,7 @@ async function generate(
     seq: props.seq,
     tag: props.tag,
     isBonus: !!props.bonus,
+    hasPropCard: hasPropCard.value,
     bonus: props.bonus
       ? {
           ...props.bonus,
@@ -470,13 +495,20 @@ async function generate(
       typeof seedOverride === 'number' && Number.isFinite(seedOverride) && seedOverride >= 0
         ? Math.floor(seedOverride)
         : undefined;
-    const seed = decideSeed(settings.defaultBackend, explicitSeed, planSnapshot);
+    const routedNaiPlan = naiActive.value
+      ? resolveEffectiveNaiPlanForInput({
+          naiPlanOverride: planSnapshot,
+          isBonus: job.isBonus,
+          hasPropCard: job.hasPropCard,
+        })
+      : undefined;
+    const seed = decideSeed(settings.defaultBackend, explicitSeed, routedNaiPlan);
     // 历史埋点:seed 已定、请求将发,此刻登记。图片本身不进 store(dataURL 会爆内存,
     // 且图随后就落盘进 ST 了)——只留元信息 + 楼层坐标,够回溯「这张图是怎么来的」。
     historyId = safeHistory(() =>
       beginImage({
         backend: naiActive.value ? 'nai' : 'comfyui',
-        model: naiActive.value ? (planSnapshot ?? activeNaiPlan()).model : activeComfyPreset().name,
+        model: naiActive.value ? (routedNaiPlan ?? activeNaiPlan()).model : activeComfyPreset().name,
         prompt: historyPrompt,
         nl: job.nl,
         negative: job.negative,
@@ -660,6 +692,7 @@ function openEditor(): void {
       characters: props.characters.map(character => ({ ...character })),
       size: props.size,
       ...(props.bonus ? { bonus: props.bonus } : {}),
+      ...(props.prop ? { prop: props.prop } : {}),
     },
     // 存活口径:文案要许诺「改回提示词即可找回」,被图库删掉的图找不回来,不能算进去
     historyCount: liveHistory.value.length,
@@ -734,6 +767,24 @@ function downloadCurrent(): void {
   const entry = shownEntry.value;
   if (!entry) return;
   saveImageFile(entry.path, downloadFileName(entry));
+}
+
+/** 离线 2× Canvas 合成整张「实体媒介卡 + 原图」PNG 并下载。 */
+async function downloadPropCard(): Promise<void> {
+  const entry = shownEntry.value;
+  if (!entry || !props.prop || exportingPropCard.value) return;
+  exportingPropCard.value = true;
+  try {
+    const context = getContext();
+    const characterName = context?.chat[props.messageId]?.name || context?.name2 || '';
+    await exportPropCardPng(entry.path, props.prop, characterName);
+    toastr.success('剧情道具卡 PNG 已导出', '柏宝绘');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    toastr.error(`导出道具卡失败：${msg}`, '柏宝绘');
+  } finally {
+    exportingPropCard.value = false;
+  }
 }
 
 // 提示词变更对账放 watch 而非 onMounted:差分水合(hydrate.ts)下同锚点卡片是
@@ -815,7 +866,7 @@ onMounted(() => {
       @click="collapsed = false"
     >
       <span v-if="busy || planning" class="bbi-figure__bar-spin" aria-hidden="true" />
-      <Icon v-else :name="props.bonus ? 'gift' : 'generate'" :size="14" class="bbi-figure__bar-icon" />
+      <Icon v-else :name="props.bonus ? 'gift' : hasPropCard ? 'card-shell' : 'generate'" :size="14" class="bbi-figure__bar-icon" />
       <span class="bbi-figure__bar-text" :data-error="phase === 'error' && !busy && !planning ? '1' : ''">
         {{ props.bonus ? `画集特典 · ${props.bonus.title}` : barText }}
       </span>
@@ -843,6 +894,10 @@ onMounted(() => {
             {{ props.bonus.cast.join(' · ') }}
           </div>
         </div>
+    <component
+      :is="hasPropCard ? PropCardShell : 'div'"
+      v-bind="hasPropCard ? { prop: props.prop!, bare: propShellHidden, orientation: propShellOrientation } : { class: 'bbi-figure__plain-slot' }"
+    >
     <div
       class="bbi-figure__stage"
       :data-size="effectiveSize"
@@ -855,6 +910,7 @@ onMounted(() => {
         :src="imageSrc"
         alt="生图结果"
         @click="onImageClick"
+        @load="onImageLoad"
         @error="onImageError"
       />
 
@@ -972,6 +1028,7 @@ onMounted(() => {
                 seed: shownEntry.seed ?? undefined,
                 meta: shownEntry.meta,
                 floorAnchor: {
+                  chatId: props.chatId,
                   floor: props.messageId,
                   slot: props.seq,
                   swipe: props.swipeId,
@@ -981,6 +1038,26 @@ onMounted(() => {
             "
           >
             <Icon name="send-studio" :size="15" />
+          </button>
+          <button
+            v-if="hasPropCard"
+            class="bbi-fab"
+            :class="{ 'bbi-fab--on': !propShellHidden }"
+            type="button"
+            :title="propShellHidden ? '恢复道具卡' : '一键去样式（仅看纯图）'"
+            @click="menuOpen = false; propShellHidden = !propShellHidden"
+          >
+            <Icon name="card-shell" :size="15" />
+          </button>
+          <button
+            v-if="hasPropCard && shownEntry"
+            class="bbi-fab"
+            type="button"
+            :disabled="exportingPropCard"
+            title="导出整张剧情道具卡 PNG（含外框与文字）"
+            @click="menuOpen = false; downloadPropCard()"
+          >
+            <Icon name="card-export" :size="15" />
           </button>
           <button
             v-if="shownEntry"
@@ -1059,6 +1136,7 @@ onMounted(() => {
         </button>
       </span>
     </div>
+    </component>
 
     <!-- 画集特典专属底部题记与收藏印记 -->
     <div v-if="props.bonus && (props.bonus.note || currentFavorited)" class="bbi-bonus-foot">

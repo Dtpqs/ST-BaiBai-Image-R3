@@ -1,4 +1,9 @@
 import type { BonusTagMeta } from '@/autoTag/bonusPresets';
+import {
+  normalizePropCard,
+  propCardSummaryTitle,
+  type PropCardMeta,
+} from '@/autoTag/immersiveDirector';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import { serializeComicLayout, validateComicLayout, type ComicLayout } from '@/backends/mossLayout';
 import { normalizeOrientation, type Orientation } from '@/backends/size';
@@ -26,6 +31,13 @@ export const BBI_SLOT_SELECTOR = 'div[data-bbi-slot]';
 
 export const IMAGE_TAG_SLOT_REGEX_ID = 'bbi-image-tag-slot';
 export const IMAGE_TAG_HIDE_REGEX_ID = 'bbi-image-tag-hide';
+
+/** 主 API 原地搭框的实体媒介占位标签：显示侧转锚点、提示词侧隐藏，绝不污染对话上下文。 */
+export const PROP_TAG_FIND_REGEX_LITERAL = '/<bbi_prop>[\\s\\S]+?<\\/bbi_prop>/gi';
+export const PROP_TAG_FIND_REGEX = /<bbi_prop>[\s\S]+?<\/bbi_prop>/gi;
+export const BBI_PROP_SLOT_SELECTOR = 'div[data-bbi-prop-slot]';
+export const PROP_TAG_SLOT_REGEX_ID = 'bbi-prop-tag-slot';
+export const PROP_TAG_HIDE_REGEX_ID = 'bbi-prop-tag-hide';
 
 // regex_placement：0=MD_DISPLAY(已弃用) / 1=USER_INPUT / 2=AI_OUTPUT / 3=SLASH_COMMAND。
 // 显示路径的 placement 随消息类型变化（script.js getRegexPlacement）：
@@ -104,6 +116,171 @@ export function imageTagHideScript(): ManagedRegexScript {
     minDepth: null,
     maxDepth: null,
   };
+}
+
+/** 显示侧：实体媒介占位标签 → 空锚点（水合时即时渲染实体媒介占位卡框架）。 */
+export function propTagSlotScript(): ManagedRegexScript {
+  return {
+    id: PROP_TAG_SLOT_REGEX_ID,
+    scriptName: '柏宝绘 · 剧情道具卡占位',
+    findRegex: PROP_TAG_FIND_REGEX_LITERAL,
+    replaceString: '<div data-bbi-prop-slot=""></div>',
+    trimStrings: [],
+    placement: [...DISPLAY_AND_PROMPT_PLACEMENTS],
+    disabled: false,
+    markdownOnly: true,
+    promptOnly: false,
+    runOnEdit: true,
+    substituteRegex: 0,
+    minDepth: null,
+    maxDepth: null,
+  };
+}
+
+/** 提示词侧：实体媒介占位标签 → 空串（不回流污染主模型上下文）。 */
+export function propTagHideScript(): ManagedRegexScript {
+  return {
+    id: PROP_TAG_HIDE_REGEX_ID,
+    scriptName: '柏宝绘 · 隐藏剧情道具卡占位',
+    findRegex: PROP_TAG_FIND_REGEX_LITERAL,
+    replaceString: '',
+    trimStrings: [],
+    placement: [...DISPLAY_AND_PROMPT_PLACEMENTS],
+    disabled: false,
+    markdownOnly: false,
+    promptOnly: true,
+    runOnEdit: true,
+    substituteRegex: 0,
+    minDepth: null,
+    maxDepth: null,
+  };
+}
+
+export interface ParsedPropPlaceholder {
+  /** 原始 `<bbi_prop>…</bbi_prop>` 整段文本。 */
+  raw: string;
+  /** 归一化后的原生实体媒介卡元数据。 */
+  prop: PropCardMeta;
+  /** 主 API 给副 API 留下的卡内画面意图描述（可空）。 */
+  scene: string;
+}
+
+/** 按出现顺序解析正文里全部 `<bbi_prop>…</bbi_prop>` 原文。 */
+export function parsePropPlaceholderTags(mes: string): string[] {
+  return String(mes ?? '').match(PROP_TAG_FIND_REGEX) ?? [];
+}
+
+/**
+ * 容错解析单条 `<bbi_prop>…</bbi_prop>`：
+ * 容忍前后空白与偶发 Markdown 围栏，提取 JSON 对象并归一化为 `PropCardMeta + scene`。
+ */
+export function parsePropPlaceholderContent(raw: string): ParsedPropPlaceholder | null {
+  const inner = String(raw ?? '')
+    .replace(/^<bbi_prop[^>]*>/i, '')
+    .replace(/<\/bbi_prop>$/i, '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!inner) return null;
+
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(inner);
+  } catch {
+    const first = inner.indexOf('{');
+    const last = inner.lastIndexOf('}');
+    if (first >= 0 && last > first) {
+      try {
+        parsed = JSON.parse(inner.slice(first, last + 1));
+      } catch {
+        parsed = null;
+      }
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const prop = normalizePropCard(record);
+  if (!prop) return null;
+
+  const sceneRaw = typeof record.scene === 'string'
+    ? record.scene
+    : typeof record.image === 'string'
+      ? record.image
+      : typeof record.visual === 'string'
+        ? record.visual
+        : '';
+  const scene = sceneRaw
+    .replace(/<\/?(?:bbi_image|bbi_prop|tag|nl|negative|characters|size|type|layout|bonus|prop)\b[^>]*>/gi, '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 280);
+
+  return { raw, prop, scene };
+}
+
+/** 与 DOM 锚点 1:1 对齐的解析数组（单条 JSON 损坏时对应位返回 null，不影响同楼其它占位）。 */
+export function parsePropPlaceholders(mes: string): Array<ParsedPropPlaceholder | null> {
+  return parsePropPlaceholderTags(mes).map(raw => parsePropPlaceholderContent(raw));
+}
+
+/**
+ * 原位替换正文里第 propIndex 条 `<bbi_prop>…</bbi_prop>`（0-based）。
+ * - `nextTag` 非空：原位合体成 `<bbi_image>…<prop>…</prop></bbi_image>`；
+ * - `nextTag` 为空串：删除占位标签，并顺手吞掉其独占行前的一枚换行避免留空行。
+ */
+export function replacePropPlaceholderAt(
+  mes: string,
+  propIndex: number,
+  nextTag: string,
+): string | null {
+  if (!Number.isInteger(propIndex) || propIndex < 0) return null;
+  const source = String(mes ?? '');
+  const re = /<bbi_prop>[\s\S]+?<\/bbi_prop>/gi;
+  let index = 0;
+  for (let match = re.exec(source); match; match = re.exec(source)) {
+    if (index++ !== propIndex) continue;
+    const start = match.index;
+    const end = start + match[0].length;
+    if (!nextTag) {
+      const prefix = source.slice(0, start).replace(/(?:\r\n|\n|\r)$/, '');
+      return prefix + source.slice(end);
+    }
+    return source.slice(0, start) + nextTag + source.slice(end);
+  }
+  return null;
+}
+
+/**
+ * 栈匹配安全剔除正文中的全部 `<bbi_prop>` 标签与残骸（防孤立半截标签吞噬正文）。
+ */
+export function stripPropPlaceholderTags(mes: string): string {
+  const source = String(mes ?? '');
+  const tokens = /<\/?bbi_prop\b[^>]*>/gi;
+  const ranges: Array<{ start: number; end: number }> = [];
+  const openStack: Array<{ start: number; end: number }> = [];
+  for (let match = tokens.exec(source); match; match = tokens.exec(source)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (match[0][1] === '/') {
+      const open = openStack.pop();
+      ranges.push({ start: open ? open.start : start, end });
+    } else {
+      openStack.push({ start, end });
+    }
+  }
+  for (const open of openStack) ranges.push(open);
+  if (!ranges.length) return source;
+
+  ranges.sort((left, right) => left.start - right.start);
+  let out = '';
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start < cursor) continue;
+    out += source.slice(cursor, range.start).replace(/(?:\r\n|\n|\r)$/, '');
+    cursor = range.end;
+  }
+  return out + source.slice(cursor);
 }
 
 /** 从消息原文按出现顺序解析全部生图 tag；无 tag 返回空数组。 */
@@ -198,7 +375,7 @@ export function stripImageTags(mes: string): string {
  * 内容里混进一个 `</bbi_image>` 就会让 tag 提前截断、后半截漏进 DOM 与提示词，
  * 正好破掉「tag 永不进 DOM、永不进提示词」这条不变式。
  */
-export const FORBIDDEN_SUBTAG = /<\/?(?:bbi_image|tag|nl|negative|characters|size|type|layout)\b/i;
+export const FORBIDDEN_SUBTAG = /<\/?(?:bbi_image|bbi_prop|tag|nl|negative|characters|size|type|layout|prop)\b/i;
 
 /** 文本里是否含 bbi_image 子标签字面量（手输校验用；口径同 AI 侧）。 */
 export function containsTagMarkup(text: string): boolean {
@@ -230,6 +407,11 @@ export interface ImageTagContent {
    * 有值时楼层卡片切换为独立的「画集特典画片」美化样式，并在出图后自动加入图库收藏池。
    */
   bonus?: BonusTagMeta | null;
+  /**
+   * 实体媒介卡元数据：<prop> 子标签里的 JSON。缺省/null = 普通无框图；
+   * 有值时楼层卡片以原生实体媒介卡外壳渲染（编辑或移除该子标签不影响已生原图缓存）。
+   */
+  prop?: PropCardMeta | null;
 }
 
 /** tag 的类型;没写 <type> 的(全部存量 tag)一律是插画。 */
@@ -320,6 +502,15 @@ export function parseImageTagContent(raw: string): ImageTagContent {
       bonus = null;
     }
   }
+  const propMatch = inner.match(/<prop>([\s\S]*?)<\/prop>/i);
+  let prop: PropCardMeta | null = null;
+  if (propMatch) {
+    try {
+      prop = normalizePropCard(JSON.parse(propMatch[1]));
+    } catch {
+      prop = null;
+    }
+  }
   const withoutSubTags = inner
     .replace(/<type>[\s\S]*?<\/type>/gi, '')
     .replace(/<layout>[\s\S]*?<\/layout>/gi, '')
@@ -327,13 +518,22 @@ export function parseImageTagContent(raw: string): ImageTagContent {
     .replace(/<negative>[\s\S]*?<\/negative>/gi, '')
     .replace(/<characters>[\s\S]*?<\/characters>/gi, '')
     .replace(/<size>[\s\S]*?<\/size>/gi, '')
-    .replace(/<bonus>[\s\S]*?<\/bonus>/gi, '');
+    .replace(/<bonus>[\s\S]*?<\/bonus>/gi, '')
+    .replace(/<prop>[\s\S]*?<\/prop>/gi, '');
   const explicit = [...withoutSubTags.matchAll(/<tag>([\s\S]*?)<\/tag>/gi)]
     .map(match => oneLine(match[1]))
     .filter(Boolean);
   const bare = oneLine(withoutSubTags.replace(/<tag>[\s\S]*?<\/tag>/gi, ''));
   const tag = [...(bare ? [bare] : []), ...explicit].join(', ');
-  return bonus ? { tag, nl, negative, characters, size, bonus } : { tag, nl, negative, characters, size };
+  return {
+    tag,
+    nl,
+    negative,
+    characters,
+    size,
+    ...(bonus ? { bonus } : {}),
+    ...(prop ? { prop } : {}),
+  };
 }
 
 /**
@@ -360,7 +560,9 @@ export function serializeImageTag(content: ImageTagContent): string {
     ? `<characters>${JSON.stringify(content.characters)}</characters>`
     : '';
   const bonus = content.bonus ? `<bonus>${JSON.stringify(content.bonus)}</bonus>` : '';
-  return `<bbi_image>${content.tag}${nl}${negative}${characters}<size>${content.size}</size>${bonus}</bbi_image>`;
+  const cleanProp = content.prop ? normalizePropCard(content.prop) : null;
+  const prop = cleanProp ? `<prop>${JSON.stringify(cleanProp)}</prop>` : '';
+  return `<bbi_image>${content.tag}${nl}${negative}${characters}<size>${content.size}</size>${bonus}${prop}</bbi_image>`;
 }
 
 /**
@@ -373,14 +575,16 @@ export function serializeImageTag(content: ImageTagContent): string {
  * size 刻意不出现:它是画幅方向，不是提示词内容，卡片上也从来不显示。
  */
 export function formatPromptText(
-  content: Pick<ImageTagContent, 'tag' | 'nl' | 'negative' | 'characters' | 'kind' | 'layout' | 'bonus'>,
+  content: Pick<ImageTagContent, 'tag' | 'nl' | 'negative' | 'characters' | 'kind' | 'layout' | 'bonus' | 'prop'>,
 ): string {
   if (imageTagKind(content) === 'comic') return formatComicText(content.layout ?? null);
   const bonusHeader = content.bonus
     ? `[画集特典 · ${content.bonus.title}]${content.bonus.note ? ` ${content.bonus.note}` : ''}`
     : '';
+  const propHeader = content.prop ? `[剧情道具卡 · ${propCardSummaryTitle(content.prop)}]` : '';
   return [
     bonusHeader,
+    propHeader,
     content.tag,
     content.nl,
     ...content.characters.map(character =>
@@ -426,6 +630,8 @@ export function replaceImageTagAt(mes: string, seq: number, nextTag: string): st
 const MANAGED_SCRIPTS: Array<() => ManagedRegexScript> = [
   imageTagSlotScript,
   imageTagHideScript,
+  propTagSlotScript,
+  propTagHideScript,
 ];
 
 /**

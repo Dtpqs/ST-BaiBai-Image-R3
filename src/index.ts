@@ -1,4 +1,5 @@
 import App from '@/App.vue';
+import { bindPropPromptInjector } from '@/autoTag/propPromptInjector';
 import { bindAutoTagging } from '@/autoTag/runner';
 import { bindTagActionButtons } from '@/floor/actionButton';
 import { bindFloorHydration } from '@/floor/hydrate';
@@ -104,6 +105,7 @@ async function hydrateWhenReady(attempt = 0) {
       initGlobalCharTags();
       bindCharTagSync();
       ensureImageTagRegexRegistered();
+      bindPropPromptInjector();
       bindAutoTagging();
       bindFloorHydration();
       bindTagActionButtons();

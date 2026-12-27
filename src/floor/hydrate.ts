@@ -2,11 +2,13 @@ import { h, render, watch, type VNode } from 'vue';
 
 import BonusDeckCard, { type BonusDeckItem } from '@/floor/BonusDeckCard.vue';
 import Card from '@/floor/Card.vue';
+import PropPlaceholderCard from '@/floor/PropPlaceholderCard.vue';
 import { clearAutoGenerateFlags } from '@/floor/autoGenerate';
 import { cardStyleSheet, cardStyleTextFallback } from '@/floor/cardStyles';
 import { onChatMutation } from '@/floor/chatObserver';
 import { setNaiConcurrency } from '@/floor/genQueue';
 import { clearAllGen, pruneGenSlots } from '@/floor/genState';
+import { clearAllPropPlans } from '@/floor/propPlanState';
 import { clearAllRewriteDrafts } from '@/floor/promptRewriteStore';
 import { clearAllTagPlans } from '@/floor/tagPlanState';
 import { SlotRegistry } from '@/floor/registry';
@@ -14,7 +16,14 @@ import { checkSlotHealth, floorIdOf } from '@/floor/slotHealth';
 import { allSlotEntries, historyEntries, latestStaleEntry, promptHash, readStore } from '@/floor/storage';
 import { isImageMissing } from '@/floor/missingImages';
 import { getContext, type STContext } from '@/st/context';
-import { BBI_SLOT_SELECTOR, imageTagKind, parseImageTagContent, parseImageTags } from '@/st/imageTagRegex';
+import {
+  BBI_PROP_SLOT_SELECTOR,
+  BBI_SLOT_SELECTOR,
+  imageTagKind,
+  parseImageTagContent,
+  parseImageTags,
+  parsePropPlaceholders,
+} from '@/st/imageTagRegex';
 import { settings } from '@/state/settings';
 
 /**
@@ -67,6 +76,9 @@ const CARD_INHERITED_RESET: Record<string, string> = {
   'white-space': 'normal',
   'line-height': '1.6',
   direction: 'ltr',
+  // 第三方内联 HTML 卡片（如模拟人生等世界书）常给外层 div 加 pointer-events: none，
+  // 此处显式覆写为 auto，确保嵌在任意 HTML 容器内的生图卡片都能正常点击灯箱与三点菜单。
+  'pointer-events': 'auto',
 };
 
 function ensureCardStylesAttached(shadow: ShadowRoot): void {
@@ -101,6 +113,9 @@ function ensureShadow(anchor: HTMLElement): ShadowRoot {
   const existing = anchor.shadowRoot;
   if (existing) {
     ensureCardStylesAttached(existing);
+    for (const [prop, value] of Object.entries(CARD_INHERITED_RESET)) {
+      anchor.style.setProperty(prop, value, 'important');
+    }
     return existing;
   }
 
@@ -156,15 +171,17 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
 
   if (message) {
     const tags = parseImageTags(message.mes);
+    const propPlaceholders = parsePropPlaceholders(message.mes);
     const swipeId = message.swipe_id ?? 0;
     // 槽位可能整个消失(用户删掉 tag / swipe 到 tag 更少的一版):那些槽位再没有卡片
     // 来对账,运行态记录会永久留存,日后同 key 复现时被新卡片误认领。按 tag 数剪掉越界的。
     pruneGenSlots(chatId ?? '-', messageId, swipeId, tags.length);
 
-    if (tags.length > 0) {
+    if (tags.length > 0 || propPlaceholders.length > 0) {
       const mesText = findMesText(messageId);
       // 楼层不在 DOM(未渲染/群聊懒渲染):desired 留空,本楼旧记录被卸载,等下次渲染事件
       if (mesText) {
+        if (tags.length > 0) {
         const anchors = [...mesText.querySelectorAll<HTMLElement>(BBI_SLOT_SELECTOR)];
         if (anchors.length !== tags.length) {
           console.warn(
@@ -230,6 +247,7 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
               kind: imageTagKind(content),
               layout: content.layout ?? null,
               bonus: null,
+              prop: content.prop ?? null,
               tag: tags[seq],
               messageId,
               seq,
@@ -256,6 +274,33 @@ export function hydrateMessage(messageId: number, ctx: STContext): void {
               items: bonusItems,
             }),
           });
+        }
+        }
+
+        // 水合主 API 原地落下的 <bbi_prop> 实体媒介占位卡，让用户第一时间在正确段落看到卡框与配图态
+        if (propPlaceholders.length > 0) {
+          const propAnchors = [...mesText.querySelectorAll<HTMLElement>(BBI_PROP_SLOT_SELECTOR)];
+          const propCount = Math.min(propAnchors.length, propPlaceholders.length);
+          for (let propIndex = 0; propIndex < propCount; propIndex++) {
+            const parsed = propPlaceholders[propIndex];
+            if (!parsed) {
+              propAnchors[propIndex].style.display = 'none';
+              continue;
+            }
+            propAnchors[propIndex].style.display = '';
+            const pKey = slotRegistry.propKey(chatId, messageId, swipeId, propIndex);
+            desired.set(pKey, {
+              anchor: propAnchors[propIndex],
+              vnode: h(PropPlaceholderCard, {
+                prop: parsed.prop,
+                scene: parsed.scene,
+                messageId,
+                swipeId,
+                propIndex,
+                chatId: chatId ?? '-',
+              }),
+            });
+          }
         }
       }
     }
@@ -433,6 +478,7 @@ export function bindFloorHydration(): boolean {
     clearAllGen();
     // 提示词规划同理:旧聊天的在途规划由 runner 的 cancelAll 中止,这里只清展示态
     clearAllTagPlans();
+    clearAllPropPlans();
     // 楼层号在新聊天里指向别的楼,已提示过的记录一并作废,否则新聊天里同号楼永久静默
     hiddenWarned.clear();
     scheduleHydration(hydrateAll, hydrateVisible);

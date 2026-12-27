@@ -25,6 +25,11 @@ export class SlotRegistry {
     return `${chatId ?? '-'}|${mesid}|${swipeId ?? '-'}|${seq}`;
   }
 
+  /** 主 API 原地实体媒介占位卡（`<bbi_prop>`）的槽位 key，与普通图槽位同前缀，便于随楼层统一回收。 */
+  propKey(chatId: string | undefined, mesid: number, swipeId: number | undefined, propIndex: number): string {
+    return `${chatId ?? '-'}|${mesid}|${swipeId ?? '-'}|prop:${propIndex}`;
+  }
+
   /** 某消息的全部槽位 key（跨 swipeId）。重水合该消息前用它清理旧记录。 */
   keysByMessage(chatId: string | undefined, mesid: number): string[] {
     const prefix = `${chatId ?? '-'}|${mesid}|`;

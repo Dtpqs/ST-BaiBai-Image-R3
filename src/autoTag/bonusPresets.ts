@@ -23,6 +23,17 @@ export type BonusCategory = BonusBuiltinCategory | (string & {});
 export type BonusTriggerMode = 'off' | 'random' | 'always';
 export type BonusApiMode = 'same_round' | 'separate_round';
 export type BonusDedupeMode = 'global' | 'character' | 'recent';
+/** 盲盒参演选人模式：auto=AI 智能选人（自动同步角色库、按剧情自然挑人） | manual=所见即所得（严格白名单 + 可选所选随机） */
+export type BonusCastMode = 'auto' | 'manual';
+/** 所见即所得模式下的出镜方式：全部同框 / 所选随机 1～2 人 / 所选随机 1 人 / 所选随机 2 人 */
+export type BonusManualCastPick = 'all' | 'random_1_2' | 'random_1' | 'random_2';
+
+export const BONUS_MANUAL_CAST_PICK_OPTIONS: Array<{ value: BonusManualCastPick; label: string }> = [
+  { value: 'all', label: '所选全部出镜' },
+  { value: 'random_1_2', label: '所选随机 1～2 人' },
+  { value: 'random_1', label: '所选随机 1 人' },
+  { value: 'random_2', label: '所选随机 2 人' },
+];
 export type ConcreteBonusBoxTheme =
   | 'snow-globe'
   | 'firefly-jar'
@@ -156,6 +167,10 @@ export interface BonusSettings {
   channelId: string;
   /** 随机保底去重策略：全局库不重复 / 角色库不重复 / 近期轻量避重 */
   dedupeMode: BonusDedupeMode;
+  /** 参演选人模式：auto=AI 智能选人 | manual=所见即所得手动名单 */
+  castMode: BonusCastMode;
+  /** 所见即所得模式下的出镜方式：全部出镜 / 所选随机 1～2 人 / 所选随机 1 人 / 所选随机 2 人 */
+  manualCastPick: BonusManualCastPick;
   /** 全局本轮已开/已抽盲盒 ID（独立文件仓持久化，不进词库备份） */
   drawnGlobalIds: string[];
   /** 按角色名分开记录的本轮已开/已抽盲盒 ID（独立文件仓持久化，不进词库备份） */
@@ -570,6 +585,8 @@ export function bonusSettingsDefaults(): BonusSettings {
     apiMode: 'same_round',
     channelId: '',
     dedupeMode: 'recent',
+    castMode: 'auto',
+    manualCastPick: 'all',
     drawnGlobalIds: [],
     drawnByCharacter: {},
     autoFavorite: true,
@@ -705,6 +722,13 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
     raw.apiMode === 'separate_round' || raw.apiMode === 'same_round' ? raw.apiMode : d.apiMode;
   const channelId = typeof raw.channelId === 'string' ? raw.channelId.trim() : '';
   const dedupeMode = normalizeBonusDedupeMode(raw.dedupeMode);
+  const castMode: BonusCastMode = raw.castMode === 'manual' ? 'manual' : 'auto';
+  const manualCastPick: BonusManualCastPick =
+    raw.manualCastPick === 'random_1_2' ||
+    raw.manualCastPick === 'random_1' ||
+    raw.manualCastPick === 'random_2'
+      ? raw.manualCastPick
+      : 'all';
   const drawnGlobalIds = normalizeStringIdList(raw.drawnGlobalIds);
   const drawnByCharacter = normalizeDrawnByCharacter(raw.drawnByCharacter);
   const autoFavorite = typeof raw.autoFavorite === 'boolean' ? raw.autoFavorite : d.autoFavorite;
@@ -783,6 +807,8 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
     apiMode,
     channelId,
     dedupeMode,
+    castMode,
+    manualCastPick,
     drawnGlobalIds,
     drawnByCharacter,
     autoFavorite,
@@ -1691,9 +1717,15 @@ export function extractBonusCastFromEntries(
   return out;
 }
 
-function formatCastBlock(cast: readonly BonusCastMember[], hasAuRestyle: boolean): string {
+function formatCastBlock(
+  cast: readonly BonusCastMember[],
+  hasAuRestyle: boolean,
+  strictWhitelist = true,
+): string {
   if (!cast.length) {
-    return '【指定参演角色】未指定具体角色库档案；请结合当前剧情或自由塑造主要人物的清晰外貌特征。';
+    return strictWhitelist
+      ? '【本轮特典唯一允许出镜人物】默认以玩家主控（{{user}}）单人出镜；严禁拉取无关配角或路人 NPC 入镜。'
+      : '【可选参演角色】当前角色库为空；请结合当前剧情与人物关系自然塑造核心人物的清晰外貌特征。';
   }
   const lines = cast.map(member => {
     const parts = [
@@ -1702,12 +1734,18 @@ function formatCastBlock(cast: readonly BonusCastMember[], hasAuRestyle: boolean
       member.outfitTag ? `原常服:${member.outfitTag}` : '',
       member.nl ? `自然语言:${member.nl}` : '',
     ].filter(Boolean);
-    return `- ${member.name}：${parts.join(' | ')}`;
+    const desc = parts.length
+      ? parts.join(' | ')
+      : '未建档主角（请按玩家人设或本楼剧情设定准确还原其性别与外貌特征）';
+    return `- ${member.name}：${desc}`;
   });
-  const rule = hasAuRestyle
-    ? '（规则：标记为【需换装/形态变身】的特典，必须严格保留上述角色的同人身份、性别、发色发型、瞳色、肤色与标志特征，但**剥离其“原常服”**，彻底替换为该特典题材对应的精美服装/变身形态，并按题材自然搭配耳饰、发饰、围巾、披肩、手套或按需头饰等层次细节（未明确要求戴帽子的题材请保留角色自然发型，勿千篇一律扣帽子）；未标记换装的特典则保留其当前着装并按画报媒介微调细节。）'
-    : '（规则：严格保留上述角色的固定核心外貌与原常服，围绕特典媒介风格精修构图、姿态、材质与光影。）';
-  return `【参演角色档案（已从柏宝绘角色库提取）】\n${lines.join('\n')}\n${rule}`;
+  const outfitRule = hasAuRestyle
+    ? '标记为【需换装/形态变身】的特典，必须严格保留上述角色的同人身份、性别、发色发型、瞳色、肤色与标志特征，但**剥离其“原常服”**，彻底替换为该特典题材对应的精美服装/变身形态，并按题材自然搭配耳饰、发饰、围巾、披肩、手套或按需头饰等层次细节（未明确要求戴帽子的题材请保留角色自然发型，勿千篇一律扣帽子）；未标记换装的特典则保留其当前着装并按画报媒介微调细节。'
+    : '严格保留上述角色的固定核心外貌与原常服，围绕特典媒介风格精修构图、姿态、材质与光影。';
+  if (!strictWhitelist) {
+    return `【可选参演角色档案（已从柏宝绘角色库同步）】\n${lines.join('\n')}\n（选人规则：请结合本楼剧情与人物关系，从中挑选最契合本轮特典题材的 1～3 位核心角色出镜，不必强行塞入全员大合照。${outfitRule}）`;
+  }
+  return `【本轮特典唯一允许出镜人物（严格白名单，共 ${cast.length} 位）】\n${lines.join('\n')}\n（严格白名单铁律：本轮特典**只允许上述名单内的角色出镜**，严禁把角色库里未列入此名单的其他角色、本楼过场配角或路人 NPC 拉入画面！${outfitRule}）`;
 }
 
 /* ============ 双轨副 API 提示词组装 ============ */
@@ -1795,6 +1833,8 @@ export function buildSameRoundBonusInstruction(
     nlOn: boolean;
     naiCharPrompts: boolean;
     cfg?: BonusSettings | null;
+    /** 本轮特典严格出镜白名单（所见即所得，严禁把名单外的角色库/正文 NPC 拉入特典画面） */
+    cast?: readonly BonusCastMember[];
     /** 本轮正文是否处于 NAI 漫画分镜导演模式（仅用于精准提醒作用域隔离，绝不削弱正文分镜要求） */
     comicDirectorActive?: boolean;
   },
@@ -1824,6 +1864,17 @@ export function buildSameRoundBonusInstruction(
       ? '（作用域隔离提醒：本轮仅正文 "images" 执行漫画分镜；"bonus" 中凡未注明多格连拍/剪贴簿的样式一律写为完整单幅画集插画，勿向这些单幅 bonus 写入 comic / multiple panels / multiple views 等分格词。）'
       : '';
 
+  const castList = opts.cast ?? [];
+  const castNames = castList.map(c => c.name).filter(Boolean);
+  const castWhitelistRule = castList.length
+    ? `5. 【本轮特典严格出镜白名单（共 ${castList.length} 位）】本轮 "bonus" **只允许以下人物出镜**：${castList
+        .map(c => (c.appearanceTag && c.appearanceTag !== c.name ? `「${c.name}」` : `「${c.name}」`))
+        .join('、')}。严禁从上方【角色固定外貌库】或本楼正文中把名单之外的任何配角、反派或路人 NPC 拉入 "bonus" 画面（正文 "images" 仍按剧情正常选人，不受此限）。${castList
+        .filter(c => c.appearanceTag && c.appearanceTag !== c.name)
+        .map(c => `（参考：${c.name} = ${c.appearanceTag}）`)
+        .join('')}`
+    : '';
+
   return [
     `【附加任务：画集特典盲盒（共 ${rolledPresets.length} 张，与正文插画完全独立）】`,
     `请在本轮输出的同一个 JSON 对象中，除原有 "images" 与 "changes" 之外，额外附带一个 "bonus" 数组（恰好 ${rolledPresets.length} 项，严格按顺序一一对应下方抽中的不同特典样式，禁止把多张写成同一种样式），格式参考：`,
@@ -1833,8 +1884,9 @@ export function buildSameRoundBonusInstruction(
     `2. 对标记为「需换装/形态变身」的特典：必须锁定角色库中的核心辨识度（同人身份、发色发型、瞳色、标志特征），**彻底替换掉原常服**为该特典的精美造型/变身形态，并按题材自然搭配契合的配饰（如耳饰、发饰、围巾、披肩、手套等；未要求戴帽子的题材保持自然发型，勿强行戴帽）。`,
     `3. 提示词采用精细英文长短句结合 NAI 权重语法（如 ((...))、1.3::...::），细节刻画构图、材质、光影与氛围；**严禁宽泛 warm colors（防偏黄）、严禁 split screen / white border、严禁商业商标文字**。`,
     `4. "note" 为 10~22 字优雅克制的中文诗意短题记，像实体特典明信片底部的留白寄语或文学氛围句；**严禁写成画面说明书或直白复述衣着/肢体变形描写**（禁止出现“长袍化作……”“发丝变成……”“额角长出……”等直白白描），应聚焦意境、情绪或羁绊。`,
+    ...(castWhitelistRule ? [castWhitelistRule] : []),
     '',
-    formatRolledPresetList(rolledPresets, { cfg: opts.cfg }),
+    formatRolledPresetList(rolledPresets, { castNames, cfg: opts.cfg }),
   ].join('\n');
 }
 
@@ -1846,13 +1898,26 @@ export function buildSeparateBonusMessages(params: {
   cast: readonly BonusCastMember[];
   storyExcerpt?: string;
   useStoryMood?: boolean;
+  /** true=严格白名单（手动名单/楼层开盒默认）；false=AI 智能选人（从角色库按剧情自然挑选） */
+  strictCastWhitelist?: boolean;
   nlOn: boolean;
   naiCharPrompts: boolean;
   lockedSize: Orientation | null;
   jailbreak?: string;
   cfg?: BonusSettings | null;
 }): ChatMsg[] {
-  const { presets, cast, storyExcerpt, useStoryMood, nlOn, naiCharPrompts, lockedSize, jailbreak, cfg } = params;
+  const {
+    presets,
+    cast,
+    storyExcerpt,
+    useStoryMood,
+    strictCastWhitelist = true,
+    nlOn,
+    naiCharPrompts,
+    lockedSize,
+    jailbreak,
+    cfg,
+  } = params;
   const hasAu = presets.some(p => p.restyleOutfit);
   const sampleBonus = {
     bonus: presets.map(p => ({
@@ -1902,10 +1967,10 @@ export function buildSeparateBonusMessages(params: {
   ].join('\n');
 
   const userParts: string[] = [
-    formatCastBlock(cast, hasAu),
+    formatCastBlock(cast, hasAu, strictCastWhitelist),
     '',
     '【本次抽中的特典盲盒样式】',
-    formatRolledPresetList(presets, { castNames: cast.map(c => c.name), cfg }),
+    formatRolledPresetList(presets, { castNames: strictCastWhitelist ? cast.map(c => c.name) : [], cfg }),
   ];
   if (useStoryMood && storyExcerpt?.trim()) {
     userParts.push(

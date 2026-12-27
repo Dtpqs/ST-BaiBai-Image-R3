@@ -249,9 +249,15 @@ describe('NAI V5 support', () => {
       const params = buildNaiParameters(nai({ model }), { prompt: '1girl', seed: 42 });
       expect(params.params_version).toBe(4);
       expect(params.v4_prompt).toBeTruthy();
-      expect(params.skip_cfg_above_sigma).toBeNull();
+      expect(params.skip_cfg_above_sigma).toBe(58);
+      expect(params.straight_alpha).toBe(true);
+      expect(params.tag_hint_transparent_background).toBe(false);
       expect(params.sampler).toBe('k_euler');
     }
+    expect(
+      buildNaiParameters(nai({ model: 'nai-diffusion-5-full', varietyBoost: false }), { prompt: '1girl', seed: 42 })
+        .skip_cfg_above_sigma,
+    ).toBeNull();
     const fallback = buildNaiParameters(nai({ model: 'nai-diffusion-5-full', sampler: 'ddim_v3' }), {
       prompt: '1girl',
       seed: 42,
@@ -297,8 +303,10 @@ describe('NAI V5 support', () => {
       artist: { id: 'art_a', name: 'A', prompt: '', quality: '', negative: 'my negative' },
     });
     const params = buildNaiParameters(s, { prompt: '1girl', seed: 42 });
-    expect(params).toMatchObject({ params_version: 4, steps: 14, sampler: 'k_euler_ancestral', cfg_rescale: 0 });
-    expect(params.skip_cfg_above_sigma).toBeNull();
+    expect(params).toMatchObject({ params_version: 4, steps: 14, sampler: 'k_euler_ancestral' });
+    expect('cfg_rescale' in params).toBe(false);
+    expect(params.skip_cfg_above_sigma).toBe(58);
+    expect(params.straight_alpha).toBe(true);
     // 官方 Heavy 原文,不串 5-full 的插件精选层;用户自填的不发
     expect(fullNegativePrompt(s)).toBe(naiDefaultUndesired(model));
     expect(fullNegativePrompt(s)).not.toContain('my negative');

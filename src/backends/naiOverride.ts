@@ -41,6 +41,7 @@ export function cloneNaiPlan(plan: NaiPlan): NaiPlan {
     ...plan,
     vibeIds: [...plan.vibeIds],
     vibeStrengths: plan.vibeStrengths ? { ...plan.vibeStrengths } : {},
+    preciseRefs: plan.preciseRefs ? plan.preciseRefs.map(r => ({ ...r })) : [],
   };
 }
 

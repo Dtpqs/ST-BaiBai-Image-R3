@@ -1,7 +1,8 @@
+import { normalizePropCard, type PropCardMeta } from '@/autoTag/immersiveDirector';
 import { validateComicLayout, type ComicLayout } from '@/backends/mossLayout';
 import type { CharPositionCenter } from '@/backends/naiPromptTools';
 import { normalizeOrientation, type Orientation } from '@/backends/size';
-import type { TargetSegment } from '@/autoTag/clean';
+import { resolveSafeInsertLine, type TargetSegment } from '@/autoTag/clean';
 import { FORBIDDEN_SUBTAG, serializeImageTag } from '@/st/imageTagRegex';
 import {
   CHAR_TAG_FIELDS,
@@ -37,6 +38,8 @@ export interface ImageInsertion {
   kind?: 'comic';
   /** 漫画一页的分镜(kind 为 comic 时);tag/nl/negative/characters 此时恒空。 */
   layout?: ComicLayout;
+  /** 可选实体媒介卡元数据（「身临其境」模式等产出）。 */
+  prop?: PropCardMeta | null;
 }
 
 export interface ImagePlan {
@@ -216,7 +219,17 @@ export function parseImagePlan(
     const characters = sanitizeCharacters(entry.characters, index);
     // 兼容模型按习惯返回 orientation / aspect 键
     const size = normalizeOrientation(entry.size ?? entry.orientation ?? entry.aspect);
-    images.push({ position, sourceLine, tag, nl, negative, characters, size });
+    const prop = normalizePropCard(entry.prop ?? entry.propCard);
+    images.push({
+      position,
+      sourceLine,
+      tag,
+      nl,
+      negative,
+      characters,
+      size,
+      ...(prop ? { prop } : {}),
+    });
   }
 
   const limitedImages = images.slice(0, normalizedMax);
@@ -265,6 +278,139 @@ export function parseComicPlan(raw: string, segments: TargetSegment[]): ImagePla
   images.sort((left, right) => left.sourceLine - right.sourceLine);
 
   return { images, changes: parseChanges(parsed.changes, positions) };
+}
+
+export interface PropMediaItem {
+  tag: string;
+  nl: string;
+  negative: string;
+  characters: ImageCharacterPrompt[];
+  size: Orientation;
+}
+
+export interface FallbackPropCardItem extends PropMediaItem {
+  position: string;
+  sourceLine: number;
+  prop: PropCardMeta;
+}
+
+/**
+ * 解析顶层物理隔离的 `propMedia`（为主 API 已落位的 `<bbi_prop>` 占位卡配图）。
+ * - `strict=false`（同轮并出）：宽容解析，哪怕副 API 漏写也不影响正文 `images[]`；
+ * - `strict=true`（独立轮次/手动点配图）：无有效项时抛错触发重试。
+ */
+export function parsePropMediaFromRaw(
+  raw: string,
+  expectedCount: number,
+  opts: { strict?: boolean; lockedSize?: Orientation | null; nlOn?: boolean } = {},
+): PropMediaItem[] {
+  const strict = Boolean(opts.strict);
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseObject(raw);
+  } catch (err) {
+    if (strict) throw err;
+    return [];
+  }
+  const node = parsed.propMedia ?? parsed.prop_media ?? parsed.propCards;
+  const list = Array.isArray(node)
+    ? node
+    : node && typeof node === 'object'
+      ? [node]
+      : [];
+
+  const maxCount = Math.max(1, expectedCount || 1);
+  const out: PropMediaItem[] = [];
+  for (let idx = 0; idx < list.length && out.length < maxCount; idx += 1) {
+    const rawItem = list[idx];
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+    const entry = rawItem as Record<string, unknown>;
+    try {
+      const tag = sanitizeContent(entry.tag ?? entry.prompt, 'tag', idx);
+      if (!tag) continue;
+      const nl = opts.nlOn === false ? '' : sanitizeContent(entry.nl, 'nl', idx);
+      const negative = sanitizeContent(entry.negative ?? entry.negative_prompt, 'negative', idx);
+      const rawChars = sanitizeCharacters(entry.characters, idx);
+      const characters = opts.nlOn === false
+        ? rawChars.map(c => ({ ...c, nl: '' }))
+        : rawChars;
+      const size = opts.lockedSize ?? normalizeOrientation(entry.size ?? entry.orientation ?? entry.aspect);
+      out.push({ tag, nl, negative, characters, size });
+    } catch {
+      /* 单条损坏跳过，不牵连其他项 */
+    }
+  }
+
+  if (strict && !out.length) {
+    throw new Error('AI 未返回有效的剧情道具卡配图提示词（propMedia 为空）');
+  }
+  return out;
+}
+
+/**
+ * 解析顶层物理隔离的 `propCard`（主 API 未输出 `<bbi_prop>` 时的副 API 同轮/独立兜底补位）。
+ */
+export function parseFallbackPropCardFromRaw(
+  raw: string,
+  segments: TargetSegment[],
+  opts: { strict?: boolean; lockedSize?: Orientation | null; nlOn?: boolean } = {},
+): FallbackPropCardItem | null {
+  const strict = Boolean(opts.strict);
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseObject(raw);
+  } catch (err) {
+    if (strict) throw err;
+    return null;
+  }
+  const node = parsed.propCard ?? parsed.prop_card;
+  const rawEntry = Array.isArray(node) ? node[0] : node;
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+    if (strict) throw new Error('AI 未返回有效的剧情道具卡对象（propCard 缺失）');
+    return null;
+  }
+  const entry = rawEntry as Record<string, unknown>;
+  const prop = normalizePropCard(entry.prop ?? entry.card ?? entry);
+  if (!prop) {
+    if (strict) throw new Error('AI 返回的剧情道具卡缺少有效文案字段（prop 无效）');
+    return null;
+  }
+  let tag = '';
+  let nl = '';
+  let negative = '';
+  try {
+    tag = sanitizeContent(entry.tag ?? entry.prompt, 'tag', 0);
+    nl = opts.nlOn === false ? '' : sanitizeContent(entry.nl, 'nl', 0);
+    negative = sanitizeContent(entry.negative ?? entry.negative_prompt, 'negative', 0);
+  } catch (err) {
+    if (strict) throw err;
+    return null;
+  }
+  if (!tag) {
+    if (strict) throw new Error('AI 返回的剧情道具卡缺少配图 tag');
+    return null;
+  }
+
+  const positions = new Map(segments.map(s => [s.id, s.sourceLine]));
+  const posParsed = parsePosition(entry.position ?? entry.id, positions);
+  const fallbackSeg = segments[segments.length - 1] ?? { id: 'P1', sourceLine: 0 };
+  const position = posParsed ? posParsed.position : fallbackSeg.id;
+  const sourceLine = posParsed ? posParsed.sourceLine : fallbackSeg.sourceLine;
+
+  const rawChars = sanitizeCharacters(entry.characters, 0);
+  const characters = opts.nlOn === false ? rawChars.map(c => ({ ...c, nl: '' })) : rawChars;
+  const size = opts.lockedSize ?? normalizeOrientation(entry.size ?? entry.orientation ?? entry.aspect);
+
+  return {
+    position,
+    sourceLine,
+    prop,
+    tag,
+    nl,
+    negative,
+    characters,
+    size,
+  };
 }
 
 /**
@@ -340,7 +486,7 @@ export function injectImageTags(source: string, images: ImageInsertion[]): strin
     if (!Number.isInteger(image.sourceLine) || image.sourceLine < 0 || image.sourceLine >= lines.length) {
       throw new Error(`位置 ${image.position} 对应的原始物理行已失效`);
     }
-    const line = image.sourceLine;
+    const line = resolveSafeInsertLine(source, image.sourceLine);
     const list = byLine.get(line) ?? [];
     list.push(image);
     byLine.set(line, list);

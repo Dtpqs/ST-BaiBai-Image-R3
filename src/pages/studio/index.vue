@@ -62,20 +62,29 @@ import {
   compositeFocusedInpaintToBase,
   compositeInpaintToBase,
   computeCoverCropRect,
+  deduplicateCleanFilename,
+  ensurePngImageBase64,
+  inspectImageForMetadataClean,
   inspectImageForStudioImport,
+  isFloorAnchorValidForCurrentChat,
   isStudioGalleryFolder,
   loadImageAsBase64,
+  mapCharCenterToFocusedCrop,
+  packCleanedImagesToZip,
   polishStudioPromptWithAi,
   prepareFocusedInpaintCrop,
   resizeImageToTarget,
   resolveFocusedInpaintPlan,
   saveStudioImageToGallery,
   setStudioImageAsCharCover,
+  stripImageMetadataToBlob,
   STUDIO_UNCLASSIFIED_LABEL,
   studioCategoryFromFolder,
   suggestInpaintCropBoxFromMaskRgba,
   writeStudioImageBackToFloor,
   type InpaintCropBox,
+  type StudioCleanExportFormat,
+  type StudioCleanInspection,
   type StudioImportInspection,
 } from '@/pages/studio/studioHelpers';
 import {
@@ -120,7 +129,7 @@ import {
   type StudioHandoffPayload,
   type StudioWorkMode,
 } from '@/state/studioBridge';
-import { modalHost } from '@/state/ui';
+import { modalHost, ui } from '@/state/ui';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 /* ==================== 工作模式与响应式断点 ==================== */
@@ -130,6 +139,7 @@ const MODE_TABS: { value: StudioWorkMode; label: string }[] = [
   { value: 'img2img', label: '图生图' },
   { value: 'infill', label: '重绘' },
   { value: 'augment', label: '修图' },
+  { value: 'clean', label: '清除数据' },
 ];
 
 const mode = ref<StudioWorkMode>('txt2img');
@@ -1020,9 +1030,394 @@ async function enableFocusedInpaintBox() {
 }
 
 const baseFileInput = ref<HTMLInputElement | null>(null);
-const baseGalleryPurpose = ref<'base' | 'ref' | 'recipe'>('base');
+const baseGalleryPurpose = ref<'base' | 'ref' | 'recipe' | 'clean'>('base');
 const galleryPickerOpen = ref(false);
 const baseLibPickerOpen = ref(false);
+
+/* ==================== 「清除数据」独立状态（绝不覆盖当前绘台创作底图与成品历史） ==================== */
+
+const CLEAN_FORMAT_OPTIONS: { value: StudioCleanExportFormat; label: string }[] = [
+  { value: 'png', label: 'PNG 无损' },
+  { value: 'jpg', label: 'JPG 高清' },
+  { value: 'webp', label: 'WebP 轻巧' },
+];
+
+interface StudioCleanQueueItem extends StudioCleanInspection {
+  id: string;
+  /** 去重键（图库路径 / 当前成品ID / 本地文件签名） */
+  sourceKey: string;
+}
+
+const cleanFileInput = ref<HTMLInputElement | null>(null);
+const cleanQueue = ref<StudioCleanQueueItem[]>([]);
+const activeCleanId = ref<string | null>(null);
+const cleanTarget = computed<StudioCleanQueueItem | null>(() => {
+  if (!cleanQueue.value.length) return null;
+  if (activeCleanId.value) {
+    const hit = cleanQueue.value.find(item => item.id === activeCleanId.value);
+    if (hit) return hit;
+  }
+  return cleanQueue.value[0];
+});
+const activeCleanIndex = computed(() => {
+  const cur = cleanTarget.value;
+  if (!cur) return -1;
+  return cleanQueue.value.findIndex(item => item.id === cur.id);
+});
+const cleanMetaFoundCount = computed(() => cleanQueue.value.filter(item => item.hasMetadata).length);
+const cleanFormat = ref<StudioCleanExportFormat>('png');
+const cleanQuality = ref<number>(95);
+const cleanInspecting = ref(false);
+const cleanInspectProgress = ref<{ done: number; total: number } | null>(null);
+const cleanExporting = ref(false);
+const cleanExportProgress = ref<{ done: number; total: number; phase: 'clean' | 'zip' | 'single' } | null>(null);
+
+const cleanActionLabel = computed(() => {
+  const fmt = cleanFormat.value.toUpperCase();
+  if (cleanExporting.value) {
+    const prog = cleanExportProgress.value;
+    if (prog && prog.total > 1) {
+      if (prog.phase === 'single') return `逐张保存 ${prog.done}/${prog.total}…`;
+      return prog.phase === 'zip' ? '正在打包 ZIP…' : `清洗中 ${prog.done}/${prog.total}…`;
+    }
+    return '正在清除…';
+  }
+  return `清除并保存 ${fmt}`;
+});
+
+const cleanBatchSingleLabel = computed(() => {
+  const fmt = cleanFormat.value.toUpperCase();
+  if (cleanExporting.value && cleanExportProgress.value?.phase === 'single') {
+    return `逐张保存 ${cleanExportProgress.value.done}/${cleanExportProgress.value.total}…`;
+  }
+  return `逐张保存 ${fmt} (${cleanQueue.value.length})`;
+});
+
+const cleanBatchZipLabel = computed(() => {
+  const fmt = cleanFormat.value.toUpperCase();
+  if (cleanExporting.value) {
+    const prog = cleanExportProgress.value;
+    if (prog?.phase === 'zip') return '正在打包 ZIP…';
+    if (prog?.phase === 'clean' && prog.total > 1) return `清洗中 ${prog.done}/${prog.total}…`;
+  }
+  return `打包 ZIP · ${fmt}`;
+});
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+}
+
+function selectCleanItem(id: string) {
+  activeCleanId.value = id;
+  resetStageZoom();
+}
+
+function removeCleanItem(id: string) {
+  const idx = cleanQueue.value.findIndex(item => item.id === id);
+  if (idx < 0) return;
+  cleanQueue.value.splice(idx, 1);
+  if (activeCleanId.value === id) {
+    activeCleanId.value = cleanQueue.value[Math.min(idx, cleanQueue.value.length - 1)]?.id ?? null;
+    resetStageZoom();
+  }
+}
+
+function clearCleanQueue() {
+  cleanQueue.value = [];
+  activeCleanId.value = null;
+  resetStageZoom();
+}
+
+async function enqueueCleanTargets(
+  entries: ReadonlyArray<{ src?: string; blob?: Blob; name?: string; sourceKey: string }>,
+  toastPrefix: string,
+) {
+  if (!entries.length) return;
+  cleanInspecting.value = true;
+  cleanInspectProgress.value = entries.length > 1 ? { done: 0, total: entries.length } : null;
+
+  let added = 0;
+  let skippedDup = 0;
+  let failed = 0;
+  let lastFocusedId: string | null = null;
+
+  try {
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      const existing = cleanQueue.value.find(item => item.sourceKey === entry.sourceKey);
+      if (existing) {
+        skippedDup += 1;
+        lastFocusedId = existing.id;
+      } else {
+        try {
+          const ins = await inspectImageForMetadataClean({
+            src: entry.src,
+            blob: entry.blob,
+            name: entry.name,
+          });
+          const id = randomUuid();
+          cleanQueue.value.push({ ...ins, id, sourceKey: entry.sourceKey });
+          added += 1;
+          lastFocusedId = id;
+        } catch {
+          failed += 1;
+        }
+      }
+      if (cleanInspectProgress.value) {
+        cleanInspectProgress.value = { done: i + 1, total: entries.length };
+      }
+    }
+
+    if (lastFocusedId) {
+      activeCleanId.value = lastFocusedId;
+      resetStageZoom();
+    }
+
+    if (added > 0) {
+      const extra: string[] = [];
+      if (skippedDup > 0) extra.push(`跳过重复 ${skippedDup} 张`);
+      if (failed > 0) extra.push(`读取失败 ${failed} 张`);
+      const tail = extra.length ? `（${extra.join('，')}）` : '';
+      toastr.success(
+        added === 1
+          ? `已加入待清除队列并完成元数据检测${tail}`
+          : `${toastPrefix}已批量加入 ${added} 张图片并完成检测${tail}`,
+        '清除数据',
+      );
+    } else if (skippedDup > 0 && failed === 0) {
+      toastr.info(skippedDup === 1 ? '该图片已在待清除队列中' : `所选 ${skippedDup} 张图片均已在队列中`, '清除数据');
+    } else if (failed > 0) {
+      toastr.error(`有 ${failed} 张图片未能读取，请检查图片文件是否完整`, '清除数据');
+    }
+  } finally {
+    cleanInspecting.value = false;
+    cleanInspectProgress.value = null;
+  }
+}
+
+async function loadCleanTargetFromSrc(src: string, name?: string) {
+  const s = src.trim();
+  if (!s) return;
+  await enqueueCleanTargets([{ src: s, name, sourceKey: `src:${s}` }], '图库');
+}
+
+async function loadCleanTargetsFromGallery(srcs: string[]) {
+  const list = srcs
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(src => ({
+      src,
+      name: decodeURIComponent(src.split('/').pop() ?? 'image.png').replace(/\.[^.]+$/, ''),
+      sourceKey: `src:${src}`,
+    }));
+  await enqueueCleanTargets(list, '图库');
+}
+
+async function loadCleanTargetFromCurrent() {
+  const curSrc = activeResult.value?.url || baseImageSrc.value;
+  if (!curSrc) {
+    toastr.warning('当前绘台画布还没有图片，可从「图库」或「本地」挑选', '清除数据');
+    return;
+  }
+  const label = activeResult.value ? '绘台当前成品' : '绘台当前底图';
+  const key = activeResult.value ? `res:${activeResult.value.id}` : `base:${curSrc.slice(0, 128)}:${curSrc.length}`;
+  await enqueueCleanTargets([{ src: curSrc, name: label, sourceKey: key }], '当前绘台');
+}
+
+async function loadAllStudioResultsToClean() {
+  if (!results.value.length) return;
+  const list = results.value.map((item, idx) => ({
+    src: item.url,
+    name: `绘台成品_${idx + 1}`,
+    sourceKey: `res:${item.id}`,
+  }));
+  await enqueueCleanTargets(list, '当前绘台');
+}
+
+async function onCleanFileChange(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const files = input.files ? Array.from(input.files) : [];
+  input.value = '';
+  if (!files.length) return;
+  const list = files.map(file => ({
+    blob: file,
+    name: file.name.replace(/\.[^.]+$/, ''),
+    sourceKey: `file:${file.name}:${file.size}:${file.lastModified}`,
+  }));
+  await enqueueCleanTargets(list, '本地');
+}
+
+async function runCleanSingleItem(target: StudioCleanQueueItem) {
+  if (!target?.imageSrc || cleanExporting.value) return;
+  cleanExporting.value = true;
+  cleanExportProgress.value = { done: 0, total: 1, phase: 'clean' };
+  try {
+    const res = await stripImageMetadataToBlob(target.imageSrc, {
+      format: cleanFormat.value,
+      quality: cleanQuality.value / 100,
+      name: target.name,
+    });
+    triggerBlobDownload(res.blob, res.filename);
+    const fmtLabel = cleanFormat.value.toUpperCase();
+    const stealthNote = res.scrubbedStealthPixels > 0 ? '及隐写位' : '';
+    toastr.success(
+      `已清除全部元数据${stealthNote}并保存 ${fmtLabel}（${formatByteSize(res.blob.size)}）`,
+      '清除数据',
+    );
+  } catch (err) {
+    toastr.error(err instanceof Error ? err.message : String(err), '清除数据');
+  } finally {
+    cleanExporting.value = false;
+    cleanExportProgress.value = null;
+  }
+}
+
+async function runCleanBatchSingle() {
+  if (!cleanQueue.value.length) {
+    toastr.warning('请先从「当前 / 图库 / 本地」选择需要清除元数据的图片', '清除数据');
+    return;
+  }
+  if (cleanQueue.value.length === 1) {
+    await runCleanSingleItem(cleanQueue.value[0]);
+    return;
+  }
+  if (cleanExporting.value) return;
+
+  const list = [...cleanQueue.value];
+  const fmt = cleanFormat.value;
+  const quality = cleanQuality.value / 100;
+  const usedNames = new Set<string>();
+  cleanExporting.value = true;
+  cleanExportProgress.value = { done: 0, total: list.length, phase: 'single' };
+
+  let savedCount = 0;
+  let totalBytes = 0;
+  let totalScrubbedPixels = 0;
+  let failedCount = 0;
+
+  try {
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      try {
+        const res = await stripImageMetadataToBlob(item.imageSrc, {
+          format: fmt,
+          quality,
+          name: item.name,
+        });
+        const uniqueName = deduplicateCleanFilename(res.filename, usedNames);
+        triggerBlobDownload(res.blob, uniqueName);
+        savedCount += 1;
+        totalBytes += res.blob.size;
+        totalScrubbedPixels += res.scrubbedStealthPixels;
+        if (i < list.length - 1) {
+          await new Promise(resolve => window.setTimeout(resolve, 260));
+        }
+      } catch {
+        failedCount += 1;
+      }
+      cleanExportProgress.value = { done: i + 1, total: list.length, phase: 'single' };
+    }
+
+    if (!savedCount) {
+      throw new Error('批量逐张保存未能产出有效图片，请重试');
+    }
+
+    const fmtLabel = fmt.toUpperCase();
+    const stealthNote = totalScrubbedPixels > 0 ? '与隐写位' : '';
+    const failNote = failedCount > 0 ? `，${failedCount} 张跳过` : '';
+    toastr.success(
+      `已逐张清除并保存 ${savedCount} 张 ${fmtLabel}（共 ${formatByteSize(totalBytes)}，已清元数据${stealthNote}${failNote}）`,
+      '清除数据',
+    );
+  } catch (err) {
+    toastr.error(err instanceof Error ? err.message : String(err), '清除数据');
+  } finally {
+    cleanExporting.value = false;
+    cleanExportProgress.value = null;
+  }
+}
+
+async function runCleanAndDownload() {
+  if (!cleanQueue.value.length) {
+    toastr.warning('请先从「当前 / 图库 / 本地」选择需要清除元数据的图片', '清除数据');
+    return;
+  }
+  if (cleanQueue.value.length === 1) {
+    await runCleanSingleItem(cleanQueue.value[0]);
+    return;
+  }
+  if (cleanExporting.value) return;
+
+  const list = [...cleanQueue.value];
+  const fmt = cleanFormat.value;
+  const quality = cleanQuality.value / 100;
+  cleanExporting.value = true;
+  cleanExportProgress.value = { done: 0, total: list.length, phase: 'clean' };
+
+  const cleanedFiles: Array<{ filename: string; bytes: Uint8Array }> = [];
+  let totalScrubbedPixels = 0;
+  let failedCount = 0;
+
+  try {
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      try {
+        const res = await stripImageMetadataToBlob(item.imageSrc, {
+          format: fmt,
+          quality,
+          name: item.name,
+        });
+        const bytes = new Uint8Array(await res.blob.arrayBuffer());
+        cleanedFiles.push({ filename: res.filename, bytes });
+        totalScrubbedPixels += res.scrubbedStealthPixels;
+      } catch {
+        failedCount += 1;
+      }
+      cleanExportProgress.value = { done: i + 1, total: list.length, phase: 'clean' };
+    }
+
+    if (!cleanedFiles.length) {
+      throw new Error('批量清洗未能产出有效图片，请重试');
+    }
+
+    cleanExportProgress.value = { done: list.length, total: list.length, phase: 'zip' };
+    const packed = packCleanedImagesToZip(cleanedFiles);
+    const fmtLabel = fmt.toUpperCase();
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const zipName = `柏宝绘_清除数据_${packed.fileCount}张_${fmtLabel}_${stamp}.zip`;
+    triggerBlobDownload(packed.blob, zipName);
+
+    const stealthNote = totalScrubbedPixels > 0 ? '与隐写位' : '';
+    const failNote = failedCount > 0 ? `，${failedCount} 张跳过` : '';
+    toastr.success(
+      `已批量清除 ${packed.fileCount} 张图片元数据${stealthNote}并打包 ${fmtLabel}（${formatByteSize(packed.blob.size)}${failNote}）`,
+      '清除数据',
+    );
+  } catch (err) {
+    toastr.error(err instanceof Error ? err.message : String(err), '清除数据');
+  } finally {
+    cleanExporting.value = false;
+    cleanExportProgress.value = null;
+  }
+}
 
 const augmentType = ref<NaiAugmentReqType>('bg-removal');
 const augmentPrompt = ref('');
@@ -1574,7 +1969,7 @@ async function onImportModalConfirm(decision: StudioImportDecision) {
       if (ins.imageSrc) {
         await appendPreciseRefFromSrc(ins.imageSrc, ins.name, decision.refType);
       }
-      if (mode.value === 'augment') mode.value = 'txt2img';
+      if (mode.value === 'augment' || mode.value === 'clean') mode.value = 'txt2img';
       mobilePane.value = 'edit';
       toastr.success(`已将「${ins.name}」加入精准参考`, '绘台');
       return;
@@ -1603,6 +1998,7 @@ async function onBaseFileChange(e: Event) {
         reader.onerror = () => reject(new Error('读取图片失败'));
         reader.readAsDataURL(file);
       });
+      floorAnchor.value = null;
       await setBaseImageFromSrc(dataUrl, true);
       toastr.success('已载入待处理原图', '绘台');
       return;
@@ -1617,6 +2013,7 @@ async function onBaseFileChange(e: Event) {
       pendingImport.value = ins;
       importModalOpen.value = true;
     } else {
+      floorAnchor.value = null;
       await setBaseImageFromSrc(ins.imageSrc, true);
       toastr.success('已载入底图，可在画布查看或涂抹遮罩', '绘台');
     }
@@ -1651,12 +2048,17 @@ async function onGalleryPicked(imagePath: string) {
   try {
     const fname = decodeURIComponent(imagePath.split('/').pop() ?? 'image.png').replace(/\.[^.]+$/, '');
     const imageKey = decodeURIComponent(imagePath).replace(/^\/+/, '');
+    if (baseGalleryPurpose.value === 'clean') {
+      await loadCleanTargetFromSrc(imagePath, fname);
+      return;
+    }
     if (baseGalleryPurpose.value === 'ref') {
       await appendPreciseRefFromSrc(imagePath, fname, 'character');
       toastr.success('已从图库添加到精准参考', '绘台');
       return;
     }
     if (mode.value === 'augment' && baseGalleryPurpose.value === 'base') {
+      floorAnchor.value = null;
       await setBaseImageFromSrc(imagePath, true);
       toastr.success('已从图库载入待处理原图', '绘台');
       return;
@@ -1669,6 +2071,7 @@ async function onGalleryPicked(imagePath: string) {
       recommendedAction: baseGalleryPurpose.value === 'recipe' ? 'recipe' : 'base',
     });
     if (baseGalleryPurpose.value === 'base' && !ins.hasRecipe) {
+      floorAnchor.value = ins.floorAnchor ?? null;
       await setBaseImageFromSrc(ins.imageSrc || imagePath, true);
       toastr.success('已从图库载入底图', '绘台');
       return;
@@ -1746,6 +2149,22 @@ const floorAnchor = ref<StudioFloorAnchor | null>(null);
 const linkedCharName = ref('');
 const coverAssignOpen = ref(false);
 
+/** 响应式追踪当前活跃聊天 ID 与变更计数，切聊天/回主页/删楼瞬间联动隐藏失效的跨对话回填锚点。 */
+const currentChatId = ref<string>(String(getContext()?.getCurrentChatId?.() ?? '').trim());
+const chatAnchorTick = ref(0);
+function refreshCurrentChatAnchorState() {
+  currentChatId.value = String(getContext()?.getCurrentChatId?.() ?? '').trim();
+  chatAnchorTick.value += 1;
+}
+
+/** 仅当 floorAnchor 严格归属于当前打开的对话且目标楼层/槽位存在时才生效，彻底根治跨对话回填串台。 */
+const activeFloorAnchor = computed<StudioFloorAnchor | null>(() => {
+  void chatAnchorTick.value;
+  return isFloorAnchorValidForCurrentChat(floorAnchor.value, currentChatId.value)
+    ? floorAnchor.value
+    : null;
+});
+
 const activeResult = computed(
   () => results.value.find(r => r.id === activeResultId.value) ?? results.value[0] ?? null,
 );
@@ -1777,12 +2196,12 @@ function buildRunPlan(): NaiPlan {
   return base;
 }
 
-async function resolveStudioPreciseRefs(): Promise<NaiResolvedPreciseRef[]> {
-  if (!supportsPrecise.value || !preciseRefs.value.length) return [];
-  if (mode.value === 'infill' && isV5.value) return [];
+async function resolveStudioPreciseRefs(targetModel: string): Promise<NaiResolvedPreciseRef[]> {
+  if (!naiSupportsPreciseRef(targetModel) || !preciseRefs.value.length) return [];
+  if (mode.value === 'infill' && isNai5(targetModel)) return [];
   const out: NaiResolvedPreciseRef[] = [];
   for (const item of preciseRefs.value) {
-    const b64 = await preparePreciseRefBase64(item.rawSrc);
+    const b64 = await preparePreciseRefBase64(item.rawSrc, targetModel);
     out.push({
       imageBase64: b64,
       refType: item.refType,
@@ -1796,7 +2215,7 @@ async function resolveStudioPreciseRefs(): Promise<NaiResolvedPreciseRef[]> {
 }
 
 async function startGenerate() {
-  if (generating.value) return;
+  if (generating.value || mode.value === 'clean') return;
   const ep = effectiveEndpoint.value;
   if (!ep.url.trim() || !ep.key.trim()) {
     toastr.warning('请先在「渠道」页填好 NAI 接入点地址和 API Key', '绘台');
@@ -1838,12 +2257,13 @@ async function startGenerate() {
         baseImageHeight.value || heightVal.value,
       );
       genStatus.value = `2× 纯超分至 ${target.width}×${target.height}…`;
+      const pngBase = await ensurePngImageBase64(baseImageSrc.value || baseImageBase64.value);
       const release = await acquireNaiSlot(signal, ep.id);
       try {
         const res = await upscaleNaiV5Image(
           { endpointId: ep.id, url: ep.url, key: ep.key },
           {
-            image: baseImageBase64.value,
+            image: pngBase.base64,
             model: effectiveModel.value,
           },
           signal,
@@ -1877,16 +2297,13 @@ async function startGenerate() {
       const rawW = baseImageWidth.value || widthVal.value;
       const rawH = baseImageHeight.value || heightVal.value;
       const fit = fitAugmentDimensions(rawW, rawH);
-      // 若原图非 64 倍数或超 314 万像素上限，同步缩放图片字节以与 JSON width/height 严格一致，防官方 400 校验拒收
-      const preparedAugBase =
-        baseImageWidth.value === fit.width && baseImageHeight.value === fit.height
-          ? { base64: baseImageBase64.value, dataUrl: baseImageSrc.value }
-          : await resizeImageToTarget(
-              baseImageSrc.value || baseImageBase64.value,
-              fit.width,
-              fit.height,
-              'image',
-            );
+      // 统一经 resizeImageToTarget 对齐 64 倍数/314 万像素上限并确保发出字节为标准 PNG（已是目标尺寸 PNG 时零重绘直出）
+      const preparedAugBase = await resizeImageToTarget(
+        baseImageSrc.value || baseImageBase64.value,
+        fit.width,
+        fit.height,
+        'image',
+      );
       const release = await acquireNaiSlot(signal, ep.id);
       try {
         const list = await augmentNaiImages(
@@ -1928,7 +2345,18 @@ async function startGenerate() {
     }
 
     const baseRunPlan = buildRunPlan();
-    const resolvedRefs = await resolveStudioPreciseRefs();
+    // 按模型族缓存精准参考预处理结果（V5 走 97 档 1MP 裁切 / V4.5 走黑边填充），确保随机画师串跨模型抽签时绝不发错分桶
+    const preciseRefCache = new Map<string, NaiResolvedPreciseRef[]>();
+    const getResolvedRefsForModel = async (targetModel: string): Promise<NaiResolvedPreciseRef[]> => {
+      if (!naiSupportsPreciseRef(targetModel) || !preciseRefs.value.length) return [];
+      if (mode.value === 'infill' && isNai5(targetModel)) return [];
+      const bucketKey = isNai5(targetModel) ? 'v5' : 'v45';
+      const cached = preciseRefCache.get(bucketKey);
+      if (cached) return cached;
+      const computedRefs = await resolveStudioPreciseRefs(targetModel);
+      preciseRefCache.set(bucketKey, computedRefs);
+      return computedRefs;
+    };
     const isEnhanceRun = mode.value === 'img2img' && enhanceScale.value !== 'none';
     const isFocusedInfill = mode.value === 'infill' && !!inpaintCropBox.value;
     const fullBaseW = baseImageWidth.value || widthVal.value;
@@ -1971,13 +2399,19 @@ async function startGenerate() {
     const enhanceBaseCache = new Map<string, { base64: string; dataUrl: string }>();
     const charPrompts: ImageCharacterPrompt[] = characters.value
       .filter(c => c.tag.trim())
-      .map(c => ({
-        name: c.name.trim() || '角色',
-        tag: c.tag.trim(),
-        nl: c.nl.trim(),
-        ...(c.uc.trim() ? { uc: c.uc.trim() } : {}),
-        ...(c.center ? { center: c.center } : {}),
-      }));
+      .map(c => {
+        const mappedCenter =
+          focusPlan && c.center
+            ? mapCharCenterToFocusedCrop(c.center, fullBaseW, fullBaseH, focusPlan)
+            : c.center;
+        return {
+          name: c.name.trim() || '角色',
+          tag: c.tag.trim(),
+          nl: c.nl.trim(),
+          ...(c.uc.trim() ? { uc: c.uc.trim() } : {}),
+          ...(mappedCenter ? { center: mappedCenter } : {}),
+        };
+      });
     const runPromptTag = buildCurrentPromptTagForSidecar();
     const snapshotSections = promptSections.value
       .filter(s => s.text.trim())
@@ -2013,7 +2447,8 @@ async function startGenerate() {
         i === 0 && seedLocked.value && seedVal.value > 0
           ? Math.floor(seedVal.value)
           : decideSeed('nai', undefined, runPlan);
-      const effectiveInpaintStr = supportsInpaintStrength.value ? infillStrength.value : 1.0;
+      const effectiveInpaintStr = naiSupportsInpaintStrength(runPlan.model) ? infillStrength.value : 1.0;
+      const runResolvedRefs = await getResolvedRefsForModel(runPlan.model);
       const useClientFeatherComposite =
         mode.value === 'infill' && (!!focusPlan || infillAddOriginal.value);
 
@@ -2062,7 +2497,7 @@ async function startGenerate() {
           ignoreComicDirector: true,
           negativeOverride: negativeOverride.value.trim() || undefined,
           studioDirectMode: !randomArtistMode.value,
-          preciseRefs: resolvedRefs,
+          preciseRefs: runResolvedRefs,
           skipPlanPreciseRefs: true,
           ...(mode.value === 'img2img'
             ? {
@@ -2270,8 +2705,11 @@ async function saveActiveToGallery(favorite = false) {
 
 async function writeBackToFloor() {
   const item = activeResult.value;
-  const anchor = floorAnchor.value;
-  if (!item || !anchor) return;
+  const anchor = activeFloorAnchor.value;
+  if (!item || !anchor) {
+    toastr.warning('当前对话中未关联有效楼层槽位，无法回填', '绘台');
+    return;
+  }
   try {
     await writeStudioImageBackToFloor(anchor, item.url, item.seed, item.meta);
     toastr.success(`已回填到第 ${anchor.floor + 1} 楼槽位（可在同槽对比查看）`, '绘台');
@@ -2332,12 +2770,13 @@ async function quickUpscaleActiveResult() {
       return;
     }
     const target = naiV5UpscaleTargetSize(loaded.width, loaded.height);
+    const pngBase = await ensurePngImageBase64(loaded.dataUrl);
     genStatus.value = `2× 超分至 ${target.width}×${target.height}…`;
     const release = await acquireNaiSlot(signal, ep.id);
     try {
       const res = await upscaleNaiV5Image(
         { endpointId: ep.id, url: ep.url, key: ep.key },
-        { image: loaded.base64, model: effectiveModel.value },
+        { image: pngBase.base64, model: effectiveModel.value },
         signal,
         {
           onRetry: info => {
@@ -2403,6 +2842,7 @@ const stageShowingCompare = computed(
 );
 
 const stageCanZoom = computed(() => {
+  if (mode.value === 'clean') return !!cleanTarget.value?.imageSrc;
   if (stageShowingInpaintCanvas.value) return false;
   return !!(activeResult.value || (mode.value !== 'txt2img' && baseImageSrc.value));
 });
@@ -2696,6 +3136,7 @@ async function setBaseFromRefAsset(asset: NaiRefAsset) {
     const dataUrl = data.image.startsWith('data:')
       ? data.image
       : `data:${data.mime || 'image/png'};base64,${data.image}`;
+    floorAnchor.value = null;
     await setBaseImageFromSrc(dataUrl, true);
     baseLibPickerOpen.value = false;
     toastr.success(`已载入底图「${asset.name}」`, '绘台');
@@ -2954,7 +3395,9 @@ async function applyWorkspaceSnapshot(snap: StudioSessionSnapshot) {
   augmentEmotion.value = snap.augmentEmotion || 'happy';
   augmentDefry.value = typeof snap.augmentDefry === 'number' ? snap.augmentDefry : 0;
 
-  floorAnchor.value = snap.floorAnchor ? { ...snap.floorAnchor } : null;
+  // 仅保留携带有效 chatId 的楼层锚点（老版本锁定快照里的无 chatId 孤儿锚点自动丢弃防跨对话串台）
+  refreshCurrentChatAnchorState();
+  floorAnchor.value = snap.floorAnchor?.chatId ? { ...snap.floorAnchor } : null;
   linkedCharName.value = snap.linkedCharName ?? '';
 
   if (Array.isArray(snap.results)) {
@@ -3088,15 +3531,45 @@ watch(
 watch(
   () => studioBridge.seq,
   () => {
+    refreshCurrentChatAnchorState();
     const next = consumeStudioHandoff();
     if (next) void applyHandoff(next);
   },
 );
 
+watch(
+  () => [ui.open, ui.activePage] as const,
+  ([open, page]) => {
+    if (open && page === 'studio') {
+      refreshCurrentChatAnchorState();
+    }
+  },
+);
+
+let detachChatEvents: (() => void) | null = null;
+
 onMounted(async () => {
+  refreshCurrentChatAnchorState();
   mq.addEventListener('change', onMqChange);
   window.addEventListener('keydown', onStageKeyDown);
   window.addEventListener('keyup', onStageKeyUp);
+  const ctx = getContext();
+  const ev = ctx?.eventTypes ?? ctx?.event_types;
+  if (ctx?.eventSource && ev) {
+    const onChatEvt = () => refreshCurrentChatAnchorState();
+    const boundNames: string[] = [];
+    for (const name of [ev.CHAT_CHANGED, ev.MESSAGE_DELETED, ev.MESSAGE_UPDATED]) {
+      if (name) {
+        ctx.eventSource.on(name, onChatEvt);
+        boundNames.push(name);
+      }
+    }
+    detachChatEvents = () => {
+      for (const name of boundNames) {
+        ctx.eventSource.off?.(name, onChatEvt);
+      }
+    };
+  }
   if (studioSessionLocked.value) {
     const snap = getStudioMemorySnapshot() ?? (await loadStudioWorkspaceSnapshot());
     if (snap) {
@@ -3115,6 +3588,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   flushWorkspaceSave();
+  detachChatEvents?.();
+  detachChatEvents = null;
   detachWindowStagePan();
   window.removeEventListener('keydown', onStageKeyDown);
   window.removeEventListener('keyup', onStageKeyUp);
@@ -3147,6 +3622,7 @@ onBeforeUnmount(() => {
 
       <div class="stu-top-right">
         <button
+          v-if="mode !== 'clean'"
           ref="catBtnRef"
           type="button"
           class="bbi-btn bbi-btn-sm stu-cat-btn"
@@ -3161,7 +3637,7 @@ onBeforeUnmount(() => {
         </button>
 
         <button
-          v-if="mode !== 'augment'"
+          v-if="mode !== 'augment' && mode !== 'clean'"
           type="button"
           class="bbi-btn bbi-btn-sm stu-artist-btn"
           :class="{ 'is-active': randomArtistMode || !!selectedArtistName || !!selectedArtistId }"
@@ -3208,8 +3684,11 @@ onBeforeUnmount(() => {
         @click="mobilePane = 'canvas'"
       >
         画布
-        <span v-if="results.length" class="stu-msw-badge">{{ results.length }}</span>
-        <span v-else-if="baseImageSrc && mode !== 'txt2img'" class="stu-msw-badge">底图</span>
+        <span v-if="mode === 'clean' && cleanQueue.length" class="stu-msw-badge">
+          {{ cleanQueue.length > 1 ? cleanQueue.length : '原图' }}
+        </span>
+        <span v-else-if="mode !== 'clean' && results.length" class="stu-msw-badge">{{ results.length }}</span>
+        <span v-else-if="mode !== 'clean' && baseImageSrc && mode !== 'txt2img'" class="stu-msw-badge">底图</span>
       </button>
     </div>
 
@@ -3223,14 +3702,208 @@ onBeforeUnmount(() => {
         @focusout="onEditorFocusOut"
       >
         <div class="stu-scroll">
-          <!-- 楼层来源锚点轻提示 -->
-          <div v-if="floorAnchor" class="stu-anchor-bar">
-            <span>已关联第 {{ floorAnchor.floor + 1 }} 楼图片槽位 · 精修后可一键回填</span>
+          <!-- 楼层来源锚点轻提示（严格校验同源聊天 chatId，切对话瞬间自动隐藏） -->
+          <div v-if="activeFloorAnchor && mode !== 'clean'" class="stu-anchor-bar">
+            <span>已关联第 {{ activeFloorAnchor.floor + 1 }} 楼图片槽位 · 精修后可一键回填</span>
             <button type="button" class="stu-link-btn" @click="floorAnchor = null">解除</button>
           </div>
 
+          <!-- 「清除数据」独立面板：支持 当前 / 图库 / 本地 单图与批量选图，纯本地清除元数据与隐写并自选保存格式 -->
+          <template v-if="mode === 'clean'">
+            <div class="stu-card">
+              <div class="stu-card-head">
+                <span class="stu-sec-title">
+                  待清除图片<template v-if="cleanQueue.length > 1"> ({{ cleanQueue.length }})</template>
+                </span>
+                <div class="stu-head-ops">
+                  <button
+                    class="bbi-btn bbi-btn-sm stu-xs-btn"
+                    type="button"
+                    :disabled="cleanInspecting || cleanExporting"
+                    title="加入绘台当前正在查看的成品或底图"
+                    @click="loadCleanTargetFromCurrent"
+                  >
+                    当前
+                  </button>
+                  <button
+                    class="bbi-btn bbi-btn-sm stu-xs-btn"
+                    type="button"
+                    :disabled="cleanInspecting || cleanExporting"
+                    title="从图库单选或多选批量导入图片"
+                    @click="baseGalleryPurpose = 'clean'; galleryPickerOpen = true"
+                  >
+                    图库
+                  </button>
+                  <button
+                    class="bbi-btn bbi-btn-sm stu-xs-btn"
+                    type="button"
+                    :disabled="cleanInspecting || cleanExporting"
+                    title="从本地单选或多选批量导入图片"
+                    @click="cleanFileInput?.click()"
+                  >
+                    本地
+                  </button>
+                  <input ref="cleanFileInput" type="file" accept="image/*" multiple hidden @change="onCleanFileChange" />
+                </div>
+              </div>
+
+              <div v-if="results.length > 1" class="stu-clean-quick-row">
+                <button
+                  type="button"
+                  class="stu-link-btn"
+                  :disabled="cleanInspecting || cleanExporting"
+                  @click="loadAllStudioResultsToClean"
+                >
+                  + 一键导入当前绘台全部 {{ results.length }} 张成品
+                </button>
+              </div>
+
+              <p v-if="cleanInspecting && !cleanQueue.length" class="stu-empty-hint">
+                {{
+                  cleanInspectProgress
+                    ? `正在本地读取并检测元数据 ${cleanInspectProgress.done}/${cleanInspectProgress.total}…`
+                    : '正在本地读取并检测图片元数据…'
+                }}
+              </p>
+
+              <div v-else-if="cleanTarget" class="stu-clean-box">
+                <!-- 队列总览栏与批量缩略图条（≥ 2 张时自动展开，单图时极简隐藏不占高度） -->
+                <div v-if="cleanQueue.length > 1" class="stu-clean-batch-wrap">
+                  <div class="stu-clean-batch-bar">
+                    <span class="stu-clean-batch-summary">
+                      <template v-if="cleanInspecting && cleanInspectProgress">
+                        正在检测 {{ cleanInspectProgress.done }}/{{ cleanInspectProgress.total }}…
+                      </template>
+                      <template v-else>
+                        共 {{ cleanQueue.length }} 张 · {{ cleanMetaFoundCount }} 张检出生图元数据
+                      </template>
+                    </span>
+                    <button
+                      type="button"
+                      class="stu-link-btn"
+                      :disabled="cleanExporting"
+                      @click="clearCleanQueue"
+                    >
+                      清空
+                    </button>
+                  </div>
+
+                  <div class="stu-clean-strip" role="listbox" aria-label="批量待清除图片队列">
+                    <div
+                      v-for="item in cleanQueue"
+                      :key="item.id"
+                      class="stu-clean-thumb-item"
+                      :class="{ 'is-on': cleanTarget.id === item.id }"
+                      :title="item.name"
+                      @click="selectCleanItem(item.id)"
+                    >
+                      <img :src="item.imageSrc" :alt="item.name" />
+                      <span
+                        v-if="item.hasMetadata"
+                        class="stu-clean-meta-dot"
+                        title="检测到生图元数据"
+                      />
+                      <button
+                        type="button"
+                        class="stu-film-del"
+                        title="从队列移除"
+                        :disabled="cleanExporting"
+                        @click.stop="removeCleanItem(item.id)"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 当前选中项详情与实时检测状态 -->
+                <div class="stu-base-preview">
+                  <img
+                    :src="cleanTarget.imageSrc"
+                    alt="待清除原图"
+                    class="stu-base-thumb"
+                    @click="isMobile && (mobilePane = 'canvas')"
+                  />
+                  <div class="stu-base-meta">
+                    <div class="stu-clean-name-row">
+                      <div class="stu-clean-name" :title="cleanTarget.name">{{ cleanTarget.name }}</div>
+                      <button
+                        v-if="cleanQueue.length === 1"
+                        type="button"
+                        class="stu-link-btn"
+                        :disabled="cleanExporting"
+                        @click="clearCleanQueue"
+                      >
+                        清空
+                      </button>
+                      <button
+                        v-else
+                        type="button"
+                        class="stu-link-btn"
+                        :disabled="cleanExporting"
+                        title="仅导出当前预览的这一张干净图"
+                        @click="runCleanSingleItem(cleanTarget)"
+                      >
+                        单存此张
+                      </button>
+                    </div>
+                    <div class="stu-base-dim-row">
+                      <span>{{ cleanTarget.width }}×{{ cleanTarget.height }}</span>
+                      <span class="stu-muted">· {{ cleanTarget.originalFormat }} · {{ formatByteSize(cleanTarget.originalBytes) }}</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="stu-clean-status" :class="{ 'is-found': cleanTarget.hasMetadata }">
+                  <Icon :name="cleanTarget.hasMetadata ? 'sparkles' : 'check'" :size="12" />
+                  <span>{{ cleanTarget.summary }}</span>
+                </div>
+              </div>
+
+              <p v-else class="stu-empty-hint">
+                点右上角「当前 / 图库 / 本地」单选或多选载入图片，可一键彻底清除生图提示词、参数、EXIF 与 Alpha 隐写信息（多图支持逐张保存或打包 ZIP）。
+              </p>
+            </div>
+
+            <div class="stu-card">
+              <div class="stu-card-head">
+                <span class="stu-sec-title">保存格式</span>
+              </div>
+              <div class="bbi-segmented stu-clean-fmt-seg" role="tablist" aria-label="清除数据保存格式">
+                <button
+                  v-for="opt in CLEAN_FORMAT_OPTIONS"
+                  :key="opt.value"
+                  type="button"
+                  role="tab"
+                  class="bbi-seg stu-clean-fmt-btn"
+                  :class="{ 'is-on': cleanFormat === opt.value }"
+                  :aria-selected="cleanFormat === opt.value"
+                  @click="cleanFormat = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+
+              <div v-if="cleanFormat !== 'png'" class="stu-slider-row">
+                <span class="stu-slider-label">导出画质</span>
+                <input
+                  v-model.number="cleanQuality"
+                  class="bbi-range stu-range"
+                  type="range"
+                  min="70"
+                  max="100"
+                  step="1"
+                />
+                <span class="stu-slider-val">{{ cleanQuality }}%</span>
+              </div>
+
+              <p class="stu-augment-cost-tip">
+                单张保存与打包 ZIP 均按上方所选格式（{{ cleanFormat.toUpperCase() }}）导出；纯本地像素重绘，彻底剥离 PNG 文本块、Alpha 隐写与 EXIF / XMP 元数据，不上传网络、不消耗点数。
+              </p>
+            </div>
+          </template>
+
           <!-- 非文生图模式的底图卡片 -->
-          <div v-if="mode !== 'txt2img'" class="stu-card">
+          <div v-if="mode !== 'txt2img' && mode !== 'clean'" class="stu-card">
             <div class="stu-card-head">
               <span class="stu-sec-title">{{ mode === 'augment' ? '待处理原图' : '底图' }}</span>
               <div class="stu-head-ops">
@@ -3465,8 +4138,8 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
-          <!-- 非修图且非纯超分模式：正面提示词多分区 + 紧凑角色槽 + 精准参考 + 自由参数区 -->
-          <template v-if="mode !== 'augment' && !isPureUpscaleMode">
+          <!-- 非修图、非清除数据且非纯超分模式：正面提示词多分区 + 紧凑角色槽 + 精准参考 + 自由参数区 -->
+          <template v-if="mode !== 'augment' && mode !== 'clean' && !isPureUpscaleMode">
             <!-- 1. 正面提示词（支持主体 + 多分区折叠编辑，所见即所得） -->
             <div class="stu-card">
               <div class="stu-card-head">
@@ -3915,57 +4588,101 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 桌面端左栏吸底生成条 -->
-        <footer v-if="!isMobile" class="stu-foot">
-          <select
-            v-model="studioEndpointId"
-            class="bbi-input bbi-select stu-ep-sel"
-            :title="studioEndpointId ? '绘台专属接入点（最高优先，已自动记忆）' : `跟随方案接入点：${planBoundEndpoint.name || '未命名'}`"
-            aria-label="绘台专属接入点"
-          >
-            <option value="">跟随方案</option>
-            <option v-for="ep in settings.nai.endpoints" :key="ep.id" :value="ep.id">
-              {{ ep.name || '未命名接入点' }}
-            </option>
-          </select>
-
-          <span
-            class="stu-cost-note"
-            title="实际消耗以 NovelAI 官方结算为准，请在顶部查看实时点数与 V5 余额"
-          >
-            点数消耗以官方为准
-          </span>
-
-          <div class="stu-foot-right">
+        <footer
+          v-if="!isMobile"
+          class="stu-foot"
+          :class="{ 'stu-foot--clean-batch': mode === 'clean' && cleanQueue.length > 1 }"
+        >
+          <template v-if="mode === 'clean'">
+            <template v-if="cleanQueue.length > 1">
+              <button
+                class="bbi-btn bbi-btn-sm stu-clean-batch-btn"
+                type="button"
+                :disabled="cleanExporting || cleanInspecting"
+                :title="`按上方所选 ${cleanFormat.toUpperCase()} 格式逐张下载全部 ${cleanQueue.length} 张干净图片`"
+                @click="runCleanBatchSingle"
+              >
+                <Icon name="download" :size="13" />
+                {{ cleanBatchSingleLabel }}
+              </button>
+              <button
+                class="bbi-btn bbi-btn-sm bbi-btn-primary stu-clean-batch-btn"
+                type="button"
+                :disabled="cleanExporting || cleanInspecting"
+                :title="`按上方所选 ${cleanFormat.toUpperCase()} 格式转换全部 ${cleanQueue.length} 张并打包为一个 ZIP`"
+                @click="runCleanAndDownload"
+              >
+                <Icon name="items" :size="13" />
+                {{ cleanBatchZipLabel }}
+              </button>
+            </template>
+            <template v-else>
+              <span class="stu-cost-note">纯本地处理 · 0 点数消耗</span>
+              <div class="stu-foot-right">
+                <button
+                  class="bbi-btn bbi-btn-sm bbi-btn-primary stu-gen-btn"
+                  type="button"
+                  :disabled="!cleanQueue.length || cleanExporting || cleanInspecting"
+                  @click="runCleanAndDownload"
+                >
+                  <Icon name="download" :size="13" />
+                  {{ cleanActionLabel }}
+                </button>
+              </div>
+            </template>
+          </template>
+          <template v-else>
             <select
-              v-if="mode !== 'augment' && !isPureUpscaleMode"
-              v-model.number="batchCount"
-              class="bbi-input bbi-select stu-batch-sel"
-              aria-label="连抽张数"
+              v-model="studioEndpointId"
+              class="bbi-input bbi-select stu-ep-sel"
+              :title="studioEndpointId ? '绘台专属接入点（最高优先，已自动记忆）' : `跟随方案接入点：${planBoundEndpoint.name || '未命名'}`"
+              aria-label="绘台专属接入点"
             >
-              <option :value="1">1 张</option>
-              <option :value="2">2 张</option>
-              <option :value="3">3 张</option>
-              <option :value="4">4 张</option>
+              <option value="">跟随方案</option>
+              <option v-for="ep in settings.nai.endpoints" :key="ep.id" :value="ep.id">
+                {{ ep.name || '未命名接入点' }}
+              </option>
             </select>
 
-            <button
-              v-if="generating"
-              class="bbi-btn bbi-btn-sm stu-gen-btn"
-              type="button"
-              @click="cancelGenerate"
+            <span
+              class="stu-cost-note"
+              title="实际消耗以 NovelAI 官方结算为准，请在顶部查看实时点数与 V5 余额"
             >
-              取消
-            </button>
-            <button
-              v-else
-              class="bbi-btn bbi-btn-sm bbi-btn-primary stu-gen-btn"
-              type="button"
-              @click="startGenerate"
-            >
-              <Icon name="bolt" :size="13" />
-              {{ mode === 'augment' ? activeAugmentMeta.label : isPureUpscaleMode ? '2× 超分' : '生成' }}
-            </button>
-          </div>
+              点数消耗以官方为准
+            </span>
+
+            <div class="stu-foot-right">
+              <select
+                v-if="mode !== 'augment' && !isPureUpscaleMode"
+                v-model.number="batchCount"
+                class="bbi-input bbi-select stu-batch-sel"
+                aria-label="连抽张数"
+              >
+                <option :value="1">1 张</option>
+                <option :value="2">2 张</option>
+                <option :value="3">3 张</option>
+                <option :value="4">4 张</option>
+              </select>
+
+              <button
+                v-if="generating"
+                class="bbi-btn bbi-btn-sm stu-gen-btn"
+                type="button"
+                @click="cancelGenerate"
+              >
+                取消
+              </button>
+              <button
+                v-else
+                class="bbi-btn bbi-btn-sm bbi-btn-primary stu-gen-btn"
+                type="button"
+                @click="startGenerate"
+              >
+                <Icon name="bolt" :size="13" />
+                {{ mode === 'augment' ? activeAugmentMeta.label : isPureUpscaleMode ? '2× 超分' : '生成' }}
+              </button>
+            </div>
+          </template>
         </footer>
       </div>
 
@@ -3988,8 +4705,33 @@ onBeforeUnmount(() => {
           @touchcancel="onPreviewTouchEnd"
           @contextmenu="onPreviewStageContextMenu"
         >
+          <template v-if="mode === 'clean'">
+            <div v-if="cleanTarget?.imageSrc" class="stu-base-stage-wrap">
+              <div
+                class="stu-stage-zoom-content"
+                :style="
+                  stageZoomScale > 1.005
+                    ? { transform: `translate3d(${stagePanX}px, ${stagePanY}px, 0) scale(${stageZoomScale})` }
+                    : undefined
+                "
+              >
+                <img :src="cleanTarget.imageSrc" alt="待清除元数据原图" class="stu-result-img" />
+              </div>
+              <div class="stu-base-stage-bar" @pointerdown.stop>
+                <span class="stu-base-stage-tag">
+                  <template v-if="cleanQueue.length > 1">第 {{ activeCleanIndex + 1 }}/{{ cleanQueue.length }} 张 · </template>
+                  {{ cleanTarget.originalFormat }} · {{ cleanTarget.width }}×{{ cleanTarget.height }} · {{ formatByteSize(cleanTarget.originalBytes) }}
+                </span>
+              </div>
+            </div>
+            <div v-else class="stu-stage-empty">
+              <Icon name="download" :size="30" class="stu-empty-icon" />
+              <p>选择「当前 / 图库 / 本地」单张或多张图片后，即可纯本地彻底清除元数据并按所选格式导出。</p>
+            </div>
+          </template>
+
           <StudioInpaintCanvas
-            v-if="mode === 'infill' && !isMobile && baseImageSrc && infillCanvasEditing"
+            v-else-if="mode === 'infill' && !isMobile && baseImageSrc && infillCanvasEditing"
             v-model:crop-box="inpaintCropBox"
             :image-src="baseImageSrc"
             :initial-mask-data-url="maskDataUrl"
@@ -4100,7 +4842,7 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 画布快捷动作条（支持重绘涂抹遮罩 / 看成品 / 对比原图三态自由切换） -->
-        <div v-if="activeResult" class="stu-canvas-ops">
+        <div v-if="activeResult && mode !== 'clean'" class="stu-canvas-ops">
           <button
             v-if="mode === 'infill' && baseImageSrc"
             type="button"
@@ -4135,7 +4877,7 @@ onBeforeUnmount(() => {
             {{ compareMode && (!infillCanvasEditing || isMobile || mode !== 'infill') ? '看成品' : '对比原图' }}
           </button>
           <button
-            v-if="floorAnchor"
+            v-if="activeFloorAnchor"
             type="button"
             class="bbi-btn bbi-btn-sm bbi-btn-primary stu-xs-btn"
             @click="writeBackToFloor"
@@ -4181,8 +4923,30 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <!-- 底部横向胶片条 -->
-        <div v-if="results.length" class="stu-filmstrip">
+        <!-- 底部横向胶片条（清除数据批量队列 / 绘台成品共用） -->
+        <div v-if="mode === 'clean' && cleanQueue.length > 1" class="stu-filmstrip">
+          <div
+            v-for="item in cleanQueue"
+            :key="item.id"
+            class="stu-film-item"
+            :class="{ 'is-on': cleanTarget?.id === item.id }"
+            :title="item.name"
+            @click="selectCleanItem(item.id)"
+          >
+            <img :src="item.imageSrc" :alt="item.name" />
+            <span v-if="item.hasMetadata" class="stu-clean-meta-dot" title="检测到生图元数据" />
+            <button
+              type="button"
+              class="stu-film-del"
+              title="从队列移除"
+              :disabled="cleanExporting"
+              @click.stop="removeCleanItem(item.id)"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+        <div v-else-if="results.length && mode !== 'clean'" class="stu-filmstrip">
           <div
             v-for="item in results"
             :key="item.id"
@@ -4209,63 +4973,104 @@ onBeforeUnmount(() => {
       v-if="isMobile"
       v-show="!(mobilePane === 'edit' && keyboardOpen)"
       class="stu-foot stu-foot--mobile"
+      :class="{ 'stu-foot--clean-batch': mode === 'clean' && cleanQueue.length > 1 }"
     >
-      <select
-        v-model="studioEndpointId"
-        class="bbi-input bbi-select stu-ep-sel"
-        :title="studioEndpointId ? '绘台专属接入点（最高优先，已自动记忆）' : `跟随方案接入点：${planBoundEndpoint.name || '未命名'}`"
-        aria-label="绘台专属接入点"
-      >
-        <option value="">跟随方案</option>
-        <option v-for="ep in settings.nai.endpoints" :key="ep.id" :value="ep.id">
-          {{ ep.name || '未命名接入点' }}
-        </option>
-      </select>
-
-      <NaiQuotaBadge
-        v-if="effectiveQuotaSnap.info"
-        :endpoint="effectiveEndpoint"
-        compact
-      />
-      <span
-        v-else
-        class="stu-cost-note"
-        title="实际消耗以 NovelAI 官方结算为准，请在顶部查看实时点数与 V5 余额"
-      >
-        消耗以官方为准
-      </span>
-
-      <div class="stu-foot-right">
+      <template v-if="mode === 'clean'">
+        <template v-if="cleanQueue.length > 1">
+          <button
+            class="bbi-btn bbi-btn-sm stu-clean-batch-btn"
+            type="button"
+            :disabled="cleanExporting || cleanInspecting"
+            :title="`按上方所选 ${cleanFormat.toUpperCase()} 格式逐张下载全部 ${cleanQueue.length} 张干净图片`"
+            @click="runCleanBatchSingle"
+          >
+            <Icon name="download" :size="13" />
+            {{ cleanBatchSingleLabel }}
+          </button>
+          <button
+            class="bbi-btn bbi-btn-sm bbi-btn-primary stu-clean-batch-btn"
+            type="button"
+            :disabled="cleanExporting || cleanInspecting"
+            :title="`按上方所选 ${cleanFormat.toUpperCase()} 格式转换全部 ${cleanQueue.length} 张并打包为一个 ZIP`"
+            @click="runCleanAndDownload"
+          >
+            <Icon name="items" :size="13" />
+            {{ cleanBatchZipLabel }}
+          </button>
+        </template>
+        <template v-else>
+          <span class="stu-cost-note">纯本地处理 · 0 消耗</span>
+          <div class="stu-foot-right">
+            <button
+              class="bbi-btn bbi-btn-sm bbi-btn-primary stu-gen-btn"
+              type="button"
+              :disabled="!cleanQueue.length || cleanExporting || cleanInspecting"
+              @click="runCleanAndDownload"
+            >
+              <Icon name="download" :size="13" />
+              {{ cleanActionLabel }}
+            </button>
+          </div>
+        </template>
+      </template>
+      <template v-else>
         <select
-          v-if="mode !== 'augment' && !isPureUpscaleMode"
-          v-model.number="batchCount"
-          class="bbi-input bbi-select stu-batch-sel"
-          aria-label="连抽张数"
+          v-model="studioEndpointId"
+          class="bbi-input bbi-select stu-ep-sel"
+          :title="studioEndpointId ? '绘台专属接入点（最高优先，已自动记忆）' : `跟随方案接入点：${planBoundEndpoint.name || '未命名'}`"
+          aria-label="绘台专属接入点"
         >
-          <option :value="1">1 张</option>
-          <option :value="2">2 张</option>
-          <option :value="3">3 张</option>
-          <option :value="4">4 张</option>
+          <option value="">跟随方案</option>
+          <option v-for="ep in settings.nai.endpoints" :key="ep.id" :value="ep.id">
+            {{ ep.name || '未命名接入点' }}
+          </option>
         </select>
 
-        <button
-          v-if="generating"
-          class="bbi-btn bbi-btn-sm stu-gen-btn"
-          type="button"
-          @click="cancelGenerate"
-        >
-          取消
-        </button>
-        <button
+        <NaiQuotaBadge
+          v-if="effectiveQuotaSnap.info"
+          :endpoint="effectiveEndpoint"
+          compact
+        />
+        <span
           v-else
-          class="bbi-btn bbi-btn-sm bbi-btn-primary stu-gen-btn"
-          type="button"
-          @click="startGenerate"
+          class="stu-cost-note"
+          title="实际消耗以 NovelAI 官方结算为准，请在顶部查看实时点数与 V5 余额"
         >
-          <Icon name="bolt" :size="13" />
-          {{ mode === 'augment' ? activeAugmentMeta.label : isPureUpscaleMode ? '2× 超分' : '生成' }}
-        </button>
-      </div>
+          消耗以官方为准
+        </span>
+
+        <div class="stu-foot-right">
+          <select
+            v-if="mode !== 'augment' && !isPureUpscaleMode"
+            v-model.number="batchCount"
+            class="bbi-input bbi-select stu-batch-sel"
+            aria-label="连抽张数"
+          >
+            <option :value="1">1 张</option>
+            <option :value="2">2 张</option>
+            <option :value="3">3 张</option>
+            <option :value="4">4 张</option>
+          </select>
+
+          <button
+            v-if="generating"
+            class="bbi-btn bbi-btn-sm stu-gen-btn"
+            type="button"
+            @click="cancelGenerate"
+          >
+            取消
+          </button>
+          <button
+            v-else
+            class="bbi-btn bbi-btn-sm bbi-btn-primary stu-gen-btn"
+            type="button"
+            @click="startGenerate"
+          >
+            <Icon name="bolt" :size="13" />
+            {{ mode === 'augment' ? activeAugmentMeta.label : isPureUpscaleMode ? '2× 超分' : '生成' }}
+          </button>
+        </div>
+      </template>
     </footer>
 
     <!-- 手机端全屏锁定涂抹画布 -->
@@ -4842,11 +5647,21 @@ onBeforeUnmount(() => {
       @confirm="onImportModalConfirm"
     />
 
-    <!-- 从图库挑选（含剧情 / 已收藏 / 绘台三标签） -->
+    <!-- 从图库挑选（含剧情 / 已收藏 / 绘台三标签；清除数据模式自动支持多选批量导入） -->
     <CharCoverGalleryPicker
       v-model:open="galleryPickerOpen"
-      :title="baseGalleryPurpose === 'ref' ? '从图库选择精准参考' : baseGalleryPurpose === 'recipe' ? '从图库导入原图' : '从图库选择底图'"
+      :multiple="baseGalleryPurpose === 'clean'"
+      :title="
+        baseGalleryPurpose === 'clean'
+          ? '从图库选择待清除数据的图片（支持多选）'
+          : baseGalleryPurpose === 'ref'
+            ? '从图库选择精准参考'
+            : baseGalleryPurpose === 'recipe'
+              ? '从图库导入原图'
+              : '从图库选择底图'
+      "
       @select="onGalleryPicked"
+      @select-multiple="loadCleanTargetsFromGallery"
     />
   </section>
 </template>
@@ -4873,14 +5688,15 @@ onBeforeUnmount(() => {
   background: var(--bbi-surface);
 }
 
-.stu-mode-seg {
+.bbi-segmented.stu-mode-seg {
   padding: 3px;
   gap: 2px;
 }
 
-.stu-mode-btn {
+.bbi-seg.stu-mode-btn {
   padding: 4px 10px;
   font-size: 12px;
+  justify-content: center;
   white-space: nowrap;
   touch-action: manipulation;
 }
@@ -5942,6 +6758,19 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 
+.stu-foot--clean-batch {
+  gap: 8px;
+}
+
+.stu-clean-batch-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .stu-stage {
   position: relative;
   flex: 1 1 auto;
@@ -6337,26 +7166,156 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+/* 「清除数据」独立模式样式（支持单图与批量队列自适应） */
+.stu-clean-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.stu-clean-quick-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  margin-top: -2px;
+}
+.stu-clean-batch-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.stu-clean-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-soft);
+}
+.stu-clean-batch-summary {
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stu-clean-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 1px 4px;
+}
+.stu-clean-thumb-item {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 2px solid var(--bbi-line);
+  background: var(--bbi-surface-2);
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.stu-clean-thumb-item.is-on {
+  border-color: var(--bbi-accent);
+}
+.stu-clean-thumb-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.stu-clean-meta-dot {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  border: 1px solid #fff;
+  pointer-events: none;
+}
+.stu-clean-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.stu-clean-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bbi-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stu-clean-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  background: color-mix(in srgb, #10b981 10%, var(--bbi-surface-2));
+  border: 1px solid color-mix(in srgb, #10b981 30%, var(--bbi-line));
+  color: var(--bbi-ink);
+  word-break: break-word;
+}
+.stu-clean-status.is-found {
+  background: color-mix(in srgb, #f59e0b 12%, var(--bbi-surface-2));
+  border-color: color-mix(in srgb, #f59e0b 38%, var(--bbi-line));
+}
+.bbi-segmented.stu-clean-fmt-seg {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 3px;
+  gap: 3px;
+}
+.bbi-seg.stu-clean-fmt-btn {
+  padding: 6px 6px;
+  font-size: 12px;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+}
+
 @media (max-width: 780px) {
   .stu-topbar {
     padding: 6px 8px;
-    flex-wrap: nowrap;
-    gap: 6px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 6px;
   }
   .stu-top-right {
     flex-wrap: nowrap;
     flex: 0 1 auto;
+    margin-left: auto;
     gap: 4px;
     justify-content: flex-end;
+    min-width: 0;
   }
-  .stu-mode-seg {
-    flex: 0 0 auto;
+  .bbi-segmented.stu-mode-seg {
+    flex: 1 1 auto;
+    max-width: 100%;
     padding: 2px;
     gap: 1px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
-  .stu-mode-btn {
-    padding: 4px 7px;
+  .bbi-segmented.stu-mode-seg::-webkit-scrollbar {
+    display: none;
+  }
+  .bbi-seg.stu-mode-btn {
+    padding: 4px 5px;
     font-size: 11px;
+    flex: 1 0 auto;
+    justify-content: center;
+    text-align: center;
   }
   .stu-cat-btn {
     max-width: 72px;

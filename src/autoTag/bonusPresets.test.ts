@@ -853,4 +853,53 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(parsed).toHaveLength(5);
     expect(parsed.map(c => c.bonus.presetId)).toEqual(five.map(p => p.id));
   });
+
+  it('R4.15 严格出镜白名单：同轮指令与单独轮消息均硬性约束只允许白名单角色出镜，绝不拉无关 NPC', () => {
+    const preset = BUILTIN_BONUS_PRESETS[0];
+    const cast = [
+      { name: '主角甲', appearanceTag: '1boy, black hair', outfitTag: '', fandomTag: '', nl: '' },
+      { name: '主控乙', appearanceTag: '1girl, brown eyes', outfitTag: '', fandomTag: '', nl: '' },
+    ];
+    const sameRound = buildSameRoundBonusInstruction([preset], {
+      nlOn: true,
+      naiCharPrompts: true,
+      cast,
+    });
+    expect(sameRound).toContain('【本轮特典严格出镜白名单（共 2 位）】');
+    expect(sameRound).toContain('「主角甲」、「主控乙」');
+    expect(sameRound).toContain('严禁从上方【角色固定外貌库】或本楼正文中把名单之外的任何配角');
+
+    const sepMsgs = buildSeparateBonusMessages({
+      presets: [preset],
+      cast: [{ name: '星辰', appearanceTag: '', outfitTag: '', fandomTag: '', nl: '' }],
+      nlOn: true,
+      naiCharPrompts: true,
+      lockedSize: null,
+    });
+    const userMsg = sepMsgs[sepMsgs.length - 1]?.content ?? '';
+    expect(userMsg).toContain('【本轮特典唯一允许出镜人物（严格白名单，共 1 位）】');
+    expect(userMsg).toContain('严禁把角色库里未列入此名单的其他角色');
+    expect(userMsg).toContain('星辰');
+
+    // AI 智能选人模式（strictCastWhitelist: false）允许副 API 从角色库结合剧情自然挑人，不强塞大合照
+    const aiSepMsgs = buildSeparateBonusMessages({
+      presets: [preset],
+      cast,
+      strictCastWhitelist: false,
+      nlOn: true,
+      naiCharPrompts: true,
+      lockedSize: null,
+    });
+    const aiUserMsg = aiSepMsgs[aiSepMsgs.length - 1]?.content ?? '';
+    expect(aiUserMsg).toContain('【可选参演角色档案（已从柏宝绘角色库同步）】');
+    expect(aiUserMsg).toContain('挑选最契合本轮特典题材的 1～3 位核心角色出镜');
+
+    // 设置归一化：castMode 默认 auto，manualCastPick 默认 all
+    expect(normalizeBonusSettings({}).castMode).toBe('auto');
+    expect(normalizeBonusSettings({}).manualCastPick).toBe('all');
+    expect(normalizeBonusSettings({ castMode: 'manual', manualCastPick: 'random_1_2' })).toMatchObject({
+      castMode: 'manual',
+      manualCastPick: 'random_1_2',
+    });
+  });
 });

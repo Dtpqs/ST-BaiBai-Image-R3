@@ -1,5 +1,5 @@
 import type { TargetSegment } from '@/autoTag/clean';
-import { prepareTargetText } from '@/autoTag/clean';
+import { prepareTargetText, resolveSafeInsertLine } from '@/autoTag/clean';
 import type { ImageInsertion } from '@/autoTag/protocol';
 import { BBI_IMAGE_EXTRA_KEY, type BbiImageEntry, type BbiImageStore } from '@/floor/storage';
 import {
@@ -244,6 +244,7 @@ export function injectSelectionTagsPreservingExisting(
   const located = locateSelectedSegment(prepared.segments, selectedText);
   let targetLine = located ? located.targetSegment.sourceLine : lines.length - 1;
   targetLine = Math.min(lines.length - 1, Math.max(0, targetLine));
+  targetLine = resolveSafeInsertLine(currentText, targetLine);
 
   // 如果目标叙事行紧跟的下一行本身已经是独占一行的 <bbi_image>，顺延到同段既有 tag 块末尾再插
   while (

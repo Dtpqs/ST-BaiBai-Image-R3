@@ -136,15 +136,23 @@ export async function applyMessageText(
     throw error;
   }
 
-  await emitMessageEvent(context, context.eventTypes.MESSAGE_EDITED, floor).catch(error => {
-    console.warn('[柏宝绘] tag 已保存，但 MESSAGE_EDITED 事件发送失败', error);
-  });
+  // 必须先完成楼层 DOM 重绘（updateMessageBlock），再发出 MESSAGE_EDITED / MESSAGE_UPDATED，
+  // 严格对齐 ST 原生 editMessage 时序：否则监听 MESSAGE_EDITED 的第三方前端渲染脚本
+  // （如酒馆助手渲染的 ```html 卡片、状态栏面板等）会在旧 DOM 上先跑完，随即被
+  // updateMessageBlock 重写洗白而偶发暴露原始源码。
   if (!settleActiveEditor(floor, message.mes)) {
     await refreshRenderedMessage(context, message, floor).catch(error => {
       console.warn('[柏宝绘] tag 已保存，但楼层刷新失败', error);
     });
+    await emitMessageEvent(context, context.eventTypes.MESSAGE_EDITED, floor).catch(error => {
+      console.warn('[柏宝绘] tag 已保存，但 MESSAGE_EDITED 事件发送失败', error);
+    });
     await emitMessageEvent(context, context.eventTypes.MESSAGE_UPDATED, floor).catch(error => {
       console.warn('[柏宝绘] tag 已保存，但 MESSAGE_UPDATED 事件发送失败', error);
+    });
+  } else {
+    await emitMessageEvent(context, context.eventTypes.MESSAGE_EDITED, floor).catch(error => {
+      console.warn('[柏宝绘] tag 已保存，但 MESSAGE_EDITED 事件发送失败', error);
     });
   }
   return 'saved';

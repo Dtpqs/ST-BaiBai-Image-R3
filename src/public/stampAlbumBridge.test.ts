@@ -369,7 +369,7 @@ describe('registerWinterSnowBonusBridge', () => {
         createdAt: 1700000999000,
       });
       const bonusPath = await writeStudioImageBackToFloor(
-        { floor: 1, slot: 0, swipe: 0 },
+        { chatId: mockContext.getCurrentChatId(), floor: 1, slot: 0, swipe: 0 },
         'data:image/png;base64,AAAA',
         777,
       );
@@ -389,7 +389,7 @@ describe('registerWinterSnowBonusBridge', () => {
         createdAt: 1700000999500,
       });
       await writeStudioImageBackToFloor(
-        { floor: 1, slot: 1, swipe: 0 },
+        { chatId: mockContext.getCurrentChatId(), floor: 1, slot: 1, swipe: 0 },
         'data:image/png;base64,BBBB',
         888,
       );

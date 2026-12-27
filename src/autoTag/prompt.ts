@@ -27,6 +27,12 @@ import {
   resolveDirectorThinkingForMode,
 } from '@/autoTag/directorModes';
 import {
+  buildPropTaskThinkingHint,
+  buildSameRoundFallbackPropCardInstruction,
+  buildSameRoundPropMediaInstruction,
+  type FloorPropTask,
+} from '@/autoTag/immersiveDirector';
+import {
   buildMomoDirectorNote,
   buildMomoSampleImage,
   isMomoModeId,
@@ -45,6 +51,7 @@ import {
   DEFAULT_NAI_SPEC,
   DEFAULT_NAI_THINKING,
   DEFAULT_NAI_V5_THINKING,
+  effectivePropCardStylePool,
   settings,
 } from '@/state/settings';
 
@@ -212,6 +219,8 @@ export async function buildAutoTagMessages(
   taskNote?: string,
   /** 协议形态;runner 开跑时快照一份传进来,验收与收尾用同一份(缺省即时现算)。 */
   profile: AutoTagProfile = autoTagProfile(),
+  /** 可选同轮隔离实体媒介任务（顶层 propMedia 原地配图 或 顶层 propCard 补位，全导演模式通用）。 */
+  propTask?: FloorPropTask | null,
 ): Promise<ChatMsg[]> {
   const target = context.chat[targetFloor];
   const preparedTarget =
@@ -318,8 +327,8 @@ export async function buildAutoTagMessages(
       ? `4. Every image must include Base tag, English Base nl, and characters. Write every nl in English even when the story text is in another language, but keep every character name exactly as in the story: Chinese names stay Chinese (小雪, never Xiaoxue or Snow) in characters[].name, changes[].name, and inside any tag/nl text. Base contains only global counts, scene, composition, lighting, and shared relations — this applies to the Base nl as much as to the Base tag. Give each individual character visible inside the selected frame one Character Prompt ordered left-to-right then top-to-bottom; name/tag/nl are all required. ${naiCharacterRuleTail}`
       : `4. Every image must include Base tag and characters. This output is tag-only: write no nl key anywhere, neither in Base nor in characters[]. Keep every character name exactly as in the story: Chinese names stay Chinese (小雪, never Xiaoxue or Snow) in characters[].name, changes[].name, and inside any tag text. Base contains only global counts, scene, composition, lighting, and shared relations. Give each individual character visible inside the selected frame one Character Prompt ordered left-to-right then top-to-bottom; name and tag are both required. ${naiCharacterRuleTail}`
     : nlOn
-    ? '4. tag 与 nl 是同一画面的两种写法：tag 是 danbooru 短 tag，nl 是连贯的自然语言；二者都只含正面内容，不得包含质量词、负面词、JSON 以外的说明或 <bbi_image>/<tag>/<nl>/<size> 标签。'
-    : '4. tag 只能是该画面的正面内容提示词；不得包含质量词、负面词、JSON 以外的说明或 <bbi_image> 标签。';
+      ? '4. tag 与 nl 是同一画面的两种写法：tag 是 danbooru 短 tag，nl 是连贯的自然语言；二者都只含正面内容，不得包含质量词、负面词、JSON 以外的说明或 <bbi_image>/<tag>/<nl>/<size> 标签。'
+      : '4. tag 只能是该画面的正面内容提示词；不得包含质量词、负面词、JSON 以外的说明或 <bbi_image> 标签。';
   const negativeRule = negativeOn
     ? '\n   negative 是本画面专用的 danbooru 负面短 tag：只排除与正文冲突或本构图特别容易误生成的内容，可为空；禁止输出通用质量、画质、审美或技术性负面词，包括但不限于 worst quality、low quality、blurry、lowres、bad anatomy、bad hands、jpeg artifacts；不要写希望出现的内容，不得使用 @角色占位符。\n   negative 里绝不能出现正文已明确成立的事实，也不能否定你自己刚写进本图 tag/nl 的任何东西：正文写了在下雨、或你自己的 nl 写了 drizzle，就绝不许在 negative 写 rain；写了角色戴眼镜就不许写 glasses——那是在抹掉画面本该有的东西。写完 negative 逐词回看本图的 tag 与 nl，凡是能在里面找到对应内容的词一律删掉。拿不准时留空，空的 negative 永远比抵消正文的 negative 安全。'
     : '';
@@ -465,24 +474,62 @@ ${comicSizeRule}
   // 思维链:压在任务协议之后,要求模型先在 <thinking> 里过检查点再输出 JSON。
   // 解析端(protocol.ts)会先剥掉 think 块再取 JSON,二者配套;按后端取对应的那一份。
   const thinking = backendThinkingPrompt(options, nlOn, naiCharPromptsOn);
-  if (thinking) messages.push({ role: 'system', content: thinking });
-  // 仅在 [漫画分镜] 或 [嬷系三档] 下扫描最近 2 层 AI 剧情楼的原始 message.mes，生成对应模式的随机洗牌与跨楼层防撞指令
+  const effectiveThinking =
+    !profile.comic && propTask && thinking
+      ? `${thinking}${buildPropTaskThinkingHint(propTask)}`
+      : thinking;
+  if (effectiveThinking) messages.push({ role: 'system', content: effectiveThinking });
+  // 扫描最近 AI 剧情楼的原始 message.mes：近 2 楼用于漫画分镜/嬷系避重，近 10 楼用于剧情道具卡前端无偏科皮肤冷却（标题防重仍精简取近 4 条）。
   let effectiveTaskNote = taskNote?.trim() ?? '';
-  if (isNaiComicMode || activeMomoVariant) {
-    const recentRaw: string[] = [];
-    for (let f = targetFloor - 1; f >= 0 && recentRaw.length < 2; f -= 1) {
+  const recentPropRaw: string[] = [];
+  if (!profile.comic && propTask?.kind === 'fallback_create') {
+    for (let f = targetFloor - 1; f >= 0 && recentPropRaw.length < 10; f -= 1) {
       const m = context.chat[f];
-      if (isAiStoryMessage(m) && m.mes) recentRaw.push(m.mes);
+      if (isAiStoryMessage(m) && m.mes) recentPropRaw.push(m.mes);
     }
-    const modeNote = isNaiComicMode
-      ? buildComicRandomDirectorNote(recentRaw)
-      : buildMomoDirectorNote({
-          variant: activeMomoVariant!,
+  }
+  const propInstruction =
+    !profile.comic && propTask
+      ? propTask.kind === 'pair_placeholders'
+        ? buildSameRoundPropMediaInstruction(propTask.placeholders, {
+            nlOn,
+            naiCharPrompts: naiCharPromptsOn,
+            lockedSize: profile.lockedSize,
+          })
+        : buildSameRoundFallbackPropCardInstruction({
+            nlOn,
+            naiCharPrompts: naiCharPromptsOn,
+            lockedSize: profile.lockedSize,
+            recentRawMessages: recentPropRaw,
+            storyExcerpt: target?.mes ?? '',
+            stylePool: effectivePropCardStylePool(),
+            worldTexts: [charCard, worldInfo].filter(Boolean),
+          })
+      : '';
+  if (isNaiComicMode || activeMomoVariant || propInstruction) {
+    const recentRaw: string[] = [];
+    if (isNaiComicMode || activeMomoVariant) {
+      for (let f = targetFloor - 1; f >= 0 && recentRaw.length < 2; f -= 1) {
+        const m = context.chat[f];
+        if (isAiStoryMessage(m) && m.mes) recentRaw.push(m.mes);
+      }
+    }
+    const notes: string[] = [];
+    if (isNaiComicMode) {
+      notes.push(buildComicRandomDirectorNote(recentRaw));
+    } else if (activeMomoVariant) {
+      notes.push(
+        buildMomoDirectorNote({
+          variant: activeMomoVariant,
           charName: context.name2 ?? '',
           userName: context.name1 ?? '',
           recentRawMessages: recentRaw,
-        });
-    effectiveTaskNote = effectiveTaskNote ? `${modeNote}\n\n${effectiveTaskNote}` : modeNote;
+        }),
+      );
+    }
+    if (propInstruction) notes.push(propInstruction);
+    if (effectiveTaskNote) notes.push(effectiveTaskNote);
+    effectiveTaskNote = notes.join('\n\n');
   }
 
   const libraryBlock = library?.trim() || `【角色固定外貌库】[system-maintained; currently empty]\n（当前为空，没有任何角色已建档。世界书、角色卡、柏宝书和正文只提供建档依据；未列在本区块中的正式角色必须通过 field:"new" 建档。）`;

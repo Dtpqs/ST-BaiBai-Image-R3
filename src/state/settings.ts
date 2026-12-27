@@ -485,6 +485,20 @@ export interface NaiSettings {
   quickRerollPlans?: NaiPlan[];
   /** 当前激活绑定到快捷重Roll按钮的方案 id；空串 = 停用（正文卡片不显示快捷重Roll按钮）。 */
   activeQuickRerollPlanId?: string;
+  /**
+   * 画集特典盲盒专用 NAI 方案库（允许为空）：激活后仅用于画集特典盲盒出图，
+   * 绝不影响主出图方案与正文导演模式；未启用时自动跟随主方案。
+   */
+  bonusPlans?: NaiPlan[];
+  /** 当前激活绑定到画集特典盲盒的方案 id；空串 = 跟随主方案。 */
+  activeBonusPlanId?: string;
+  /**
+   * 剧情道具卡专用 NAI 方案库（允许为空）：激活后仅用于剧情道具卡出图，
+   * 绝不影响主出图方案与正文导演模式；未启用时自动跟随主方案。
+   */
+  propCardPlans?: NaiPlan[];
+  /** 当前激活绑定到剧情道具卡的方案 id；空串 = 跟随主方案。 */
+  activePropCardPlanId?: string;
 }
 
 /**
@@ -748,6 +762,14 @@ export interface AutoTagSettings {
   selectDraw?: SelectDrawSettings;
   /** 画集特典盲盒设置（关闭/随机/常驻、自定义张数、同轮/单独副 API、自动收藏、内置+自定义词库）。 */
   bonus?: BonusSettings;
+  /** 叠加剧情道具卡开关：always=开启（默认） | off=关闭（全导演模式通用）。 */
+  propCardMode?: 'off' | 'always';
+  /** 剧情道具卡生成方式：same_round=跟随生图同轮并出（默认） | separate=额外单独再出一轮（对主线正文严格零注入）。 */
+  propCardTiming?: 'same_round' | 'separate';
+  /** 剧情道具卡风格池：auto=自动探测（默认） | modern | ancient | fantasy | scifi | all（40 套混抽）。 */
+  propCardStylePool?: PropCardStylePool;
+  /** @deprecated 兼容旧测试版布尔字段，读入时自动迁移到 propCardMode。 */
+  propCardEnabled?: boolean;
 }
 
 /**
@@ -1599,6 +1621,10 @@ function naiDefaults(): NaiSettings {
     activePlanId: plan.id,
     quickRerollPlans: [],
     activeQuickRerollPlanId: '',
+    bonusPlans: [],
+    activeBonusPlanId: '',
+    propCardPlans: [],
+    activePropCardPlanId: '',
   };
 }
 
@@ -1635,6 +1661,9 @@ function defaults(): ImageSettings {
       maxImages: 2,
       retryCount: 1,
       autoGenerate: true,
+      propCardMode: 'always',
+      propCardTiming: 'same_round',
+      propCardStylePool: 'auto',
       prompts: {
         jailbreak: '',
         naiSpec: '',
@@ -1839,7 +1868,105 @@ export function newQuickRerollPlan(name?: string, base: NaiPlan = activeNaiPlan(
     name: nextName,
     vibeIds: [...base.vibeIds],
     vibeStrengths: base.vibeStrengths ? { ...base.vibeStrengths } : {},
+    preciseRefs: base.preciseRefs ? base.preciseRefs.map(r => ({ ...r })) : [],
   };
+}
+
+/** 确保画集特典盲盒专用方案列表已初始化为数组。 */
+export function ensureBonusPlans(): NaiPlan[] {
+  if (!Array.isArray(settings.nai.bonusPlans)) {
+    settings.nai.bonusPlans = [];
+  }
+  return settings.nai.bonusPlans;
+}
+
+/** 当前绑定到画集特典盲盒的专用 NAI 方案；未启用或停用时返回 null（跟随主方案）。 */
+export function activeBonusNaiPlan(): NaiPlan | null {
+  const id = (settings.nai.activeBonusPlanId ?? '').trim();
+  if (!id) return null;
+  const list = settings.nai.bonusPlans;
+  if (!Array.isArray(list) || !list.length) return null;
+  return list.find(p => p.id === id) ?? null;
+}
+
+/** 切换画集特典盲盒专用方案（空串 = 跟随主方案）。 */
+export function activateBonusPlan(planId: string): void {
+  const id = planId.trim();
+  if (!id) {
+    settings.nai.activeBonusPlanId = '';
+    return;
+  }
+  const list = ensureBonusPlans();
+  if (list.some(p => p.id === id)) {
+    settings.nai.activeBonusPlanId = id;
+  }
+}
+
+/** 新建一条画集特典盲盒专用方案：默认复制当前主出图方案参数，仅换新 id 与名称。 */
+export function newBonusPlan(name?: string, base: NaiPlan = activeNaiPlan()): NaiPlan {
+  const list = ensureBonusPlans();
+  const nextName = name?.trim() || `特典盲盒方案 ${list.length + 1}`;
+  return {
+    ...base,
+    id: `bnplan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: nextName,
+    vibeIds: [...base.vibeIds],
+    vibeStrengths: base.vibeStrengths ? { ...base.vibeStrengths } : {},
+    preciseRefs: base.preciseRefs ? base.preciseRefs.map(r => ({ ...r })) : [],
+  };
+}
+
+/** 确保剧情道具卡专用方案列表已初始化为数组。 */
+export function ensurePropCardPlans(): NaiPlan[] {
+  if (!Array.isArray(settings.nai.propCardPlans)) {
+    settings.nai.propCardPlans = [];
+  }
+  return settings.nai.propCardPlans;
+}
+
+/** 当前绑定到剧情道具卡的专用 NAI 方案；未启用或停用时返回 null（跟随主方案）。 */
+export function activePropCardNaiPlan(): NaiPlan | null {
+  const id = (settings.nai.activePropCardPlanId ?? '').trim();
+  if (!id) return null;
+  const list = settings.nai.propCardPlans;
+  if (!Array.isArray(list) || !list.length) return null;
+  return list.find(p => p.id === id) ?? null;
+}
+
+/** 切换剧情道具卡专用方案（空串 = 跟随主方案）。 */
+export function activatePropCardPlan(planId: string): void {
+  const id = planId.trim();
+  if (!id) {
+    settings.nai.activePropCardPlanId = '';
+    return;
+  }
+  const list = ensurePropCardPlans();
+  if (list.some(p => p.id === id)) {
+    settings.nai.activePropCardPlanId = id;
+  }
+}
+
+/** 新建一条剧情道具卡专用方案：默认复制当前主出图方案参数，仅换新 id 与名称。 */
+export function newPropCardPlan(name?: string, base: NaiPlan = activeNaiPlan()): NaiPlan {
+  const list = ensurePropCardPlans();
+  const nextName = name?.trim() || `剧情道具卡方案 ${list.length + 1}`;
+  return {
+    ...base,
+    id: `ppplan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: nextName,
+    vibeIds: [...base.vibeIds],
+    vibeStrengths: base.vibeStrengths ? { ...base.vibeStrengths } : {},
+    preciseRefs: base.preciseRefs ? base.preciseRefs.map(r => ({ ...r })) : [],
+  };
+}
+
+/** 汇总所有「其他方案配置区」子方案列表（快捷重Roll + 画集特典盲盒 + 剧情道具卡），便于统一检查引用与清理。 */
+export function allOtherNaiPlans(): NaiPlan[] {
+  return [
+    ...ensureQuickRerollPlans(),
+    ...ensureBonusPlans(),
+    ...ensurePropCardPlans(),
+  ];
 }
 
 /**
@@ -2581,43 +2708,57 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
       ? o.activePlanId
       : plans[0].id;
 
-  const rawQuickReroll = Array.isArray((o as Partial<NaiSettings>).quickRerollPlans)
-    ? ((o as Partial<NaiSettings>).quickRerollPlans as unknown[])
-    : [];
-  const quickRerollPlans: NaiPlan[] = [];
-  rawQuickReroll.forEach((rawP, idx) => {
-    const p = normalizeNaiPlan(rawP, idx);
-    if (!endpoints.some(e => e.id === p.endpointId)) p.endpointId = endpoints[0].id;
-    if (
-      p.artistId &&
-      !isRandomNaiArtistId(p.artistId) &&
-      !artistPresets.some(a => a.id === p.artistId) &&
-      !isBuiltinNaiArtist(p.artistId)
-    ) {
-      p.artistId = '';
-    }
-    p.vibeIds = p.vibeIds.filter(id => vibeIdSet.has(id));
-    if (p.vibeStrengths) {
-      const cleaned: Record<string, number> = {};
-      for (const [vid, val] of Object.entries(p.vibeStrengths)) {
-        if (vibeIdSet.has(vid)) cleaned[vid] = val;
+  const normalizeExtraPlanGroup = (
+    rawList: unknown,
+    rawActiveIdVal: unknown,
+  ): { list: NaiPlan[]; activeId: string } => {
+    const items = Array.isArray(rawList) ? rawList : [];
+    const list: NaiPlan[] = [];
+    items.forEach((rawP, idx) => {
+      const p = normalizeNaiPlan(rawP, idx);
+      if (!endpoints.some(e => e.id === p.endpointId)) p.endpointId = endpoints[0].id;
+      if (
+        p.artistId &&
+        !isRandomNaiArtistId(p.artistId) &&
+        !artistPresets.some(a => a.id === p.artistId) &&
+        !isBuiltinNaiArtist(p.artistId)
+      ) {
+        p.artistId = '';
       }
-      p.vibeStrengths = cleaned;
-    } else {
-      p.vibeStrengths = {};
-    }
-    p.preciseRefs = (p.preciseRefs ?? []).filter(
-      ref => ref.refId.startsWith('char:') || refAssetIdSet.has(ref.refId),
-    );
-    quickRerollPlans.push(p);
-  });
-  const rawActiveQrId =
-    typeof (o as Partial<NaiSettings>).activeQuickRerollPlanId === 'string'
-      ? (o as Partial<NaiSettings>).activeQuickRerollPlanId!.trim()
-      : '';
-  const activeQuickRerollPlanId = quickRerollPlans.some(p => p.id === rawActiveQrId)
-    ? rawActiveQrId
-    : '';
+      p.vibeIds = p.vibeIds.filter(id => vibeIdSet.has(id));
+      if (p.vibeStrengths) {
+        const cleaned: Record<string, number> = {};
+        for (const [vid, val] of Object.entries(p.vibeStrengths)) {
+          if (vibeIdSet.has(vid)) cleaned[vid] = val;
+        }
+        p.vibeStrengths = cleaned;
+      } else {
+        p.vibeStrengths = {};
+      }
+      p.preciseRefs = (p.preciseRefs ?? []).filter(
+        ref => ref.refId.startsWith('char:') || refAssetIdSet.has(ref.refId),
+      );
+      list.push(p);
+    });
+    const rawActive = typeof rawActiveIdVal === 'string' ? rawActiveIdVal.trim() : '';
+    return {
+      list,
+      activeId: list.some(p => p.id === rawActive) ? rawActive : '',
+    };
+  };
+
+  const qrGroup = normalizeExtraPlanGroup(
+    (o as Partial<NaiSettings>).quickRerollPlans,
+    (o as Partial<NaiSettings>).activeQuickRerollPlanId,
+  );
+  const bonusGroup = normalizeExtraPlanGroup(
+    (o as Partial<NaiSettings>).bonusPlans,
+    (o as Partial<NaiSettings>).activeBonusPlanId,
+  );
+  const propCardGroup = normalizeExtraPlanGroup(
+    (o as Partial<NaiSettings>).propCardPlans,
+    (o as Partial<NaiSettings>).activePropCardPlanId,
+  );
 
   return {
     endpoints,
@@ -2628,8 +2769,12 @@ function normalizeNai(raw: unknown, def: NaiSettings): NaiSettings {
     refAssets,
     plans,
     activePlanId,
-    quickRerollPlans,
-    activeQuickRerollPlanId,
+    quickRerollPlans: qrGroup.list,
+    activeQuickRerollPlanId: qrGroup.activeId,
+    bonusPlans: bonusGroup.list,
+    activeBonusPlanId: bonusGroup.activeId,
+    propCardPlans: propCardGroup.list,
+    activePropCardPlanId: propCardGroup.activeId,
   };
 }
 
@@ -2755,6 +2900,14 @@ function normalize(raw: unknown): ImageSettings {
         : d.autoTag.retryCount,
     autoGenerate:
       typeof rt.autoGenerate === 'boolean' ? rt.autoGenerate : d.autoTag.autoGenerate,
+    propCardMode: (() => {
+      const m = rt.propCardMode as string | undefined;
+      if (m === 'off') return 'off';
+      if (m === 'always' || m === 'random') return 'always';
+      return rt.propCardEnabled === false ? 'off' : 'always';
+    })(),
+    propCardTiming: rt.propCardTiming === 'separate' ? 'separate' : 'same_round',
+    propCardStylePool: normalizePropCardStylePool(rt.propCardStylePool),
     // 可编辑提示词集:逐字段兜底;旧版 jailbreakPrompt 字段迁移进 prompts.jailbreak
     prompts: (() => {
       const rp = (rt.prompts ?? {}) as Partial<AutoTagPrompts>;
@@ -3493,6 +3646,47 @@ export function ensureDirectorPresets(): DirectorPresetsConfig {
   return settings.autoTag.directorPresets;
 }
 
+export type PropCardMode = 'off' | 'always';
+export type PropCardTiming = 'same_round' | 'separate';
+export type PropCardStylePool = 'auto' | 'modern' | 'ancient' | 'fantasy' | 'scifi' | 'all';
+
+export const PROP_CARD_STYLE_POOL_OPTIONS: Array<{ value: PropCardStylePool; label: string }> = [
+  { value: 'auto', label: '自动探测（默认）' },
+  { value: 'modern', label: '现代都市' },
+  { value: 'ancient', label: '古代东方 / 和风' },
+  { value: 'fantasy', label: '西幻 / 复古' },
+  { value: 'scifi', label: '科幻 / 赛博' },
+  { value: 'all', label: '全风格混抽' },
+];
+
+export function normalizePropCardStylePool(raw: unknown): PropCardStylePool {
+  return raw === 'modern' ||
+    raw === 'ancient' ||
+    raw === 'fantasy' ||
+    raw === 'scifi' ||
+    raw === 'all'
+    ? raw
+    : 'auto';
+}
+
+/** 读取当前生效的「叠加剧情道具卡」开关（默认开启 always；旧版 random 自动归入 always）。 */
+export function effectivePropCardMode(): PropCardMode {
+  const m = settings.autoTag.propCardMode as string | undefined;
+  if (m === 'off') return 'off';
+  if (m === 'always' || m === 'random') return 'always';
+  return settings.autoTag.propCardEnabled === false ? 'off' : 'always';
+}
+
+/** 读取当前生效的剧情道具卡生成方式（跟随生图同轮并出 / 额外单独再出一轮；旧 with_story 自动归回 same_round）。 */
+export function effectivePropCardTiming(): PropCardTiming {
+  return settings.autoTag.propCardTiming === 'separate' ? 'separate' : 'same_round';
+}
+
+/** 读取当前生效的剧情道具卡风格池（默认 auto = 自动探测）。 */
+export function effectivePropCardStylePool(): PropCardStylePool {
+  return normalizePropCardStylePool(settings.autoTag.propCardStylePool);
+}
+
 /** 获取全局划线生图配置(保证返回非空对象,供 UI 与划线生图管线直接读写)。 */
 export function ensureSelectDrawSettings(): SelectDrawSettings {
   if (!settings.autoTag.selectDraw) {
@@ -3652,7 +3846,7 @@ export function setStudioActiveCategory(name: string): void {
 export function detachRefAssetFromPlans(refId: string): void {
   const id = refId.trim();
   if (!id) return;
-  for (const plan of [...settings.nai.plans, ...(settings.nai.quickRerollPlans ?? [])]) {
+  for (const plan of [...settings.nai.plans, ...allOtherNaiPlans()]) {
     if (Array.isArray(plan.preciseRefs) && plan.preciseRefs.some(r => r.refId === id)) {
       plan.preciseRefs = plan.preciseRefs.filter(r => r.refId !== id);
     }

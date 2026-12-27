@@ -1,0 +1,1136 @@
+/* ============ 剧情道具卡高定样式（5 版式 × 9 材质 × 10 装帧边饰 × 4 印章 · 流式无空洞底栏） ============ */
+
+.bbi-prop-wrap {
+  position: relative;
+  width: min(378px, 100%);
+  margin: 12px auto;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.bbi-prop-wrap--frame {
+  width: min(448px, 100%);
+}
+
+/* 横构图卡片自动舒展成宽卡，不再被挤成细长竖条 */
+.bbi-prop-wrap--landscape {
+  width: min(480px, 100%);
+}
+
+/* 热敏小票与检票票根维持紧凑票据宽度节奏，与宽幅画框拉开比例反差 */
+.bbi-prop-wrap--compact {
+  width: min(344px, 100%);
+}
+
+.bbi-prop-wrap--compact.bbi-prop-wrap--landscape {
+  width: min(416px, 100%);
+}
+
+.bbi-prop-wrap--split {
+  width: min(520px, 100%);
+  container-type: inline-size;
+}
+
+.bbi-prop-wrap--split.bbi-prop-wrap--landscape {
+  width: min(480px, 100%);
+}
+
+/* 顶部档案标签耳（edge="punched" 专用） */
+.bbi-prop-folder-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 72%;
+  padding: 3px 12px 2px;
+  margin-left: 14px;
+  border-radius: 6px 6px 0 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--bbi-prop-bg, #e6d2b5);
+  color: var(--bbi-prop-muted, #5f4b36);
+  border: 1px solid var(--bbi-prop-border, #b69771);
+  border-bottom: none;
+  position: relative;
+  top: 1px;
+  z-index: 2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bbi-prop {
+  --bbi-prop-accent: #0f766e;
+  --bbi-prop-bg: #f7f9fc;
+  --bbi-prop-bg-soft: rgba(15, 23, 42, 0.035);
+  --bbi-prop-border: #cbd5e1;
+  --bbi-prop-divider: rgba(100, 116, 139, 0.34);
+  --bbi-prop-fg: #1e293b;
+  --bbi-prop-muted: #526174;
+  --bbi-prop-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
+  --bbi-prop-radius: 7px;
+  --bbi-prop-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bbi-prop-bg);
+  color: var(--bbi-prop-fg);
+  border: 1px solid var(--bbi-prop-border);
+  border-radius: var(--bbi-prop-radius);
+  box-shadow: var(--bbi-prop-shadow);
+  padding: 14px 15px 13px;
+  font-family: var(--bbi-prop-font);
+  font-size: 12.5px;
+  line-height: 1.58;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+/* —— 9 种跨时代高定材质 —— */
+.bbi-prop--mat-clean {
+  --bbi-prop-bg: #f8fafc;
+  --bbi-prop-bg-soft: rgba(15, 23, 42, 0.03);
+  --bbi-prop-border: #cbd5e1;
+  --bbi-prop-divider: #94a3b8;
+  --bbi-prop-fg: #1e293b;
+  --bbi-prop-muted: #556478;
+}
+
+.bbi-prop--mat-aged {
+  --bbi-prop-bg: #f4ecda;
+  --bbi-prop-bg-soft: rgba(92, 66, 36, 0.055);
+  --bbi-prop-border: #cbb99a;
+  --bbi-prop-divider: rgba(122, 96, 62, 0.45);
+  --bbi-prop-fg: #2f2519;
+  --bbi-prop-muted: #6c5942;
+  --bbi-prop-font: 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', Georgia, serif;
+  background-image: radial-gradient(ellipse at 18% 12%, rgba(255, 252, 240, 0.55), transparent 55%),
+    radial-gradient(ellipse at 85% 92%, rgba(164, 130, 82, 0.14), transparent 58%);
+}
+
+.bbi-prop--mat-parchment {
+  --bbi-prop-bg: #f6eedc;
+  --bbi-prop-bg-soft: rgba(132, 92, 46, 0.06);
+  --bbi-prop-border: #bfa273;
+  --bbi-prop-divider: rgba(154, 114, 62, 0.48);
+  --bbi-prop-fg: #2c2116;
+  --bbi-prop-muted: #6f573d;
+  --bbi-prop-radius: 3px;
+  --bbi-prop-font: 'Songti SC', 'STSong', 'Kaiti SC', 'Noto Serif SC', Georgia, serif;
+  background-image:
+    linear-gradient(135deg, rgba(255, 251, 240, 0.45) 0%, rgba(214, 185, 132, 0.12) 100%),
+    repeating-linear-gradient(0deg, rgba(145, 108, 60, 0.025) 0 1px, transparent 1px 6px);
+}
+
+.bbi-prop--mat-kraft {
+  --bbi-prop-bg: #e7d4b6;
+  --bbi-prop-bg-soft: rgba(68, 44, 20, 0.07);
+  --bbi-prop-border: #b39268;
+  --bbi-prop-divider: rgba(98, 70, 38, 0.45);
+  --bbi-prop-fg: #2b1f13;
+  --bbi-prop-muted: #5d462e;
+  --bbi-prop-radius: 4px;
+  background-image: radial-gradient(circle at 22% 18%, rgba(255, 246, 228, 0.34), transparent 50%),
+    radial-gradient(circle at 80% 82%, rgba(112, 74, 34, 0.12), transparent 56%);
+}
+
+.bbi-prop--mat-grid {
+  --bbi-prop-bg: #fdfcf7;
+  --bbi-prop-bg-soft: rgba(30, 41, 59, 0.03);
+  --bbi-prop-border: #cfd8e3;
+  --bbi-prop-divider: rgba(100, 116, 139, 0.38);
+  --bbi-prop-fg: #1f2937;
+  --bbi-prop-muted: #5b6878;
+  --bbi-prop-radius: 5px;
+  background-image:
+    linear-gradient(to right, rgba(100, 116, 139, 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(100, 116, 139, 0.09) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.bbi-prop--mat-dark {
+  --bbi-prop-bg: #121823;
+  --bbi-prop-bg-soft: rgba(148, 163, 184, 0.08);
+  --bbi-prop-border: #2b384d;
+  --bbi-prop-divider: rgba(148, 163, 184, 0.25);
+  --bbi-prop-fg: #e5edf7;
+  --bbi-prop-muted: #8fa3bd;
+  --bbi-prop-shadow: 0 12px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(148, 163, 184, 0.08);
+  --bbi-prop-radius: 8px;
+  background-image: linear-gradient(180deg, rgba(56, 189, 248, 0.05) 0%, transparent 28%);
+}
+
+.bbi-prop--mat-glass {
+  --bbi-prop-bg: rgba(248, 250, 253, 0.94);
+  --bbi-prop-bg-soft: rgba(15, 23, 42, 0.04);
+  --bbi-prop-border: rgba(148, 163, 184, 0.42);
+  --bbi-prop-divider: rgba(148, 163, 184, 0.34);
+  --bbi-prop-fg: #182334;
+  --bbi-prop-muted: #5b6b80;
+  --bbi-prop-radius: 12px;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* 8. 玄黑鎏金漆匣（古风器物/珍匣/玉佩/兵器专用深色高定材质） */
+.bbi-prop--mat-lacquer {
+  --bbi-prop-bg: #1c1613;
+  --bbi-prop-bg-soft: rgba(212, 168, 83, 0.08);
+  --bbi-prop-border: #5a4630;
+  --bbi-prop-divider: rgba(212, 168, 83, 0.34);
+  --bbi-prop-fg: #f2e6cf;
+  --bbi-prop-muted: #baa37e;
+  --bbi-prop-shadow: 0 14px 32px rgba(10, 6, 4, 0.48), 0 0 0 1px rgba(212, 168, 83, 0.12);
+  --bbi-prop-radius: 4px;
+  --bbi-prop-font: 'Songti SC', 'STSong', 'Noto Serif SC', Georgia, serif;
+  background-image:
+    radial-gradient(ellipse at 20% 10%, rgba(212, 168, 83, 0.09), transparent 56%),
+    radial-gradient(ellipse at 85% 90%, rgba(120, 74, 34, 0.14), transparent 54%);
+}
+
+/* 9. 月白天青素绢（古风山河画幅/雅物/信物专用淡雅织锦材质） */
+.bbi-prop--mat-silk {
+  --bbi-prop-bg: #ebf2f0;
+  --bbi-prop-bg-soft: rgba(46, 107, 110, 0.055);
+  --bbi-prop-border: #b2c8c4;
+  --bbi-prop-divider: rgba(46, 107, 110, 0.32);
+  --bbi-prop-fg: #1d3133;
+  --bbi-prop-muted: #516d70;
+  --bbi-prop-radius: 3px;
+  --bbi-prop-font: 'Songti SC', 'STSong', 'Kaiti SC', 'Noto Serif SC', Georgia, serif;
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.48) 0%, rgba(154, 194, 190, 0.14) 100%),
+    repeating-linear-gradient(45deg, rgba(46, 107, 110, 0.028) 0 1px, transparent 1px 8px),
+    repeating-linear-gradient(-45deg, rgba(46, 107, 110, 0.024) 0 1px, transparent 1px 8px);
+}
+
+/* —— 10 种装帧边饰 —— */
+/* 1. 热敏锯齿撕边 */
+.bbi-prop--edge-serrated {
+  border-radius: 0;
+  border-top: none;
+  border-bottom: none;
+  padding-top: 16px;
+  padding-bottom: 16px;
+  filter: drop-shadow(0 6px 14px rgba(15, 23, 42, 0.14));
+  box-shadow: none;
+}
+
+.bbi-prop--edge-serrated::before,
+.bbi-prop--edge-serrated::after {
+  content: '';
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  height: 7px;
+  pointer-events: none;
+  background-size: 14px 7px;
+  background-repeat: repeat-x;
+}
+
+.bbi-prop--edge-serrated::before {
+  top: -7px;
+  background-image: linear-gradient(135deg, transparent 50%, var(--bbi-prop-bg) 50%),
+    linear-gradient(225deg, transparent 50%, var(--bbi-prop-bg) 50%);
+}
+
+.bbi-prop--edge-serrated::after {
+  bottom: -7px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--bbi-prop-bg) 50%),
+    linear-gradient(315deg, transparent 50%, var(--bbi-prop-bg) 50%);
+}
+
+/* 2. 左右半圆检票缺口 */
+.bbi-prop--edge-notched {
+  border-radius: 6px;
+  border-style: dashed;
+}
+
+.bbi-prop__notch {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 20px;
+  margin-top: -10px;
+  background: var(--bbi-prop-bg-soft);
+  border: 1px solid var(--bbi-prop-border);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.bbi-prop__notch--left {
+  left: -1px;
+  border-left: none;
+  border-radius: 0 12px 12px 0;
+  box-shadow: inset -2px 0 3px rgba(0, 0, 0, 0.08);
+}
+
+.bbi-prop__notch--right {
+  right: -1px;
+  border-right: none;
+  border-radius: 12px 0 0 12px;
+  box-shadow: inset 2px 0 3px rgba(0, 0, 0, 0.08);
+}
+
+/* 3. 档案打孔与文件夹耳标 */
+.bbi-prop--edge-punched {
+  border-radius: 0 6px 6px 6px;
+  padding-top: 22px;
+}
+
+.bbi-prop__holes {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 54px;
+  pointer-events: none;
+}
+
+.bbi-prop__hole {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.16);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* 4. 胶带贴角微倾 */
+.bbi-prop--edge-taped {
+  transform: rotate(-0.55deg);
+  margin-top: 5px;
+}
+
+.bbi-prop--edge-taped:hover {
+  transform: rotate(0deg);
+}
+
+.bbi-prop__tape {
+  position: absolute;
+  top: -8px;
+  width: 44px;
+  height: 15px;
+  background: rgba(238, 224, 184, 0.74);
+  border: 1px solid rgba(196, 176, 128, 0.45);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.bbi-prop__tape--left {
+  left: 14px;
+  transform: rotate(-11deg);
+}
+
+.bbi-prop__tape--right {
+  right: 14px;
+  transform: rotate(10deg);
+}
+
+/* 5. 古雅双线角纹 */
+.bbi-prop--edge-double {
+  padding: 18px 18px 16px;
+}
+
+.bbi-prop__double-frame {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  bottom: 5px;
+  left: 5px;
+  border: 1px solid color-mix(in srgb, var(--bbi-prop-accent) 46%, var(--bbi-prop-border));
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.bbi-prop__double-frame::before,
+.bbi-prop__double-frame::after {
+  content: '';
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-color: var(--bbi-prop-accent);
+  border-style: solid;
+  opacity: 0.7;
+}
+
+.bbi-prop__double-frame::before {
+  top: -1px;
+  left: -1px;
+  border-width: 2px 0 0 2px;
+}
+
+.bbi-prop__double-frame::after {
+  right: -1px;
+  bottom: -1px;
+  border-width: 0 2px 2px 0;
+}
+
+/* 6. 监控取景准星 / 设备外框 */
+.bbi-prop--edge-bezel {
+  padding: 13px 14px 12px;
+}
+
+.bbi-prop__bezel-corner {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border-color: color-mix(in srgb, var(--bbi-prop-accent) 72%, var(--bbi-prop-fg));
+  border-style: solid;
+  opacity: 0.72;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.bbi-prop__bezel-corner--tl { top: 6px; left: 6px; border-width: 2px 0 0 2px; }
+.bbi-prop__bezel-corner--tr { top: 6px; right: 6px; border-width: 2px 2px 0 0; }
+.bbi-prop__bezel-corner--bl { bottom: 6px; left: 6px; border-width: 0 0 2px 2px; }
+.bbi-prop__bezel-corner--br { bottom: 6px; right: 6px; border-width: 0 2px 2px 0; }
+
+/* 7. 古籍线装针脚（右侧纤细装订区，博物馆精印古籍质感） */
+.bbi-prop--edge-stitched {
+  padding: 15px 34px 14px 16px;
+  border-radius: 3px 2px 2px 3px;
+}
+
+.bbi-prop__stitch-rail {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 22px;
+  border-left: 1px solid color-mix(in srgb, var(--bbi-prop-divider) 65%, transparent);
+  background: color-mix(in srgb, var(--bbi-prop-bg-soft) 90%, transparent);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  align-items: center;
+  padding: 14px 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.bbi-prop__stitch-node {
+  position: relative;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bbi-prop-fg) 42%, transparent);
+}
+
+.bbi-prop__stitch-node::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 11px;
+  height: 1.5px;
+  margin-top: -0.75px;
+  background: color-mix(in srgb, var(--bbi-prop-fg) 38%, transparent);
+}
+
+/* 8. 素绢卷轴木杆（上下纤巧温润檀木轴杆 + 雅致轴端，零横向溢出） */
+.bbi-prop--edge-scroll {
+  padding: 19px 16px 18px;
+  border-radius: 2px;
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+}
+
+.bbi-prop__scroll-rod {
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  height: 6px;
+  background: linear-gradient(180deg, #8b6243 0%, #5e3e28 58%, #3f2819 100%);
+  border-radius: 3px;
+  box-shadow: 0 2px 5px rgba(24, 15, 9, 0.26);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.bbi-prop__scroll-rod--top {
+  top: -1px;
+}
+
+.bbi-prop__scroll-rod--bottom {
+  bottom: -1px;
+}
+
+.bbi-prop__scroll-rod::before,
+.bbi-prop__scroll-rod::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  background: linear-gradient(180deg, #d7b983 0%, #9f7c46 65%, #73572d 100%);
+  border-radius: 2px;
+}
+
+.bbi-prop__scroll-rod::before {
+  left: 0;
+}
+
+.bbi-prop__scroll-rod::after {
+  right: 0;
+}
+
+/* 9. 宽银幕电影胶片齿孔（现代/科幻风景空镜高定底片感） */
+.bbi-prop--edge-film {
+  padding: 23px 14px 23px;
+  border-radius: 5px;
+  overflow: hidden;
+  border-color: #2f3848;
+}
+
+.bbi-prop__film-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 14px;
+  background-color: #0b0f17;
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0 7px,
+    rgba(232, 238, 248, 0.24) 7px 15px,
+    transparent 15px 22px
+  );
+  background-size: 22px 7px;
+  background-position: 6px center;
+  background-repeat: repeat-x;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.bbi-prop__film-strip--top {
+  top: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.bbi-prop__film-strip--bottom {
+  bottom: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* —— 顶栏抬头（record 居中单据 / excerpt 双线报头 / terminal 状态点 / 监控 REC） —— */
+.bbi-prop__head {
+  text-align: center;
+  border-bottom: 1px solid var(--bbi-prop-divider);
+  padding-bottom: 7px;
+  margin-bottom: 10px;
+}
+
+.bbi-prop__head--excerpt {
+  text-align: left;
+  border-bottom: 3px double var(--bbi-prop-divider);
+  padding-bottom: 6px;
+}
+
+.bbi-prop__head--terminal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  padding-bottom: 8px;
+}
+
+.bbi-prop__head--frame {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  border-bottom: none;
+  padding-bottom: 2px;
+  margin-bottom: 7px;
+}
+
+.bbi-prop__term-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bbi-prop__term-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bbi-prop-accent);
+  opacity: 0.72;
+}
+
+.bbi-prop__term-dot:last-child {
+  opacity: 0.34;
+}
+
+.bbi-prop__title {
+  font-weight: 700;
+  font-size: 13.5px;
+  letter-spacing: 0.03em;
+  color: var(--bbi-prop-fg);
+  word-break: break-word;
+  flex: 1;
+}
+
+.bbi-prop__meta {
+  font-size: 11px;
+  color: var(--bbi-prop-muted);
+  margin-top: 2px;
+  font-family: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  word-break: break-word;
+}
+
+.bbi-prop__head--terminal .bbi-prop__meta,
+.bbi-prop__head--frame .bbi-prop__meta {
+  margin-top: 0;
+  flex-shrink: 0;
+}
+
+.bbi-prop__rec {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ef4444;
+  font-family: ui-monospace, Consolas, monospace;
+  flex-shrink: 0;
+}
+
+.bbi-prop__rec-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
+}
+
+/* —— 主体与左右分栏证件/信物卡 —— */
+.bbi-prop__content--split {
+  display: grid;
+  grid-template-columns: minmax(108px, 41%) minmax(0, 1fr);
+  gap: 11px;
+  align-items: start;
+}
+
+.bbi-prop__media {
+  position: relative;
+  margin-bottom: 10px;
+}
+
+.bbi-prop__content--split .bbi-prop__media {
+  margin-bottom: 0;
+}
+
+.bbi-prop__media:last-child {
+  margin-bottom: 0;
+}
+
+.bbi-prop__below-split {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed color-mix(in srgb, var(--bbi-prop-divider) 55%, transparent);
+}
+
+.bbi-prop__below-split .bbi-prop__body {
+  margin-top: 0;
+}
+
+/* 嵌入卡片内的舞台微调：无缝融进卡面，绝不破框（覆盖 data-capped 的 fit-content/margin-inline:auto） */
+.bbi-figure[data-capped='1'] .bbi-prop__media .bbi-figure__stage,
+.bbi-prop__media .bbi-figure__stage {
+  margin: 0;
+  width: 100%;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--bbi-prop-border) 78%, transparent);
+}
+
+.bbi-prop--mat-lacquer .bbi-prop__media .bbi-figure__stage {
+  border-color: rgba(212, 168, 83, 0.36);
+}
+
+.bbi-prop__media .bbi-figure__img {
+  width: 100%;
+  max-height: none;
+  display: block;
+}
+
+/* 画幅优先模式（拍立得 / 素绢卷轴 / 漆匣 / 胶片 / 明信片）：图为主角，下方雅致留白题签 */
+.bbi-prop--layout-frame {
+  padding: 12px 12px 14px;
+}
+
+.bbi-prop--layout-frame.bbi-prop--edge-double {
+  padding: 15px 15px 15px;
+}
+
+.bbi-prop--layout-frame.bbi-prop--edge-scroll {
+  padding: 18px 14px 17px;
+}
+
+.bbi-prop--layout-frame.bbi-prop--edge-film {
+  padding: 21px 12px 21px;
+}
+
+.bbi-prop--layout-frame.bbi-prop--edge-taped {
+  padding: 11px 11px 17px;
+}
+
+.bbi-prop--layout-frame .bbi-prop__media {
+  margin-bottom: 10px;
+}
+
+.bbi-prop__caption-bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bbi-prop__caption-title {
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.03em;
+  color: var(--bbi-prop-fg);
+  word-break: break-word;
+}
+
+.bbi-prop--mat-lacquer .bbi-prop__caption-title {
+  color: #f3dca8;
+}
+
+.bbi-prop__caption-meta {
+  font-size: 10.8px;
+  color: var(--bbi-prop-muted);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  flex-shrink: 0;
+}
+
+/* —— 键值对明细（record / split） —— */
+.bbi-prop__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bbi-prop__caption-bar + .bbi-prop__rows {
+  margin-top: 8px;
+}
+
+.bbi-prop__row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  padding-bottom: 3px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--bbi-prop-divider) 55%, transparent);
+}
+
+.bbi-prop__row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.bbi-prop__row-k {
+  color: var(--bbi-prop-muted);
+  flex-shrink: 0;
+  max-width: 44%;
+}
+
+.bbi-prop__row-v {
+  color: var(--bbi-prop-fg);
+  text-align: right;
+  word-break: break-word;
+  flex: 1;
+}
+
+.bbi-prop__row--hl .bbi-prop__row-v {
+  color: var(--bbi-prop-accent);
+  font-weight: 700;
+}
+
+/* —— 短文摘录 / 图注 / 终端消息 —— */
+.bbi-prop__body {
+  margin-top: 8px;
+  font-size: 12.2px;
+  line-height: 1.65;
+  color: var(--bbi-prop-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bbi-prop--layout-frame .bbi-prop__body {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--bbi-prop-muted);
+  text-align: left;
+}
+
+.bbi-prop--layout-frame:not(.bbi-prop--media-first) .bbi-prop__body {
+  text-align: left;
+}
+
+/* excerpt 书信/剪报正文左侧配雅致细竖引线，一眼区别于单据与画幅 */
+.bbi-prop--layout-excerpt .bbi-prop__body {
+  padding-left: 10px;
+  border-left: 2px solid color-mix(in srgb, var(--bbi-prop-accent) 46%, transparent);
+}
+
+.bbi-prop--layout-terminal .bbi-prop__body {
+  background: var(--bbi-prop-bg-soft);
+  padding: 8px 10px;
+  border-radius: 6px;
+  border-left: 2.5px solid var(--bbi-prop-accent);
+}
+
+/* —— 流式无空洞底栏（落款/条码在左，印章在右同行对齐，绝不撑出 75px 空洞） —— */
+.bbi-prop__footer {
+  margin-top: 9px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bbi-prop__footer--has-barcode {
+  padding-top: 8px;
+  border-top: 1px dashed color-mix(in srgb, var(--bbi-prop-divider) 65%, transparent);
+}
+
+.bbi-prop__footer--stamp-only {
+  margin-top: 7px;
+  justify-content: flex-end;
+}
+
+.bbi-prop__footer-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bbi-prop__foot-meta {
+  font-size: 11px;
+  color: var(--bbi-prop-muted);
+  text-align: left;
+  font-family: ui-monospace, Consolas, monospace;
+  word-break: break-word;
+}
+
+/* 只有落款、没有印章和条码时，落款典雅右对齐 */
+.bbi-prop__footer:not(.bbi-prop__footer--has-barcode) .bbi-prop__footer-main:only-child .bbi-prop__foot-meta {
+  text-align: right;
+}
+
+/* —— 4 种印章（均位于流式底栏右侧且 pointer-events: none，永不叠字、零多余留白） —— */
+.bbi-prop__stamp {
+  position: relative;
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+  z-index: 4;
+  color: var(--bbi-prop-accent);
+  opacity: 0.78;
+}
+
+.bbi-prop__stamp--round {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  box-shadow: inset 0 0 0 2px transparent, inset 0 0 0 3px color-mix(in srgb, currentColor 55%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.18;
+  padding: 5px;
+  box-sizing: border-box;
+  transform: rotate(-12deg);
+}
+
+.bbi-prop__stamp--square {
+  padding: 3px 5px;
+  border: 1.8px solid #b83227;
+  color: #b83227;
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.04em;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  white-space: nowrap;
+  background: rgba(184, 50, 39, 0.06);
+  transform: rotate(-2.5deg);
+}
+
+.bbi-prop--mat-lacquer .bbi-prop__stamp--square,
+.bbi-prop--mat-dark .bbi-prop__stamp--square {
+  border-color: #d95a4c;
+  color: #e66a5c;
+  background: rgba(217, 90, 76, 0.14);
+}
+
+/* 4～6 字朱砂印排成正宗双列方印（右列先读、左列次之，高度恒锁在 ~44px 内），与 Canvas 导出 1:1 统一 */
+.bbi-prop__stamp--square-grid {
+  writing-mode: horizontal-tb;
+  display: inline-flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 3.5px 4.5px;
+  font-size: 9.8px;
+  line-height: 1.12;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.bbi-prop__stamp-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
+.bbi-prop__stamp--rect {
+  padding: 2.5px 8px;
+  border: 1.8px solid currentColor;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 35%, transparent);
+  transform: rotate(-8deg);
+}
+
+.bbi-prop__stamp--postmark {
+  padding: 3.5px 9px;
+  border-radius: 999px;
+  border: 1.5px dashed currentColor;
+  font-size: 9.8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  transform: rotate(-7deg);
+}
+
+/* —— 确定性纯 CSS 条形码 —— */
+.bbi-prop__barcode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  opacity: 0.8;
+}
+
+.bbi-prop__barcode-bars {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  height: 18px;
+  gap: 1.5px;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.bbi-prop__barcode-bar {
+  display: block;
+  background: var(--bbi-prop-fg);
+  height: 100%;
+}
+
+.bbi-prop__barcode-text {
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  color: var(--bbi-prop-muted);
+  font-family: ui-monospace, Consolas, monospace;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 条形码与印章同行时左对齐，紧凑零叠字 */
+.bbi-prop--has-barcode-stamp .bbi-prop__barcode {
+  align-items: flex-start;
+}
+
+.bbi-prop--has-barcode-stamp .bbi-prop__barcode-bars {
+  justify-content: flex-start;
+}
+
+/* —— 原地实体媒介占位卡（主 API 搭框后、副 API 配图合体前） —— */
+.bbi-prop-placeholder-stage {
+  position: relative;
+  width: 100%;
+  min-height: 156px;
+  border-radius: 5px;
+  border: 1px dashed color-mix(in srgb, var(--bbi-prop-accent) 42%, var(--bbi-prop-border));
+  background: var(--bbi-prop-bg-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 14px;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-align: center;
+}
+
+.bbi-prop__content--split .bbi-prop-placeholder-stage {
+  min-height: 132px;
+  padding: 12px 10px;
+}
+
+.bbi-prop-placeholder-busy {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bbi-prop-bg) 88%, transparent);
+  border: 1px solid var(--bbi-prop-divider);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bbi-prop-fg);
+}
+
+.bbi-prop-placeholder-idle {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.bbi-prop-placeholder-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bbi-prop-accent);
+}
+
+.bbi-prop-placeholder-scene {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bbi-prop-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.bbi-prop-placeholder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.bbi-prop-placeholder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bbi-prop-divider);
+  background: var(--bbi-prop-bg);
+  color: var(--bbi-prop-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.bbi-prop-placeholder-btn:hover:not(:disabled) {
+  border-color: var(--bbi-prop-accent);
+  color: var(--bbi-prop-fg);
+}
+
+.bbi-prop-placeholder-btn.is-primary {
+  background: var(--bbi-prop-accent);
+  border-color: var(--bbi-prop-accent);
+  color: #ffffff;
+}
+
+.bbi-prop-placeholder-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.9;
+  color: #ffffff;
+}
+
+.bbi-prop-placeholder-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 窄容器自适应：仅当卡片自身宽度低于 310px 时平滑折为上下，让 340px+ 手机与桌面窄气泡都能稳稳展现左右分栏 */
+@container (max-width: 310px) {
+  .bbi-prop__content--split {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+}
+
+/* 窄屏与手机端自适应：零溢出，split 交由 container query 按真实卡宽动态决定 */
+@media (max-width: 480px) {
+  .bbi-prop-wrap,
+  .bbi-prop-wrap--frame,
+  .bbi-prop-wrap--compact,
+  .bbi-prop-wrap--split {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .bbi-prop {
+    padding: 12px 12px 11px;
+  }
+
+  .bbi-prop--edge-double {
+    padding: 15px 14px 13px;
+  }
+
+  .bbi-prop--edge-stitched {
+    padding: 13px 30px 12px 12px;
+  }
+
+  .bbi-prop--edge-scroll {
+    padding: 17px 12px 16px;
+  }
+
+  .bbi-prop--edge-film {
+    padding: 20px 11px 20px;
+  }
+
+  .bbi-prop__stamp {
+    opacity: 0.72;
+  }
+}

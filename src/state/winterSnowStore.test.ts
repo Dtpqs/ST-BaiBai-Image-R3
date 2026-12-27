@@ -88,9 +88,32 @@ function makeRichLegacyBaibaiImage() {
         },
       ],
       activeQuickRerollPlanId: 'qr_1',
+      bonusPlans: [
+        {
+          id: 'bnplan_1',
+          name: '盲盒省点方案',
+          endpointId: 'nep_official',
+          model: 'nai-diffusion-4-5-full',
+          artistId: 'ap_1',
+          vibeIds: [],
+        },
+      ],
+      activeBonusPlanId: 'bnplan_1',
+      propCardPlans: [
+        {
+          id: 'ppplan_1',
+          name: '道具卡静物方案',
+          endpointId: 'nep_official',
+          model: 'nai-diffusion-5-full-medium',
+          artistId: 'ap_1',
+          vibeIds: [],
+        },
+      ],
+      activePropCardPlanId: 'ppplan_1',
     },
     autoTag: {
       enabled: true,
+      propCardStylePool: 'fantasy',
       directorPresets: {
         activeModeId: 'comic',
         customModes: [{ id: 'dm_1', name: '自建导演', spec: 'custom spec' }],
@@ -165,8 +188,16 @@ describe('冬雪版独立文件仓 (winterSnowStore)', () => {
       saveSettingsDebounced,
     };
 
-    const { hydrateSettings, settings, activeQuickRerollPlan, ensureBonusSettings, ensureAppearanceSettings } =
-      await import('@/state/settings');
+    const {
+      hydrateSettings,
+      settings,
+      activeQuickRerollPlan,
+      activeBonusNaiPlan,
+      activePropCardNaiPlan,
+      effectivePropCardStylePool,
+      ensureBonusSettings,
+      ensureAppearanceSettings,
+    } = await import('@/state/settings');
     await hydrateSettings();
 
     // 1. 服务端独立文件已落盘
@@ -175,6 +206,11 @@ describe('冬雪版独立文件仓 (winterSnowStore)', () => {
     expect(persistedWs.bonus.customPresets).toHaveLength(1);
     expect(persistedWs.quickRerollPlans).toHaveLength(1);
     expect(persistedWs.activeQuickRerollPlanId).toBe('qr_1');
+    expect(persistedWs.bonusPlans).toHaveLength(1);
+    expect(persistedWs.activeBonusPlanId).toBe('bnplan_1');
+    expect(persistedWs.propCardPlans).toHaveLength(1);
+    expect(persistedWs.activePropCardPlanId).toBe('ppplan_1');
+    expect(persistedWs.propCardStylePool).toBe('fantasy');
     expect(persistedWs.artistExts.ap_1.tags).toEqual(['日系', '水彩']);
     expect(persistedWs.favoriteImages).toEqual(['user/images/柏宝绘_测试/fav1.jpg']);
 
@@ -185,10 +221,16 @@ describe('冬雪版独立文件仓 (winterSnowStore)', () => {
     expect(slimBase.nai.artistPresets[0].prompt).toBe('watercolor, soft');
     expect(slimBase.nai.artistPresets[0].previewPath).toBe('/user/images/柏宝绘_画师串/ap_1.jpg');
     expect(slimBase.autoTag.bonus).toBeUndefined();
+    expect(slimBase.autoTag.propCardStylePool).toBeUndefined();
+    expect(slimBase.nai.bonusPlans).toBeUndefined();
+    expect(slimBase.nai.propCardPlans).toBeUndefined();
     expect(slimBase.favoriteImages).toBeUndefined();
 
     // 3. 内存里完整数据 100% 在线
     expect(activeQuickRerollPlan()?.id).toBe('qr_1');
+    expect(activeBonusNaiPlan()?.id).toBe('bnplan_1');
+    expect(activePropCardNaiPlan()?.id).toBe('ppplan_1');
+    expect(effectivePropCardStylePool()).toBe('fantasy');
     expect(ensureBonusSettings().customPresets[0].name).toBe('雪夜橱窗');
     expect(ensureAppearanceSettings().customPacks).toHaveLength(1);
     expect(settings.favoriteImages).toEqual(['user/images/柏宝绘_测试/fav1.jpg']);

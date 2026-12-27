@@ -129,6 +129,7 @@ function clampToStoryBody(
     .replace(/<!--[\s\S]+?-->/g, noiseReplacement)
     .replace(/<horae[\s\S]*?>[\s\S]*?<\/horae[\s\S]*?>/gi, noiseReplacement);
   s = replaceCustomTags(s, customTags, noiseReplacement);
+  s = replaceRanges(s, pairedTagRanges(s, 'bbi_prop', 'angle'), noiseReplacement);
   s = stripManagedTags(s);
 
   const startRe = /<bbs_start\b/gi;
@@ -250,9 +251,10 @@ function targetRemovalRanges(source: string, tags: string[]): RemovalRange[] {
   ];
   const maskedAfterBase = maskedSource(source, baseNoise);
 
-  // 第 2 阶段：在已遮蔽基础噪声的文本上，按「就近开标签栈匹配」剥离自定义标签与柏宝书托管块。
+  // 第 2 阶段：在已遮蔽基础噪声的文本上，按「就近开标签栈匹配」剥离自定义标签、实体媒介占位块与柏宝书托管块。
   const tagNoise: RemovalRange[] = [
     ...customTagRanges(maskedAfterBase, tags),
+    ...pairedTagRanges(maskedAfterBase, 'bbi_prop', 'angle'),
     ...managedBlockRanges(maskedAfterBase, 'bbs_items'),
     ...managedBlockRanges(maskedAfterBase, 'bbs_vars'),
   ];
@@ -315,17 +317,58 @@ function isPureStructuralLine(text: string, closedBracketTags: ReadonlySet<strin
 }
 
 /**
+ * 统计单行对 HTML 块级容器嵌套深度的净变化，用于防止生图 tag 插进未闭合的
+ * `<div>` / `<table>` / `display: flex` 内联卡片内部（把卡片挤成竖条或产生卡套卡）。
+ */
+const HTML_CONTAINER_TAG_RE =
+  /<(\/?)(?:div|table|thead|tbody|tfoot|tr|td|th|section|article|aside|ul|ol|li)\b[^>]*?(\/?)>/gi;
+
+function updateHtmlContainerDepth(rawLine: string, depth: number): number {
+  let next = depth;
+  HTML_CONTAINER_TAG_RE.lastIndex = 0;
+  for (let match = HTML_CONTAINER_TAG_RE.exec(rawLine); match; match = HTML_CONTAINER_TAG_RE.exec(rawLine)) {
+    const isClose = match[1] === '/';
+    const isSelfClose = !isClose && match[2] === '/';
+    if (isSelfClose) continue;
+    if (isClose) next = Math.max(0, next - 1);
+    else next += 1;
+  }
+  return next;
+}
+
+/**
  * 目标正文删除同款噪声和时间标签，并只给保留下来的非空叙事物理行追加段尾位置 ID。
  * 每个 ID 直接保存原始 sourceLine，不再要求模型复制原文，也不依赖清洗后文本反查。
+ * 同时避开未闭合 HTML 块级容器（如内联卡片的 <div> / display:flex 行）内部插点；
+ * 若整楼正文全包在单个外层容器内导致无安全插点，则自动回落不过滤。
  */
 export function prepareTargetText(mes: string, tags: string[]): PreparedTargetText {
   const source = String(mes ?? '');
   const ranges = targetRemovalRanges(source, tags);
   const closedBracketTags = collectClosedBracketTags(source);
-  const segments = sourceLineRanges(source)
-    .map(line => ({ sourceLine: line.index, text: retainedLineText(source, line, ranges) }))
-    .filter(segment => !isPureStructuralLine(segment.text, closedBracketTags))
-    .map((segment, index) => ({ id: `P${index + 1}`, ...segment }));
+  const rawLines = sourceLineRanges(source);
+  const allCandidates: Array<{ sourceLine: number; text: string; insideHtmlContainer: boolean }> = [];
+  let htmlDepth = 0;
+
+  for (const line of rawLines) {
+    const rawText = source.slice(line.start, line.end);
+    htmlDepth = updateHtmlContainerDepth(rawText, htmlDepth);
+    const text = retainedLineText(source, line, ranges);
+    if (isPureStructuralLine(text, closedBracketTags)) continue;
+    allCandidates.push({
+      sourceLine: line.index,
+      text,
+      insideHtmlContainer: htmlDepth > 0,
+    });
+  }
+
+  const safeCandidates = allCandidates.filter(item => !item.insideHtmlContainer);
+  const chosen = safeCandidates.length > 0 ? safeCandidates : allCandidates;
+  const segments = chosen.map((segment, index) => ({
+    id: `P${index + 1}`,
+    sourceLine: segment.sourceLine,
+    text: segment.text,
+  }));
   return {
     promptText: segments.map(segment => `${segment.text} ⟦${segment.id}⟧`).join('\n\n'),
     segments,
@@ -335,4 +378,257 @@ export function prepareTargetText(mes: string, tags: string[]): PreparedTargetTe
 /** 不带位置标记的目标清洗结果，供调试/测试查看。 */
 export function cleanTargetText(mes: string, tags: string[]): string {
   return prepareTargetText(mes, tags).segments.map(segment => segment.text).join('\n\n');
+}
+
+/**
+ * 透传白名单标签：属于整楼正文外框、时间锚点、本插件自有标签或普通行内排版标签，
+ * 允许 `<bbi_image>` 安全插入其内部段落下方，不视为“不可打断的前端美化组件块”。
+ */
+const PASSTHROUGH_ANGLE_TAGS: ReadonlySet<string> = new Set([
+  // 整楼正文外框常见命名
+  'content',
+  'story',
+  'main',
+  'body',
+  'text',
+  'prose',
+  'novel',
+  'chapter',
+  'scene',
+  'narration',
+  'narrative',
+  'response',
+  'output',
+  'reply',
+  'story_body',
+  'main_text',
+  'article',
+  'section',
+  '正文',
+  '剧情',
+  '故事',
+  '内容',
+  // 柏宝书与柏宝绘自身标签
+  'bbs_start',
+  'bbs_end',
+  'bbi_image',
+  'bbi_prop',
+  'nl',
+  'negative',
+  'characters',
+  'size',
+  'prop',
+  'bonus',
+  'comic',
+  'layout',
+  // HTML 常见行内与正文排版标签
+  'p',
+  'span',
+  'a',
+  'b',
+  'i',
+  'u',
+  's',
+  'em',
+  'strong',
+  'mark',
+  'small',
+  'sub',
+  'sup',
+  'font',
+  'ruby',
+  'rt',
+  'rp',
+  'q',
+  'cite',
+  'abbr',
+  'del',
+  'ins',
+  'blockquote',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'center',
+  'big',
+  'tt',
+  'var',
+  'kbd',
+  'samp',
+]);
+
+const HTML_VOID_TAGS: ReadonlySet<string> = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+const PASSTHROUGH_BRACKET_TAGS: ReadonlySet<string> = new Set([
+  'content',
+  'story',
+  'main',
+  'body',
+  'text',
+  'prose',
+  '正文',
+  '剧情',
+  '故事',
+  '内容',
+  'b',
+  'i',
+  'u',
+  's',
+  'color',
+  'size',
+  'url',
+  'quote',
+]);
+
+interface ProtectedBlockSpan {
+  openLine: number;
+  closeLine: number;
+}
+
+function lineIndexAtOffset(lines: SourceLineRange[], offset: number): number {
+  let lo = 0;
+  let hi = lines.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const line = lines[mid];
+    if (offset < line.start) hi = mid - 1;
+    else if (offset > line.end) lo = mid + 1;
+    else return mid;
+  }
+  return Math.max(0, Math.min(lines.length - 1, lo));
+}
+
+/**
+ * 扫描正文中所有跨行闭合的「前端美化/功能组件块」区间：
+ * - 成对非白名单尖括号标签（如 `<chat>...</chat>`、`<phone>...</phone>`、`<details>...</details>`、`<div>...</div>`、`<table>...</table>`）；
+ * - 成对非白名单方括号块（如 `[chat]...[/chat]`、`[status]...[/status]`）；
+ * - 成对 Markdown 代码围栏（```` ```...``` ````）。
+ *
+ * 严格使用就近开标签栈匹配，仅对真正闭合且跨行（`closeLine > openLine`）的块生效；
+ * 落单开标签绝不误触发，`<think>` 与 HTML 注释内的伪标签先原地遮蔽不干扰配对。
+ */
+function collectProtectedMarkupBlocks(source: string): ProtectedBlockSpan[] {
+  const lines = sourceLineRanges(source);
+  if (lines.length <= 1) return [];
+
+  const blocks: ProtectedBlockSpan[] = [];
+
+  // 先遮蔽 <think> 与 HTML 注释，避免思维链里的示例开标签与正文闭合标签错误配对
+  const hiddenRanges: RemovalRange[] = [
+    ...rangesForRegex(source, RE_THINK_BLOCK),
+    ...rangesForRegex(source, /<!--[\s\S]+?-->/g),
+  ];
+  const scanSource = maskedSource(source, hiddenRanges);
+
+  // 1. 扫描 Markdown 代码围栏 ``` ... ```
+  let fenceOpenLine = -1;
+  for (const line of lines) {
+    const text = scanSource.slice(line.start, line.end);
+    if (/^[ \t]*```/.test(text)) {
+      if (fenceOpenLine < 0) {
+        fenceOpenLine = line.index;
+      } else {
+        if (line.index > fenceOpenLine) {
+          blocks.push({ openLine: fenceOpenLine, closeLine: line.index });
+        }
+        fenceOpenLine = -1;
+      }
+    }
+  }
+
+  // 2. 扫描成对尖括号美化块 <tag>...</tag>
+  const angleStacks = new Map<string, number[]>();
+  const angleRe = /<(\/?)([a-zA-Z\u4e00-\u9fff_][\w\u4e00-\u9fff:-]*)(?=[\s/>])[^>]*?(\/?)>/g;
+  for (let m = angleRe.exec(scanSource); m; m = angleRe.exec(scanSource)) {
+    const isClose = m[1] === '/';
+    const name = m[2].toLowerCase();
+    const isSelfClose = !isClose && m[3] === '/';
+    if (isSelfClose || HTML_VOID_TAGS.has(name) || PASSTHROUGH_ANGLE_TAGS.has(name)) continue;
+
+    const lineIdx = lineIndexAtOffset(lines, m.index);
+    const stack = angleStacks.get(name);
+    if (isClose) {
+      if (stack && stack.length > 0) {
+        const openLine = stack.pop()!;
+        if (lineIdx > openLine) {
+          blocks.push({ openLine, closeLine: lineIdx });
+        }
+      }
+    } else if (stack) {
+      stack.push(lineIdx);
+    } else {
+      angleStacks.set(name, [lineIdx]);
+    }
+  }
+
+  // 3. 扫描成对方括号美化块 [tag]...[/tag]（仅当真正出现 [/tag] 闭合时才配对，绝不误伤普通 [标题] 行）
+  const bracketStacks = new Map<string, number[]>();
+  const bracketRe = /\[(\/?)([a-zA-Z\u4e00-\u9fff_][\w\u4e00-\u9fff:-]*)(?=[\s/\]=])[^\]]*?(\/?)\]/g;
+  for (let m = bracketRe.exec(scanSource); m; m = bracketRe.exec(scanSource)) {
+    const isClose = m[1] === '/';
+    const name = m[2].toLowerCase();
+    const isSelfClose = !isClose && m[3] === '/';
+    if (isSelfClose || PASSTHROUGH_BRACKET_TAGS.has(name)) continue;
+
+    const lineIdx = lineIndexAtOffset(lines, m.index);
+    const stack = bracketStacks.get(name);
+    if (isClose) {
+      if (stack && stack.length > 0) {
+        const openLine = stack.pop()!;
+        if (lineIdx > openLine) {
+          blocks.push({ openLine, closeLine: lineIdx });
+        }
+      }
+    } else if (stack) {
+      stack.push(lineIdx);
+    } else {
+      bracketStacks.set(name, [lineIdx]);
+    }
+  }
+
+  return blocks;
+}
+
+/**
+ * 计算对给定原文 `source` 而言的安全插入物理行号：
+ * 若目标行 `sourceLine` 落在成对前端美化标签块（如 `<chat>...</chat>`、`<div>...</div>`、
+ * `[chat]...[/chat]` 或代码块）内部，自动向外逃逸至最外层闭合标签所在行的行尾，
+ * 避免 `<bbi_image>` 被前端美化正则吞噬、包裹或破坏聊天界面/卡片布局，同时完整保留
+ * 模型对美化块内部剧情对话的可见性。
+ */
+export function resolveSafeInsertLine(source: string, sourceLine: number): number {
+  const lines = sourceLineRanges(source);
+  if (!lines.length) return 0;
+  let cur = Math.max(0, Math.min(lines.length - 1, Math.floor(sourceLine)));
+  const blocks = collectProtectedMarkupBlocks(source);
+  if (!blocks.length) return cur;
+
+  for (let guard = 0; guard <= blocks.length; guard += 1) {
+    let escapedTo = cur;
+    for (const block of blocks) {
+      if (block.openLine <= cur && cur < block.closeLine && block.closeLine > escapedTo) {
+        escapedTo = block.closeLine;
+      }
+    }
+    if (escapedTo === cur) break;
+    cur = escapedTo;
+  }
+  return cur;
 }

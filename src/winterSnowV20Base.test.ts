@@ -32,14 +32,21 @@ import {
   snapCenterToGrid,
   tidyNaiPrompt,
 } from '@/backends/naiPromptTools';
-import { pickPreciseRefCanvasSize } from '@/backends/refLibraryStore';
+import {
+  computeV5PreciseRefLayout,
+  NAI_V5_PRECISE_REF_BUCKETS,
+  pickPreciseRefCanvasSize,
+  pickV5PreciseRefBucket,
+} from '@/backends/refLibraryStore';
 import { extractCandidateFromRawMetadata } from '@/backends/imageMetadata';
 import { normalizeCharTagStore } from '@/state/charTags';
 import {
   buildFeatheredInpaintAlpha,
   computeCoverCropRect,
   inspectImageForStudioImport,
+  isPngBase64,
   isStudioGalleryFolder,
+  mapCharCenterToFocusedCrop,
   NAI_FREE_INPAINT_MAX_PIXELS,
   parseStudioPromptHashFromFile,
   pickFocusedInpaintTargetSize,
@@ -196,8 +203,12 @@ describe('冬雪版 v0.2.0 阶段 1 · NAI 协议与底座单测', () => {
         { name: 'B', tag: '1boy, silver hair', nl: '', uc: 'beard', center: { x: 0.7, y: 0.5 } },
       ],
       preciseRefs: [
-        { imageBase64: 'AAA', refType: 'character', strength: 3.5, preferSameOutfit: true },
-        { imageBase64: 'BBB', refType: 'costume', strength: 5.0 },
+        { imageBase64: 'A1', refType: 'character', strength: 3.5, preferSameOutfit: false },
+        { imageBase64: 'A2', refType: 'character', strength: 3.5, preferSameOutfit: true },
+        { imageBase64: 'S1', refType: 'style', strength: 2.0 },
+        { imageBase64: 'B1', refType: 'character&style', strength: 2.5, preferSameOutfit: true },
+        { imageBase64: 'B2', refType: 'character&style', strength: 2.5, preferSameOutfit: false },
+        { imageBase64: 'C1', refType: 'costume', strength: 5.0 },
       ],
     });
     expect(paramsV5.use_coords).toBe(true);
@@ -207,14 +218,32 @@ describe('冬雪版 v0.2.0 阶段 1 · NAI 协议与底座单测', () => {
     expect(v4Pos.caption.char_captions[0].centers).toEqual([{ x: 0.3, y: 0.5 }]);
     expect(v4Neg.caption.char_captions[0].char_caption).toBe('glasses, hat');
     expect(v4Neg.caption.char_captions[1].char_caption).toBe('beard');
-    expect(paramsV5.director_reference_images).toEqual(['AAA', 'BBB']);
-    expect(paramsV5.director_reference_strength_values).toEqual([3.5, 5]);
+    expect(paramsV5.director_reference_images).toEqual(['A1', 'A2', 'S1', 'B1', 'B2', 'C1']);
+    expect(paramsV5.director_reference_strength_values).toEqual([3.5, 3.5, 2, 2.5, 2.5, 5]);
     expect(
       (paramsV5.director_reference_descriptions as Array<{ caption: { base_caption: string } }>).map(
         d => d.caption.base_caption,
       ),
-    ).toEqual(['character&costume', 'costume']);
-    expect(paramsV5.director_reference_secondary_strength_values).toEqual([0, 0]);
+    ).toEqual([
+      'character',
+      'character_mainoutfit',
+      'style',
+      'character&style',
+      'character&style_anyoutfit',
+      'costume',
+    ]);
+    expect(paramsV5.director_reference_secondary_strength_values).toEqual([0, 0, 0, 0, 0, 0]);
+
+    // V5 精准参考超过官方 16 张上限时安全截断，防 400/422
+    const paramsV5Cap = buildNaiParameters(makeNaiRun('nai-diffusion-5-full'), {
+      prompt: '1girl',
+      preciseRefs: Array.from({ length: 20 }, (_, i) => ({
+        imageBase64: `IMG_${i}`,
+        refType: 'style' as const,
+        strength: 1,
+      })),
+    });
+    expect((paramsV5Cap.director_reference_images as string[]).length).toBe(16);
 
     // V5 Medium 官方锁定负面词：角色 UC 必须自动清空
     const paramsMed = buildNaiParameters(makeNaiRun('nai-diffusion-5-full-medium'), {
@@ -270,14 +299,60 @@ describe('冬雪版 v0.2.0 阶段 1 · NAI 协议与底座单测', () => {
     v5LegacySched.noiseSchedule = 'exponential';
     expect(buildNaiParameters(v5LegacySched, { prompt: '1girl' }).noise_schedule).toBe('karras');
 
-    // 图生图同样注入 color_correct: true
+    // 普通图生图对齐官方 Web / Plana：顶层不发冗余 color_correct（仅 infill 强度 <1 的嵌套 img2img 块带 color_correct）
     const paramsImg2Img = buildNaiParameters(makeNaiRun('nai-diffusion-5-full'), {
       prompt: '1girl',
       img2img: { image: 'BASE', strength: 0.6, noise: 0.05 },
     });
     expect(paramsImg2Img.image).toBe('BASE');
-    expect(paramsImg2Img.color_correct).toBe(true);
+    expect('color_correct' in paramsImg2Img).toBe(false);
     expect(paramsImg2Img.noise).toBe(0.05);
+
+    // V5 透明背景直出：按实际发送模型 sendModel 判断（V5 Curated 重绘回退 4.5 Curated 时不发）
+    const paramsV5Trans = buildNaiParameters(makeNaiRun('nai-diffusion-5-full'), {
+      prompt: '1girl, solo, transparent background',
+    });
+    expect(paramsV5Trans.straight_alpha).toBe(true);
+    expect(paramsV5Trans.tag_hint_transparent_background).toBe(true);
+
+    const paramsV5CharTrans = buildNaiParameters(makeNaiRun('nai-diffusion-5-full'), {
+      prompt: '1girl, solo',
+      characters: [{ name: 'A', tag: 'girl, transparent background', nl: '' }],
+    });
+    expect(paramsV5CharTrans.tag_hint_transparent_background).toBe(true);
+
+    const paramsV5CuratedInfill = buildNaiParameters(makeNaiRun('nai-diffusion-5-curated'), {
+      prompt: '1girl, transparent background',
+      infill: { image: 'IMG', mask: 'MSK', strength: 0.8 },
+    });
+    expect('straight_alpha' in paramsV5CuratedInfill).toBe(false);
+    expect('tag_hint_transparent_background' in paramsV5CuratedInfill).toBe(false);
+
+    const paramsV45Plain = buildNaiParameters(makeNaiRun('nai-diffusion-4-5-full'), {
+      prompt: '1girl, transparent background',
+    });
+    expect('straight_alpha' in paramsV45Plain).toBe(false);
+
+    // 框选重绘角色坐标换算进局部发送框 + PNG 魔数识别
+    expect(
+      mapCharCenterToFocusedCrop(
+        { x: 0.7, y: 0.5 },
+        1000,
+        1000,
+        { px: 500, py: 200, pw: 500, ph: 600 },
+      ),
+    ).toEqual({ x: 0.4, y: 0.5 });
+    expect(
+      mapCharCenterToFocusedCrop(
+        { x: 0.1, y: 0.95 },
+        1000,
+        1000,
+        { px: 500, py: 200, pw: 500, ph: 600 },
+      ),
+    ).toEqual({ x: 0, y: 1 });
+    expect(isPngBase64('iVBORw0KGgoAAAANSUhEUg==')).toBe(true);
+    expect(isPngBase64('/9j/4AAQSkZJRgABAQAAAQ==')).toBe(false);
+    expect(isPngBase64('UklGRiIAAABXRUJQVlA4')).toBe(false);
   });
 
   it('绘台多分区合并、所见即所得拼词、8×8 遮罩量化与库图/本地图分流探测准确', async () => {
@@ -359,10 +434,39 @@ describe('冬雪版 v0.2.0 阶段 1 · NAI 协议与底座单测', () => {
     expect(libIns.boundParams?.scale).toBe(5.5);
   });
 
-  it('Director Tools 请求体与官方精准参考黑边尺寸比例推导准确', () => {
+  it('Director Tools 请求体与官方精准参考按模型分流（V4.5 黑边画布 vs V5 97 档 1MP Cover 分桶）', () => {
+    // V4.5 / 默认缺省：维持原 1024×1536 / 1536×1024 / 1472×1472
     expect(pickPreciseRefCanvasSize(832, 1216)).toEqual({ width: 1024, height: 1536 });
-    expect(pickPreciseRefCanvasSize(1216, 832)).toEqual({ width: 1536, height: 1024 });
-    expect(pickPreciseRefCanvasSize(1024, 1024)).toEqual({ width: 1472, height: 1472 });
+    expect(pickPreciseRefCanvasSize(1216, 832, 'nai-diffusion-4-5-full')).toEqual({ width: 1536, height: 1024 });
+    expect(pickPreciseRefCanvasSize(1024, 1024, 'nai-diffusion-4-5-curated')).toEqual({ width: 1472, height: 1472 });
+
+    // V5：官方 97 档约 1MP 桶表 + Cover 居中裁切精确几何（对齐官方 Web / Plana）
+    expect(NAI_V5_PRECISE_REF_BUCKETS.length).toBe(97);
+    expect(NAI_V5_PRECISE_REF_BUCKETS.every(([w, h]) => w % 64 === 0 && h % 64 === 0)).toBe(true);
+    expect(pickPreciseRefCanvasSize(832, 1216, 'nai-diffusion-5-full')).toEqual({ width: 832, height: 1216 });
+    expect(pickPreciseRefCanvasSize(1024, 1024, 'nai-diffusion-5-curated')).toEqual({ width: 1024, height: 1024 });
+    expect(pickV5PreciseRefBucket(1920, 1080)).toEqual({ width: 1344, height: 768 });
+    expect(pickV5PreciseRefBucket(100, 3000)).toEqual({ width: 256, height: 4096 });
+    expect(pickV5PreciseRefBucket(3000, 100)).toEqual({ width: 4096, height: 256 });
+
+    expect(computeV5PreciseRefLayout(832, 1216)).toEqual({
+      bucketW: 832,
+      bucketH: 1216,
+      resizeW: 832,
+      resizeH: 1216,
+      left: 0,
+      top: 0,
+      exactMatch: true,
+    });
+    expect(computeV5PreciseRefLayout(1920, 1080)).toEqual({
+      bucketW: 1344,
+      bucketH: 768,
+      resizeW: 1365,
+      resizeH: 768,
+      left: 10,
+      top: 0,
+      exactMatch: false,
+    });
 
     expect(
       buildNaiAugmentBody({

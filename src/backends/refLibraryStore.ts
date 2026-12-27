@@ -218,15 +218,115 @@ export async function deleteRefAssetFiles(asset: Pick<NaiRefAsset, 'dataPath' | 
   if (asset.thumbnailPath) await deleteUploadedFile(asset.thumbnailPath).catch(() => {});
 }
 
-/* ==================== 官方精准参考画布尺寸选择与黑边填充 ==================== */
+/* ==================== 官方精准参考画布尺寸选择与模型分流预处理 ==================== */
 
 /**
- * 按原图宽高比选择 NovelAI 官方精准参考目标画布尺寸：
- * - 偏竖（w/h < 0.85）→ 1024×1536
- * - 偏横（w/h > 1.18）→ 1536×1024
- * - 接近方形 → 1472×1472
+ * NAI V5 精准参考官方 97 档约 1MP 分辨率桶表 (宽, 高)，与官方 Web / Plana 严格对齐。
  */
-export function pickPreciseRefCanvasSize(width: number, height: number): { width: number; height: number } {
+export const NAI_V5_PRECISE_REF_BUCKETS: ReadonlyArray<readonly [number, number]> = [
+  [256, 4096], [256, 4032], [256, 3968], [256, 3904], [256, 3840], [256, 3776], [256, 3712],
+  [256, 3648], [256, 3584], [256, 3520], [256, 3456], [256, 3392], [256, 3328],
+  [320, 3264], [320, 3200], [320, 3136], [320, 3072], [320, 3008], [320, 2944], [320, 2880],
+  [320, 2816], [320, 2752],
+  [384, 2688], [384, 2624], [384, 2560], [384, 2496], [384, 2432], [384, 2368],
+  [448, 2304], [448, 2240], [448, 2176], [448, 2112],
+  [512, 2048], [512, 1984], [512, 1920], [512, 1856],
+  [576, 1792], [576, 1728], [576, 1664],
+  [640, 1600], [640, 1536],
+  [704, 1472], [704, 1408],
+  [768, 1344], [768, 1280],
+  [832, 1216], [896, 1152], [960, 1088],
+  [1024, 1024],
+  [1088, 960], [1152, 896], [1216, 832],
+  [1280, 768], [1344, 768],
+  [1408, 704], [1472, 704],
+  [1536, 640], [1600, 640],
+  [1664, 576], [1728, 576], [1792, 576],
+  [1856, 512], [1920, 512], [1984, 512], [2048, 512],
+  [2112, 448], [2176, 448], [2240, 448], [2304, 448],
+  [2368, 384], [2432, 384], [2496, 384], [2560, 384], [2624, 384], [2688, 384],
+  [2752, 320], [2816, 320], [2880, 320], [2944, 320], [3008, 320], [3072, 320], [3136, 320],
+  [3200, 320], [3264, 320],
+  [3328, 256], [3392, 256], [3456, 256], [3520, 256], [3584, 256], [3648, 256], [3712, 256],
+  [3776, 256], [3840, 256], [3904, 256], [3968, 256], [4032, 256], [4096, 256],
+];
+
+/** V5 精确参考选桶：按对数宽高比距离最小匹配官方 97 档约 1MP 桶表。 */
+export function pickV5PreciseRefBucket(width: number, height: number): { width: number; height: number } {
+  if (!width || !height) return { width: 1024, height: 1024 };
+  const targetLog = Math.log(Math.max(width, 1) / Math.max(height, 1));
+  let best = NAI_V5_PRECISE_REF_BUCKETS[0];
+  let bestDiff = Infinity;
+  for (const bucket of NAI_V5_PRECISE_REF_BUCKETS) {
+    const diff = Math.abs(targetLog - Math.log(bucket[0] / bucket[1]));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = bucket;
+    }
+  }
+  return { width: best[0], height: best[1] };
+}
+
+export interface V5PreciseRefLayout {
+  bucketW: number;
+  bucketH: number;
+  resizeW: number;
+  resizeH: number;
+  left: number;
+  top: number;
+  /** 源图宽高是否已严格命中目标桶（命中且本身已是 PNG 时可跳过重绘零损直出） */
+  exactMatch: boolean;
+}
+
+/**
+ * V5 精准参考 Cover 居中裁切几何计算（对齐官方 Web / Plana `floor(x + 0.5)` 取整与整数居中偏移）。
+ */
+export function computeV5PreciseRefLayout(width: number, height: number): V5PreciseRefLayout {
+  const w = Math.max(1, Math.round(width || 1024));
+  const h = Math.max(1, Math.round(height || 1024));
+  const bucket = pickV5PreciseRefBucket(w, h);
+  const bw = bucket.width;
+  const bh = bucket.height;
+  if (w === bw && h === bh) {
+    return {
+      bucketW: bw,
+      bucketH: bh,
+      resizeW: bw,
+      resizeH: bh,
+      left: 0,
+      top: 0,
+      exactMatch: true,
+    };
+  }
+  const scale = Math.max(bw / w, bh / h);
+  const resizeW = Math.max(Math.floor(w * scale + 0.5), bw);
+  const resizeH = Math.max(Math.floor(h * scale + 0.5), bh);
+  const left = Math.floor((resizeW - bw) / 2);
+  const top = Math.floor((resizeH - bh) / 2);
+  return {
+    bucketW: bw,
+    bucketH: bh,
+    resizeW,
+    resizeH,
+    left,
+    top,
+    exactMatch: false,
+  };
+}
+
+/**
+ * 按原图宽高比选择 NovelAI 精准参考目标画布尺寸：
+ * - 传入 V5 模型（`nai-diffusion-5*`）：走官方 97 档约 1MP 分桶表；
+ * - 未传模型或 V4.5 模型：走 V4.5 规范（偏竖 1024×1536 / 偏横 1536×1024 / 方形 1472×1472）。
+ */
+export function pickPreciseRefCanvasSize(
+  width: number,
+  height: number,
+  model?: string,
+): { width: number; height: number } {
+  if (model && /^nai-diffusion-5/i.test(model)) {
+    return pickV5PreciseRefBucket(width, height);
+  }
   if (!width || !height) return { width: 1472, height: 1472 };
   const ratio = width / height;
   if (ratio < 0.85) return { width: 1024, height: 1536 };
@@ -235,15 +335,23 @@ export function pickPreciseRefCanvasSize(width: number, height: number): { width
 }
 
 /**
- * 在浏览器端将任意图片 URL / dataURL 等比缩放并黑边居中填充到官方精准参考分辨率，
- * 返回纯 PNG base64（不含 data: 前缀）。在纯 Node 单测环境下若无 document，直接原样剥离前缀返回。
+ * 在浏览器端按目标模型将任意图片 URL / dataURL 预处理为官方精准参考 PNG base64（不含 data: 前缀）：
+ * - NAI V5：按 97 档约 1MP 桶表无黑边 Cover 居中裁切（不填黑底、完整保留透明通道）；若源图已是 PNG 且尺寸恰好命中目标桶，直接零损直出不重绘；
+ * - NAI V4.5（及默认缺省）：等比 contain 缩放并黑边居中填充至 1024×1536 / 1536×1024 / 1472×1472。
+ * 在纯 Node 单测环境下若无 document，直接原样剥离前缀返回。
  */
-export async function preparePreciseRefBase64(imageSrc: string): Promise<string> {
+export async function preparePreciseRefBase64(
+  imageSrc: string,
+  modelOrOpts?: string | { model?: string },
+): Promise<string> {
   const src = imageSrc.trim();
   if (!src) throw new Error('参考图片不能为空');
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
     return dataUrlBase64(src);
   }
+  const model = typeof modelOrOpts === 'string' ? modelOrOpts : (modelOrOpts?.model ?? '');
+  const useV5Bucket = /^nai-diffusion-5/i.test(model);
+
   const isRelUserPath = /^user\//i.test(src);
   const normalizedSrc =
     src.startsWith('data:') || src.startsWith('http') || src.startsWith('/') || src.startsWith('blob:')
@@ -268,6 +376,32 @@ export async function preparePreciseRefBase64(imageSrc: string): Promise<string>
 
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
+
+  if (useV5Bucket) {
+    const layout = computeV5PreciseRefLayout(srcW, srcH);
+    const rawB64 = dataUrlBase64(normalizedSrc);
+    // 源图恰好命中 V5 桶尺寸且入参字节魔数确认已是标准 PNG（iVBORw0KGgo）时直接免重绘零损发出
+    if (layout.exactMatch && rawB64.startsWith('iVBORw0KGgo')) {
+      return rawB64;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = layout.bucketW;
+    canvas.height = layout.bucketH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('浏览器不支持 Canvas 2D');
+
+    ctx.clearRect(0, 0, layout.bucketW, layout.bucketH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, -layout.left, -layout.top, layout.resizeW, layout.resizeH);
+
+    const outDataUrl = canvas.toDataURL('image/png');
+    canvas.width = 1;
+    canvas.height = 1;
+    return dataUrlBase64(outDataUrl);
+  }
+
   const target = pickPreciseRefCanvasSize(srcW, srcH);
 
   const canvas = document.createElement('canvas');
@@ -284,6 +418,8 @@ export async function preparePreciseRefBase64(imageSrc: string): Promise<string>
   const drawH = Math.round(srcH * scale);
   const offsetX = Math.round((target.width - drawW) / 2);
   const offsetY = Math.round((target.height - drawH) / 2);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
 
   const outDataUrl = canvas.toDataURL('image/png');

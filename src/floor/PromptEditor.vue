@@ -2,6 +2,23 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { listDirectorModeOptions } from '@/autoTag/directorModes';
+import {
+  normalizePropCard,
+  PROP_CARD_EDGES,
+  PROP_CARD_LAYOUTS,
+  PROP_CARD_MATERIALS,
+  PROP_CARD_STAMP_STYLES,
+  PROP_EDGE_LABELS,
+  PROP_LAYOUT_LABELS,
+  PROP_MATERIAL_LABELS,
+  PROP_STAMP_LABELS,
+  propCardSummaryTitle,
+  type PropCardEdge,
+  type PropCardLayout,
+  type PropCardMaterial,
+  type PropCardMeta,
+  type PropCardStampStyle,
+} from '@/autoTag/immersiveDirector';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import {
   NAI_NOISE_SCHEDULES,
@@ -233,6 +250,85 @@ const negative = ref(initialDraftSource.negative);
 const size = ref<Orientation>(initialDraftSource.size);
 const characters = ref<EditableCharacter[]>(toEditableCharacters(initialDraftSource.characters));
 
+/* —— 实体媒介卡编辑态（仅非盲盒图；修改卡面不触发原图重绘） —— */
+interface EditablePropRow {
+  uid: number;
+  k: string;
+  v: string;
+}
+let propRowUidSeq = 1;
+
+const propEnabled = ref(Boolean(initialDraftSource.prop && !props.content.bonus));
+const propPanelOpen = ref(false);
+const propLayout = ref<PropCardLayout>(initialDraftSource.prop?.layout ?? 'record');
+const propMaterial = ref<PropCardMaterial>(initialDraftSource.prop?.material ?? 'clean');
+const propEdge = ref<PropCardEdge | ''>(initialDraftSource.prop?.edge ?? '');
+const propAccent = ref(initialDraftSource.prop?.accent ?? '');
+const propTitle = ref(initialDraftSource.prop?.title ?? '');
+const propMeta = ref(initialDraftSource.prop?.meta ?? '');
+const propBody = ref(initialDraftSource.prop?.body ?? '');
+const propStamp = ref(initialDraftSource.prop?.stamp ?? '');
+const propStampStyle = ref<PropCardStampStyle | ''>(initialDraftSource.prop?.stampStyle ?? '');
+const propBarcode = ref(initialDraftSource.prop?.barcode ?? '');
+const propHighlight = ref<number | null>(
+  typeof initialDraftSource.prop?.highlight === 'number' ? initialDraftSource.prop.highlight : null,
+);
+const propRows = ref<EditablePropRow[]>(
+  (initialDraftSource.prop?.rows ?? []).map(([k, v]) => ({ uid: propRowUidSeq++, k, v })),
+);
+
+function syncPropFromContent(source: PropCardMeta | null | undefined): void {
+  const valid = source && !props.content.bonus ? normalizePropCard(source) : null;
+  propEnabled.value = Boolean(valid);
+  propLayout.value = valid?.layout ?? 'record';
+  propMaterial.value = valid?.material ?? 'clean';
+  propEdge.value = valid?.edge ?? '';
+  propAccent.value = valid?.accent ?? '';
+  propTitle.value = valid?.title ?? '';
+  propMeta.value = valid?.meta ?? '';
+  propBody.value = valid?.body ?? '';
+  propStamp.value = valid?.stamp ?? '';
+  propStampStyle.value = valid?.stampStyle ?? '';
+  propBarcode.value = valid?.barcode ?? '';
+  propHighlight.value = typeof valid?.highlight === 'number' ? valid.highlight : null;
+  propRows.value = (valid?.rows ?? []).map(([k, v]) => ({ uid: propRowUidSeq++, k, v }));
+}
+
+function enablePropCard(): void {
+  propEnabled.value = true;
+  propPanelOpen.value = true;
+  if (!propTitle.value.trim() && !propBody.value.trim() && !propRows.value.length) {
+    propTitle.value = '剧情物件记录';
+  }
+}
+
+function disablePropCard(): void {
+  propEnabled.value = false;
+  propPanelOpen.value = false;
+}
+
+function addPropRow(): void {
+  if (propRows.value.length >= 8) return;
+  propRows.value.push({ uid: propRowUidSeq++, k: '', v: '' });
+}
+
+function removePropRow(idx: number): void {
+  propRows.value.splice(idx, 1);
+  if (propHighlight.value === idx) propHighlight.value = null;
+  else if (propHighlight.value !== null && propHighlight.value > idx) propHighlight.value -= 1;
+}
+
+const propLayoutSelectOptions = PROP_CARD_LAYOUTS.map(v => ({ value: v, label: PROP_LAYOUT_LABELS[v] }));
+const propMaterialSelectOptions = PROP_CARD_MATERIALS.map(v => ({ value: v, label: PROP_MATERIAL_LABELS[v] }));
+const propEdgeSelectOptions = [
+  { value: '', label: '自动匹配边饰' },
+  ...PROP_CARD_EDGES.map(v => ({ value: v, label: PROP_EDGE_LABELS[v] })),
+];
+const propStampStyleSelectOptions = [
+  { value: '', label: '自动匹配印章' },
+  ...PROP_CARD_STAMP_STYLES.map(v => ({ value: v, label: PROP_STAMP_LABELS[v] })),
+];
+
 /** 展开中的角色卡片 uid 集合（默认全部收起为紧凑预览条，点击即展开为多行编辑卡片）。 */
 const expandedCharUids = ref<Set<number>>(new Set());
 
@@ -388,6 +484,34 @@ function oneLine(text: string): string {
   return text.trim().replace(/[\r\n]+/g, ' ');
 }
 
+const builtPropDraft = computed<PropCardMeta | null>(() => {
+  if (!propEnabled.value || props.content.bonus) return null;
+  const rows: Array<[string, string]> = [];
+  let mappedHighlight: number | undefined;
+  propRows.value.forEach((row, rawIdx) => {
+    const k = oneLine(row.k);
+    const v = oneLine(row.v);
+    if (k && v) {
+      if (propHighlight.value === rawIdx) mappedHighlight = rows.length;
+      rows.push([k, v]);
+    }
+  });
+  return normalizePropCard({
+    layout: propLayout.value,
+    material: propMaterial.value,
+    ...(propEdge.value ? { edge: propEdge.value } : {}),
+    ...(propAccent.value.trim() ? { accent: propAccent.value.trim() } : {}),
+    title: propTitle.value,
+    meta: propMeta.value,
+    rows,
+    ...(mappedHighlight !== undefined ? { highlight: mappedHighlight } : {}),
+    body: propBody.value,
+    stamp: propStamp.value,
+    ...(propStamp.value.trim() && propStampStyle.value ? { stampStyle: propStampStyle.value } : {}),
+    barcode: propBarcode.value,
+  });
+});
+
 const draft = computed<ImageTagContent>(() => ({
   tag: oneLine(tag.value),
   nl: oneLine(nl.value),
@@ -405,7 +529,14 @@ const draft = computed<ImageTagContent>(() => ({
     .filter(character => character.name && character.tag),
   size: size.value,
   ...(props.content.bonus ? { bonus: props.content.bonus } : {}),
+  ...(builtPropDraft.value ? { prop: builtPropDraft.value } : {}),
 }));
+
+function sameProp(a: PropCardMeta | null | undefined, b: PropCardMeta | null | undefined): boolean {
+  const na = a ? normalizePropCard(a) : null;
+  const nb = b ? normalizePropCard(b) : null;
+  return JSON.stringify(na) === JSON.stringify(nb);
+}
 
 function sameCharacters(a: ImageCharacterPrompt[], b: ImageCharacterPrompt[]): boolean {
   if (a.length !== b.length) return false;
@@ -425,7 +556,8 @@ const dirty = computed(() => {
     next.nl !== props.content.nl ||
     next.negative !== props.content.negative ||
     next.size !== props.content.size ||
-    !sameCharacters(next.characters, props.content.characters)
+    !sameCharacters(next.characters, props.content.characters) ||
+    !sameProp(next.prop, props.content.prop)
   );
 });
 
@@ -483,6 +615,7 @@ watch(
     negative.value = next.negative;
     size.value = next.size;
     characters.value = toEditableCharacters(next.characters);
+    syncPropFromContent(next.prop);
     expandedCharUids.value = new Set();
   },
 );
@@ -538,6 +671,7 @@ function restoreOriginalContent(): void {
   negative.value = props.content.negative;
   size.value = props.content.size;
   characters.value = toEditableCharacters(props.content.characters);
+  syncPropFromContent(props.content.prop);
   expandedCharUids.value = new Set();
   emit('discard-draft');
 }
@@ -1074,6 +1208,157 @@ onBeforeUnmount(() => {
           <p v-if="overrideNotice" class="bbi-pe-inline-hint is-accent">
             {{ overrideNotice }}
           </p>
+        </section>
+
+        <!-- 实体媒介卡外壳微调区（仅改卡面文字与样式不触发原图重绘） -->
+        <section v-if="!props.content.bonus" class="bbi-pe-prop-box">
+          <div class="bbi-pe-prop-head">
+            <button
+              class="bbi-pe-prop-toggle"
+              type="button"
+              @click="propEnabled ? (propPanelOpen = !propPanelOpen) : enablePropCard()"
+            >
+              <Icon name="card-shell" :size="14" />
+              <span class="bbi-pe-prop-title">
+                {{
+                  propEnabled
+                    ? `剧情道具卡 · ${builtPropDraft ? propCardSummaryTitle(builtPropDraft) : '待填写内容'}`
+                    : '剧情道具卡（未启用）'
+                }}
+              </span>
+              <span class="bbi-pe-prop-badge">改卡面不重画原图</span>
+            </button>
+            <button
+              v-if="propEnabled"
+              class="bbi-pe-chip-btn bbi-pe-chip-danger"
+              type="button"
+              title="移除剧情道具卡外壳，恢复为纯图展示"
+              @click="disablePropCard"
+            >
+              移除外壳
+            </button>
+            <button
+              v-else
+              class="bbi-pe-chip-btn"
+              type="button"
+              @click="enablePropCard"
+            >
+              <Icon name="plus" :size="11" /> 添加外壳
+            </button>
+          </div>
+
+          <div v-if="propEnabled && propPanelOpen" class="bbi-pe-prop-body">
+            <div class="bbi-pe-prop-grid">
+              <div class="bbi-pe-prop-field">
+                <span>版式</span>
+                <BbiSelect
+                  v-model="propLayout"
+                  :options="propLayoutSelectOptions"
+                  aria-label="实体卡版式"
+                  compact
+                />
+              </div>
+              <div class="bbi-pe-prop-field">
+                <span>材质</span>
+                <BbiSelect
+                  v-model="propMaterial"
+                  :options="propMaterialSelectOptions"
+                  aria-label="实体卡材质"
+                  compact
+                />
+              </div>
+              <div class="bbi-pe-prop-field">
+                <span>装帧边饰</span>
+                <BbiSelect
+                  v-model="propEdge"
+                  :options="propEdgeSelectOptions"
+                  aria-label="实体卡边饰"
+                  compact
+                />
+              </div>
+              <div class="bbi-pe-prop-field">
+                <span>印章风格</span>
+                <BbiSelect
+                  v-model="propStampStyle"
+                  :options="propStampStyleSelectOptions"
+                  aria-label="实体卡印章风格"
+                  compact
+                />
+              </div>
+            </div>
+
+            <div class="bbi-pe-prop-grid bbi-pe-prop-grid--2">
+              <label class="bbi-pe-prop-field">
+                <span>抬头 / 标题</span>
+                <input v-model="propTitle" class="bbi-input" type="text" placeholder="如：物证提取单 / 校园一卡通回执" />
+              </label>
+              <label class="bbi-pe-prop-field">
+                <span>编号 / 时间 / 机位</span>
+                <input v-model="propMeta" class="bbi-input" type="text" placeholder="如：CAM-03 · 02:14 或 编号 2026-0914" />
+              </label>
+            </div>
+
+            <div class="bbi-pe-prop-grid bbi-pe-prop-grid--3">
+              <label class="bbi-pe-prop-field">
+                <span>印章文案（可选）</span>
+                <input v-model="propStamp" class="bbi-input" type="text" placeholder="如：机密 / 教务处 / 已核验" />
+              </label>
+              <label class="bbi-pe-prop-field">
+                <span>强调色（HEX，可选）</span>
+                <input v-model="propAccent" class="bbi-input" type="text" placeholder="#0f766e" />
+              </label>
+              <label v-if="propMaterial !== 'parchment'" class="bbi-pe-prop-field">
+                <span>条码编号（现代/科幻）</span>
+                <input v-model="propBarcode" class="bbi-input" type="text" placeholder="EV-20260914-04" />
+              </label>
+            </div>
+
+            <div class="bbi-pe-prop-rows">
+              <div class="bbi-pe-prop-rows-head">
+                <span>明细键值对（适用于单据 / 档案）</span>
+                <button
+                  class="bbi-pe-chip-btn"
+                  type="button"
+                  :disabled="propRows.length >= 8"
+                  @click="addPropRow"
+                >
+                  <Icon name="plus" :size="11" /> 添加一行
+                </button>
+              </div>
+              <div v-for="(row, idx) in propRows" :key="row.uid" class="bbi-pe-prop-row">
+                <input v-model="row.k" class="bbi-input bbi-pe-prop-rk" type="text" placeholder="项目名" />
+                <input v-model="row.v" class="bbi-input bbi-pe-prop-rv" type="text" placeholder="内容值" />
+                <button
+                  class="bbi-icon-mini bbi-pe-xs-icon"
+                  :class="{ 'is-hl': propHighlight === idx }"
+                  type="button"
+                  :title="propHighlight === idx ? '取消高亮该行' : '高亮该行数值'"
+                  @click="propHighlight = propHighlight === idx ? null : idx"
+                >
+                  <Icon :name="propHighlight === idx ? 'star-fill' : 'star'" :size="12" />
+                </button>
+                <button
+                  class="bbi-icon-mini bbi-pe-xs-icon bbi-pe-char-del"
+                  type="button"
+                  title="删除该行"
+                  @click="removePropRow(idx)"
+                >
+                  <Icon name="trash" :size="12" />
+                </button>
+              </div>
+            </div>
+
+            <label class="bbi-pe-prop-field">
+              <span>正文摘录 / 图注 / 终端消息（可选）</span>
+              <BbiTextarea
+                v-model="propBody"
+                class="bbi-prompt-area"
+                :rows="2"
+                :max-rows="5"
+                placeholder="用于相纸题注、报刊剪报、书信便签或电子屏短消息"
+              />
+            </label>
+          </div>
         </section>
 
         <p v-if="historyCount > 1" class="bbi-editor-note">
@@ -1783,7 +2068,135 @@ onBeforeUnmount(() => {
   color: var(--bbi-danger);
 }
 
+/* 实体媒介卡编辑抽屉 */
+.bbi-pe-prop-box {
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-sm);
+  background: var(--bbi-surface-2);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bbi-pe-prop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bbi-pe-prop-toggle {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--bbi-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.bbi-pe-prop-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bbi-pe-prop-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--bbi-ink-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bbi-surface);
+  border: 1px solid var(--bbi-line);
+}
+
+.bbi-pe-chip-danger {
+  color: var(--bbi-danger);
+}
+
+.bbi-pe-prop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--bbi-line);
+}
+
+.bbi-pe-prop-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.bbi-pe-prop-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.bbi-pe-prop-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.bbi-pe-prop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--bbi-ink-soft);
+  min-width: 0;
+}
+
+.bbi-pe-prop-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bbi-pe-prop-rows-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--bbi-ink-soft);
+}
+
+.bbi-pe-prop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bbi-pe-prop-rk {
+  width: 34%;
+  flex-shrink: 0;
+}
+
+.bbi-pe-prop-rv {
+  flex: 1;
+  min-width: 0;
+}
+
+.bbi-pe-prop-row .is-hl {
+  color: var(--bbi-accent);
+}
+
 @media (max-width: 560px) {
+  .bbi-pe-prop-grid,
+  .bbi-pe-prop-grid--2,
+  .bbi-pe-prop-grid--3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bbi-pe-prop-badge {
+    display: none;
+  }
   .bbi-pe-head,
   .bbi-pe-foot {
     padding: 11px 14px;

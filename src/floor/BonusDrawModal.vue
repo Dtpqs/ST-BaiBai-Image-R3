@@ -19,6 +19,8 @@ import type { CharTagEntry } from '@/state/charTags';
 const props = defineProps<{
   floor: number;
   chatKey?: string;
+  charName?: string;
+  userName?: string;
   entries: CharTagEntry[];
   floorText: string;
   busy?: boolean;
@@ -172,14 +174,17 @@ function clearAllChars(): void {
   customCast.value = [];
 }
 
-function matchFloorChars(): void {
+function resetToLeadsChars(): void {
   castFromMemory.value = false;
-  const mentioned = libraryCast.value
-    .filter(c => props.floorText && props.floorText.includes(c.name))
+  const charLower = (props.charName ?? '').trim().toLowerCase();
+  const userLower = (props.userName ?? '').trim().toLowerCase();
+  selectedNames.value = libraryCast.value
+    .filter(c => {
+      const n = c.name.trim().toLowerCase();
+      return (charLower && n === charLower) || (userLower && n === userLower);
+    })
     .map(c => c.name);
-  selectedNames.value = mentioned.length
-    ? mentioned
-    : libraryCast.value.slice(0, 2).map(c => c.name);
+  customCast.value = [];
 }
 
 function addCustomChar(): void {
@@ -233,7 +238,10 @@ onMounted(() => {
   const initial = resolveInitialBonusCast({
     chatKey: props.chatKey || 'default',
     libraryCast: libraryCast.value,
+    charName: props.charName,
+    userName: props.userName,
     floorText: props.floorText,
+    autoMatchFloor: bonusCfg.castMode !== 'manual',
   });
   selectedNames.value = initial.selectedNames;
   customCast.value = initial.customCast;
@@ -266,21 +274,21 @@ onMounted(() => {
       </div>
 
       <div class="bbi-modal-body bbi-bonus-modal__body">
-        <!-- 1. 参演人物（自动记忆上次选择，换聊天独立隔离，可一键按本楼重算或增删） -->
+        <!-- 1. 参演人物（严格所见即所得白名单：与设置页双向同步，新入库 NPC 默认不勾选，全空时以 U 保底） -->
         <section class="bbi-bm-section">
           <div class="bbi-bm-head">
             <span class="bbi-bm-label">
-              参演人物（{{ finalCast.length }} 位<span v-if="castFromMemory" class="bbi-bm-mem-tag"> · 上次</span>）
+              参演人物（{{ finalCast.length ? `${finalCast.length} 位` : '默认 U 保底' }}<span v-if="castFromMemory" class="bbi-bm-mem-tag"> · 已记住</span>）
             </span>
             <div class="bbi-bm-mini-ops">
               <button
                 v-if="libraryCast.length"
                 class="bbi-bm-link"
                 type="button"
-                title="按本楼正文重新识别参演人物"
-                @click="matchFloorChars"
+                title="仅勾选当前聊天的角色卡主角与用户主控"
+                @click="resetToLeadsChars"
               >
-                按本楼
+                仅主角
               </button>
               <button v-if="libraryCast.length" class="bbi-bm-link" type="button" @click="selectAllChars">全选</button>
               <button v-if="finalCast.length" class="bbi-bm-link" type="button" @click="clearAllChars">清空</button>
@@ -307,8 +315,11 @@ onMounted(() => {
               <button type="button" class="bbi-bm-chip-x" title="移除" @click="removeCustomChar(idx)">×</button>
             </span>
           </div>
+          <p v-if="!finalCast.length" class="bbi-bm-hint">
+            当前未勾选任何角色：提交时将默认以「{{ userName || '玩家主控' }}」（U）保底出镜，绝不拉取未选 NPC。
+          </p>
           <p v-else class="bbi-bm-hint">
-            当前角色库为空；可点上方「+ 加人」，或直接留空让副 API 结合本楼剧情自由发挥。
+            严格所见即所得：仅上方高亮人物会出现在本轮盲盒中，新入库 NPC 默认不勾选。
           </p>
 
           <div v-if="showAddCustom" class="bbi-bm-add-box">

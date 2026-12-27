@@ -6,7 +6,13 @@ import {
   type DirectorModeOption,
 } from '@/autoTag/directorModes';
 import Icon from '@/components/Icon.vue';
-import { ensureDirectorPresets, setActiveDirectorMode, settings } from '@/state/settings';
+import {
+  effectivePropCardMode,
+  ensureDirectorPresets,
+  setActiveDirectorMode,
+  settings,
+  type PropCardMode,
+} from '@/state/settings';
 import { modalHost, ui } from '@/state/ui';
 
 const emit = defineEmits<{ (e: 'create-mode'): void }>();
@@ -21,9 +27,18 @@ const options = computed<DirectorModeOption[]>(() => listDirectorModeOptions(dp.
 const activeId = computed(() => dp.value.activeModeId || 'default');
 const currentLabel = computed(() => directorModeLabel(dp.value, activeId.value));
 const isNaiBackend = computed(() => settings.defaultBackend === 'nai');
+const propCardMode = computed<PropCardMode>(() => effectivePropCardMode());
+const propCardActiveNow = computed(() => propCardMode.value !== 'off');
+const propCardStateLabel = computed(() => (propCardMode.value === 'always' ? '开启' : '关闭'));
+
+function cyclePropCardMode() {
+  const next: PropCardMode = propCardMode.value === 'off' ? 'always' : 'off';
+  settings.autoTag.propCardMode = next;
+  settings.autoTag.propCardEnabled = next !== 'off';
+}
 
 const MENU_GAP = 6;
-const MENU_MAX_HEIGHT = 300;
+const MENU_MAX_HEIGHT = 360;
 const VIEWPORT_MARGIN = 10;
 
 function openMenu() {
@@ -126,6 +141,13 @@ onBeforeUnmount(() => closeMenu());
       <Icon name="sparkles" class="dm-capsule-icon" :size="13" />
       <span class="dm-capsule-prefix">导演</span>
       <span class="dm-capsule-label">{{ currentLabel }}</span>
+      <Icon
+        v-if="propCardActiveNow"
+        name="card-shell"
+        class="dm-capsule-prop-badge"
+        :size="12"
+        :title="`叠加剧情道具卡：${propCardStateLabel}`"
+      />
       <Icon name="chevron" class="dm-capsule-caret" :class="{ 'is-open': open }" :size="12" />
     </button>
 
@@ -150,6 +172,20 @@ onBeforeUnmount(() => closeMenu());
             <Icon v-if="opt.id === activeId" name="check" class="dm-pill-check" :size="13" />
           </button>
         </div>
+
+        <div class="dm-menu-divider"></div>
+
+        <button
+          class="dm-prop-toggle"
+          :class="{ 'is-on': propCardActiveNow }"
+          type="button"
+          :title="`点击切换开启或关闭剧情道具卡（当前：${propCardStateLabel}）`"
+          @click="cyclePropCardMode"
+        >
+          <Icon name="card-shell" :size="13" class="dm-prop-icon" />
+          <span class="dm-prop-text">叠加剧情道具卡</span>
+          <span class="dm-prop-state">{{ propCardStateLabel }}</span>
+        </button>
 
         <div class="dm-menu-divider"></div>
 
@@ -223,6 +259,66 @@ onBeforeUnmount(() => closeMenu());
 .dm-capsule-icon {
   color: var(--bbi-accent);
   flex: none;
+}
+
+.dm-capsule-prop-badge {
+  color: var(--bbi-accent);
+  flex: none;
+  opacity: 0.9;
+}
+
+.dm-prop-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--bbi-radius-sm);
+  background: transparent;
+  color: var(--bbi-ink-soft);
+  font-family: var(--bbi-font-sans);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--bbi-dur) var(--bbi-ease), color var(--bbi-dur) var(--bbi-ease);
+}
+
+.dm-prop-toggle:hover {
+  background: var(--bbi-surface-2);
+  color: var(--bbi-ink);
+}
+
+.dm-prop-toggle.is-on {
+  background: var(--bbi-accent-soft);
+  color: var(--bbi-accent);
+  font-weight: 600;
+}
+
+.dm-prop-icon {
+  flex: none;
+}
+
+.dm-prop-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dm-prop-state {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-surface-2);
+  color: var(--bbi-ink-muted);
+}
+
+.dm-prop-toggle.is-on .dm-prop-state {
+  background: var(--bbi-surface);
+  color: var(--bbi-accent);
 }
 
 .dm-capsule-prefix {

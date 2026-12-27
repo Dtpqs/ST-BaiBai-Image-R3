@@ -492,7 +492,7 @@ describe('managed bbi image-tag regex registration', () => {  it('registers both
     expect(ensureImageTagRegexRegistered()).toBe(true);
     expect(ensureImageTagRegexRegistered()).toBe(true);
     const list = extensionSettings.regex as Array<Record<string, unknown>>;
-    expect(list).toHaveLength(3);
+    expect(list).toHaveLength(5);
     expect(list[0]).toBe(unrelated);
 
     // 旧单条 hide 规则被原位升级为 promptOnly 版本（不再双开），用户字段保留
@@ -515,6 +515,14 @@ describe('managed bbi image-tag regex registration', () => {  it('registers both
       placement: [1, 2, 3],
       replaceString: SLOT_DIV,
     });
+
+    // 同时幂等注册 <bbi_prop> 实体媒介占位与隐藏规则（各 1 条）
+    const propSlots = list.filter(s => s.id === 'bbi-prop-tag-slot');
+    const propHides = list.filter(s => s.id === 'bbi-prop-tag-hide');
+    expect(propSlots).toHaveLength(1);
+    expect(propHides).toHaveLength(1);
+    expect(propSlots[0]).toMatchObject({ markdownOnly: true, promptOnly: false, placement: [1, 2, 3] });
+    expect(propHides[0]).toMatchObject({ markdownOnly: false, promptOnly: true, placement: [1, 2, 3] });
     expect(saveSettingsDebounced).toHaveBeenCalledTimes(2);
   });
 });

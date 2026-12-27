@@ -4,8 +4,23 @@ import { simpleDefaults } from '@/backends/comfyTemplates';
 import { generateComfyImage } from '@/backends/comfyui';
 import { generateNaiImage } from '@/backends/nai';
 import { acquireNaiSlot } from '@/floor/genQueue';
-import { activeTagKind, backendStatus, decideSeed, generateImage, tagBlockReason } from '@/generate';
-import { activeNaiEndpoint, activeNaiPlan, ensureDirectorPresets, newNaiEndpoint, newNaiPlan, setActiveDirectorMode, settings, type NaiModel } from '@/state/settings';
+import { activeTagKind, backendStatus, decideSeed, generateImage, resolveEffectiveNaiPlanForInput, tagBlockReason } from '@/generate';
+import {
+  activateBonusPlan,
+  activatePropCardPlan,
+  activeNaiEndpoint,
+  activeNaiPlan,
+  ensureBonusPlans,
+  ensureDirectorPresets,
+  ensurePropCardPlans,
+  newBonusPlan,
+  newNaiEndpoint,
+  newNaiPlan,
+  newPropCardPlan,
+  setActiveDirectorMode,
+  settings,
+  type NaiModel,
+} from '@/state/settings';
 
 vi.mock('@/backends/nai', async importOriginal => ({
   ...(await importOriginal<typeof import('@/backends/nai')>()),
@@ -210,8 +225,8 @@ describe('generateImage', () => {
     naiReady();
     const characters = [{ name: '阿黛尔', tag: '1girl', nl: '' }];
     await generateImage({ prompt: 'x', characters, seed: 5, size: 'landscape' });
-    expect(vi.mocked(generateNaiImage).mock.calls[0][1]).toEqual({
-      prompt: 'x', nl: '', characters, seed: 5, size: 'landscape',
+    expect(vi.mocked(generateNaiImage).mock.calls[0][1]).toMatchObject({
+      prompt: 'x', nl: '', characters, seed: 5, size: 'landscape', propCardOverlayEnabled: true,
     });
   });
 
@@ -440,6 +455,61 @@ describe('comic routing', () => {
       expect(externalValues.comicDirectorMode).toBeUndefined();
     } finally {
       setActiveDirectorMode(prevMode);
+    }
+  });
+
+  it('其他方案配置区自动路由：盲盒与剧情道具卡启用专用方案后自动切换模型与串，显式覆写始终最高优先', async () => {
+    naiReady('nai-diffusion-5-full');
+    const prevBonusPlans = settings.nai.bonusPlans;
+    const prevActiveBonusId = settings.nai.activeBonusPlanId;
+    const prevPropPlans = settings.nai.propCardPlans;
+    const prevActivePropId = settings.nai.activePropCardPlanId;
+    try {
+      const bonusPlan = newBonusPlan('盲盒省点方案', activeNaiPlan());
+      bonusPlan.model = 'nai-diffusion-4-5-full';
+      ensureBonusPlans().push(bonusPlan);
+      activateBonusPlan(bonusPlan.id);
+
+      const propPlan = newPropCardPlan('道具卡专用方案', activeNaiPlan());
+      propPlan.model = 'nai-diffusion-5-full-medium';
+      ensurePropCardPlans().push(propPlan);
+      activatePropCardPlan(propPlan.id);
+
+      // 1. 普通正文仍走主方案 V5 Full
+      expect(resolveEffectiveNaiPlanForInput({}).id).toBe(activeNaiPlan().id);
+      await generateImage({ prompt: '1girl, story', seed: 21 });
+      expect(vi.mocked(generateNaiImage).mock.calls[0][0].model).toBe('nai-diffusion-5-full');
+
+      // 2. 盲盒自动路由到专用盲盒方案 (4.5 Full)
+      expect(resolveEffectiveNaiPlanForInput({ isBonus: true }).id).toBe(bonusPlan.id);
+      await generateImage({ prompt: '1girl, bonus', seed: 22, isBonus: true });
+      expect(vi.mocked(generateNaiImage).mock.calls[1][0].model).toBe('nai-diffusion-4-5-full');
+
+      // 3. 剧情道具卡自动路由到专用道具卡方案 (V5 Medium)
+      expect(resolveEffectiveNaiPlanForInput({ hasPropCard: true }).id).toBe(propPlan.id);
+      await generateImage({ prompt: 'no humans, exam paper', seed: 23, hasPropCard: true });
+      expect(vi.mocked(generateNaiImage).mock.calls[2][0].model).toBe('nai-diffusion-5-full-medium');
+
+      // 4. 手动快捷重Roll / 弹窗覆写优先级永远高于盲盒/道具卡自动路由
+      const manualOverride = newNaiPlan('手动临时覆写');
+      manualOverride.endpointId = activeNaiPlan().endpointId;
+      manualOverride.model = 'nai-diffusion-5-curated';
+      expect(resolveEffectiveNaiPlanForInput({ isBonus: true, naiPlanOverride: manualOverride }).id).toBe(
+        manualOverride.id,
+      );
+      await generateImage({ prompt: '1girl, bonus', seed: 24, isBonus: true, naiPlanOverride: manualOverride });
+      expect(vi.mocked(generateNaiImage).mock.calls[3][0].model).toBe('nai-diffusion-5-curated');
+
+      // 5. 切回跟随主方案（空串）后自动回到主方案
+      activateBonusPlan('');
+      activatePropCardPlan('');
+      expect(resolveEffectiveNaiPlanForInput({ isBonus: true }).id).toBe(activeNaiPlan().id);
+      expect(resolveEffectiveNaiPlanForInput({ hasPropCard: true }).id).toBe(activeNaiPlan().id);
+    } finally {
+      settings.nai.bonusPlans = prevBonusPlans;
+      settings.nai.activeBonusPlanId = prevActiveBonusId;
+      settings.nai.propCardPlans = prevPropPlans;
+      settings.nai.activePropCardPlanId = prevActivePropId;
     }
   });
 });

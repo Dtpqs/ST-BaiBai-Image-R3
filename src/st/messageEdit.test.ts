@@ -41,6 +41,46 @@ describe('safe message editing', () => {
     expect(emit).toHaveBeenNthCalledWith(2, 'updated', 0);
   });
 
+  it('refreshes message DOM before emitting MESSAGE_EDITED so third-party HTML renderers are never wiped', async () => {
+    const order: string[] = [];
+    const message = {
+      name: 'Char',
+      is_user: false,
+      is_system: false,
+      mes: '<hp_status>[Identity|A]</hp_status>',
+      swipes: ['<hp_status>[Identity|A]</hp_status>'],
+      swipe_id: 0,
+    };
+    vi.stubGlobal('window', {
+      SillyTavern: {
+        getContext: () => ({
+          chat: [message],
+          getCurrentChatId: () => 'chat-a',
+          saveChat: async () => {
+            order.push('save');
+          },
+          updateMessageBlock: async () => {
+            order.push('updateMessageBlock');
+          },
+          eventSource: {
+            emit: async (ev: string) => {
+              order.push(`emit:${ev}`);
+            },
+          },
+          eventTypes: { MESSAGE_EDITED: 'edited', MESSAGE_UPDATED: 'updated' },
+        }),
+      },
+    });
+    vi.stubGlobal('document', {
+      querySelector: vi.fn(() => ({ querySelector: vi.fn(() => null) })),
+    });
+
+    await expect(
+      applyMessageText(0, text => `${text}\n<bbi_image>scene</bbi_image>`, 'chat-a', 0),
+    ).resolves.toBe('saved');
+    expect(order).toEqual(['save', 'updateMessageBlock', 'emit:edited', 'emit:updated']);
+  });
+
   it('builds on the current text so another plugin\'s edit survives the write', async () => {
     const message = {
       name: 'Char',

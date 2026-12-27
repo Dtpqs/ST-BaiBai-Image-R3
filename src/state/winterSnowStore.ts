@@ -11,6 +11,7 @@ import type {
   ImageSettings,
   NaiPlan,
   NaiQuickVibeGroup,
+  PropCardStylePool,
   SelectDrawSettings,
 } from '@/state/settings';
 
@@ -57,6 +58,10 @@ export interface WinterSnowStorePayload {
   savedAt: number;
   quickRerollPlans: NaiPlan[];
   activeQuickRerollPlanId: string;
+  bonusPlans?: NaiPlan[];
+  activeBonusPlanId?: string;
+  propCardPlans?: NaiPlan[];
+  activePropCardPlanId?: string;
   artistTags: string[];
   quickVibeGroups: NaiQuickVibeGroup[];
   refAssets?: NaiRefAsset[];
@@ -66,6 +71,10 @@ export interface WinterSnowStorePayload {
   directorPresets: DirectorPresetsConfig;
   selectDraw: SelectDrawSettings;
   bonus: BonusSettings;
+  propCardMode?: 'off' | 'always';
+  propCardTiming?: 'same_round' | 'separate';
+  propCardStylePool?: PropCardStylePool;
+  propCardEnabled?: boolean;
   keepJpegExif: boolean;
   favoriteImages: string[];
   charPortraits: Record<string, string>;
@@ -115,11 +124,25 @@ export function extractWinterSnowPayload(
     }
   }
 
+  const rawPropMode = s.autoTag.propCardMode as string | undefined;
+  const rawPropPool = s.autoTag.propCardStylePool;
+  const propCardStylePool: PropCardStylePool =
+    rawPropPool === 'modern' ||
+    rawPropPool === 'ancient' ||
+    rawPropPool === 'fantasy' ||
+    rawPropPool === 'scifi' ||
+    rawPropPool === 'all'
+      ? rawPropPool
+      : 'auto';
   return cloneJson({
     schemaVersion: 1,
     savedAt,
     quickRerollPlans: Array.isArray(s.nai?.quickRerollPlans) ? s.nai.quickRerollPlans : [],
     activeQuickRerollPlanId: s.nai?.activeQuickRerollPlanId ?? '',
+    bonusPlans: Array.isArray(s.nai?.bonusPlans) ? s.nai.bonusPlans : [],
+    activeBonusPlanId: s.nai?.activeBonusPlanId ?? '',
+    propCardPlans: Array.isArray(s.nai?.propCardPlans) ? s.nai.propCardPlans : [],
+    activePropCardPlanId: s.nai?.activePropCardPlanId ?? '',
     artistTags: Array.isArray(s.nai?.artistTags) ? s.nai.artistTags : [],
     quickVibeGroups: Array.isArray(s.nai?.quickVibeGroups) ? s.nai.quickVibeGroups : [],
     refAssets: Array.isArray(s.nai?.refAssets) ? s.nai.refAssets : [],
@@ -129,6 +152,16 @@ export function extractWinterSnowPayload(
     directorPresets: s.autoTag.directorPresets!,
     selectDraw: s.autoTag.selectDraw!,
     bonus: s.autoTag.bonus!,
+    propCardMode:
+      rawPropMode === 'off'
+        ? 'off'
+        : rawPropMode === 'always' || rawPropMode === 'random'
+          ? 'always'
+          : s.autoTag.propCardEnabled === false
+            ? 'off'
+            : 'always',
+    propCardTiming: s.autoTag.propCardTiming === 'separate' ? 'separate' : 'same_round',
+    propCardStylePool,
     keepJpegExif: !!s.storage?.keepJpegExif,
     favoriteImages: Array.isArray(s.favoriteImages) ? s.favoriteImages : [],
     charPortraits: s.charPortraits ?? {},
@@ -172,6 +205,10 @@ export function stripWinterSnowFromBase(s: ImageSettings): Record<string, unknow
     delete autoTag.directorPresets;
     delete autoTag.selectDraw;
     delete autoTag.bonus;
+    delete autoTag.propCardMode;
+    delete autoTag.propCardTiming;
+    delete autoTag.propCardStylePool;
+    delete autoTag.propCardEnabled;
   }
 
   const storage = copy.storage as Record<string, unknown> | undefined;
@@ -183,6 +220,10 @@ export function stripWinterSnowFromBase(s: ImageSettings): Record<string, unknow
   if (nai && typeof nai === 'object') {
     delete nai.quickRerollPlans;
     delete nai.activeQuickRerollPlanId;
+    delete nai.bonusPlans;
+    delete nai.activeBonusPlanId;
+    delete nai.propCardPlans;
+    delete nai.activePropCardPlanId;
     delete nai.artistTags;
     delete nai.quickVibeGroups;
     delete nai.refAssets;
@@ -230,7 +271,17 @@ export function hasLegacyWinterSnowFields(raw: unknown): boolean {
   }
   const autoTag = r.autoTag as Record<string, unknown> | undefined;
   if (autoTag && typeof autoTag === 'object') {
-    if ('directorPresets' in autoTag || 'selectDraw' in autoTag || 'bonus' in autoTag) return true;
+    if (
+      'directorPresets' in autoTag ||
+      'selectDraw' in autoTag ||
+      'bonus' in autoTag ||
+      'propCardMode' in autoTag ||
+      'propCardTiming' in autoTag ||
+      'propCardStylePool' in autoTag ||
+      'propCardEnabled' in autoTag
+    ) {
+      return true;
+    }
   }
   const storage = r.storage as Record<string, unknown> | undefined;
   if (storage && typeof storage === 'object' && 'keepJpegExif' in storage) return true;
@@ -239,6 +290,10 @@ export function hasLegacyWinterSnowFields(raw: unknown): boolean {
     if (
       'quickRerollPlans' in nai ||
       'activeQuickRerollPlanId' in nai ||
+      'bonusPlans' in nai ||
+      'activeBonusPlanId' in nai ||
+      'propCardPlans' in nai ||
+      'activePropCardPlanId' in nai ||
       'artistTags' in nai ||
       'quickVibeGroups' in nai ||
       'refAssets' in nai
@@ -396,6 +451,38 @@ export function mergeWinterSnowIntoRaw(
         ? cloneJson(payload.bonus)
         : cloneJson(baseAutoTag.bonus);
   }
+  const payloadPropMode = payload.propCardMode as string | undefined;
+  const basePropMode = baseAutoTag.propCardMode as string | undefined;
+  const resolvedPropMode: 'off' | 'always' =
+    payloadPropMode === 'off'
+      ? 'off'
+      : payloadPropMode === 'always' || payloadPropMode === 'random'
+        ? 'always'
+        : payload.propCardEnabled === false
+          ? 'off'
+          : basePropMode === 'off'
+            ? 'off'
+            : basePropMode === 'always' || basePropMode === 'random'
+              ? 'always'
+              : baseAutoTag.propCardEnabled === false
+                ? 'off'
+                : 'always';
+  autoTag.propCardMode = resolvedPropMode;
+  autoTag.propCardTiming =
+    payload.propCardTiming === 'separate'
+      ? 'separate'
+      : payload.propCardTiming === 'same_round'
+        ? 'same_round'
+        : baseAutoTag.propCardTiming === 'separate'
+          ? 'separate'
+          : 'same_round';
+  const validPool = (v: unknown): v is PropCardStylePool =>
+    v === 'auto' || v === 'modern' || v === 'ancient' || v === 'fantasy' || v === 'scifi' || v === 'all';
+  autoTag.propCardStylePool = validPool(payload.propCardStylePool)
+    ? payload.propCardStylePool
+    : validPool(baseAutoTag.propCardStylePool)
+      ? baseAutoTag.propCardStylePool
+      : 'auto';
   merged.autoTag = autoTag;
 
   const baseStorage = isPlainObject(rawBase.storage) ? rawBase.storage : {};
@@ -405,15 +492,23 @@ export function mergeWinterSnowIntoRaw(
 
   const baseNai = isPlainObject(rawBase.nai) ? rawBase.nai : {};
   const nai: Record<string, unknown> = isPlainObject(merged.nai) ? { ...merged.nai } : {};
-  const baseQr = Array.isArray(baseNai.quickRerollPlans) ? baseNai.quickRerollPlans : [];
-  if ((payload.quickRerollPlans?.length ?? 0) > 0 || baseQr.length === 0) {
-    nai.quickRerollPlans = cloneJson(payload.quickRerollPlans ?? []);
-    nai.activeQuickRerollPlanId = payload.activeQuickRerollPlanId ?? '';
-  } else {
-    nai.quickRerollPlans = cloneJson(baseQr);
-    nai.activeQuickRerollPlanId =
-      typeof baseNai.activeQuickRerollPlanId === 'string' ? baseNai.activeQuickRerollPlanId : '';
-  }
+  const mergeExtraPlanList = (
+    listKey: 'quickRerollPlans' | 'bonusPlans' | 'propCardPlans',
+    activeKey: 'activeQuickRerollPlanId' | 'activeBonusPlanId' | 'activePropCardPlanId',
+  ) => {
+    const baseList = Array.isArray(baseNai[listKey]) ? baseNai[listKey] : [];
+    const payloadList = Array.isArray(payload[listKey]) ? payload[listKey] : [];
+    if (payloadList.length > 0 || baseList.length === 0) {
+      nai[listKey] = cloneJson(payloadList);
+      nai[activeKey] = typeof payload[activeKey] === 'string' ? payload[activeKey] : '';
+    } else {
+      nai[listKey] = cloneJson(baseList);
+      nai[activeKey] = typeof baseNai[activeKey] === 'string' ? baseNai[activeKey] : '';
+    }
+  };
+  mergeExtraPlanList('quickRerollPlans', 'activeQuickRerollPlanId');
+  mergeExtraPlanList('bonusPlans', 'activeBonusPlanId');
+  mergeExtraPlanList('propCardPlans', 'activePropCardPlanId');
 
   const baseArtistTags = Array.isArray(baseNai.artistTags) ? baseNai.artistTags : [];
   nai.artistTags =

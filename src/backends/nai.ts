@@ -5,6 +5,16 @@ import {
   stripChibiOnlyNegatives,
   stripComicConflictNegatives,
 } from '@/autoTag/comicStoryboard';
+import {
+  appendNoHumansNegativeShield,
+  detectNoHumansShieldMode,
+  extractLeadingNoHumansPrompt,
+  hasPositiveInSceneTextIntent,
+  stripFacePortraitTagsFromArtist,
+  stripInSceneTextConflictNegatives,
+  stripNoTextFromPositiveTags,
+  type NoHumansShieldMode,
+} from '@/autoTag/immersiveDirector';
 import { randomUuid } from '@/randomUuid';
 
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
@@ -235,11 +245,30 @@ function isNai3(model: string): boolean {
   return model === 'nai-diffusion-3';
 }
 
-/** skip_cfg_above_sigma:开 variety boost 时按尺寸与模型算;关 → null。 */
+/**
+ * skip_cfg_above_sigma（Variety+ 多样性增强）：
+ * - 关 → null；
+ * - NAI V5：对齐官方 Web / Plana 恒发固定值 58；
+ * - NAI 4 / 4.5：按像素量相对参考分辨率缩放。
+ */
 export function skipCfgAboveSigma(width: number, height: number, model: string, varietyBoost: boolean): number | null {
-  if (!varietyBoost || isNai5(model)) return null;
+  if (!varietyBoost) return null;
+  if (isNai5(model)) return SIGMA_MAGIC_NUMBER_V4_5;
   const magic = isNai45(model) ? SIGMA_MAGIC_NUMBER_V4_5 : SIGMA_MAGIC_NUMBER;
   return Math.pow((width * height) / REFERENCE_PIXEL_COUNT, 0.5) * magic;
+}
+
+const TRANSPARENT_BG_INTENT_RE = /\btransparent\s+background\b/i;
+
+/** 检测主正向词或任一角色正向词是否包含 `transparent background`（V5 官方透明背景直出触发词）。 */
+export function hasTransparentBackgroundIntent(
+  basePrompt: string,
+  characters: ReadonlyArray<Pick<ImageCharacterPrompt, 'tag' | 'nl'>> = [],
+): boolean {
+  if (TRANSPARENT_BG_INTENT_RE.test(basePrompt)) return true;
+  return characters.some(
+    ch => TRANSPARENT_BG_INTENT_RE.test(ch.tag ?? '') || TRANSPARENT_BG_INTENT_RE.test(ch.nl ?? ''),
+  );
 }
 
 /* ============ 地址与基础工具 ============ */
@@ -372,6 +401,10 @@ export interface NaiGenerateValues {
    * 仅当显式为 true 或 prompt 带有漫画模式专属分格锚点时生效，其他模式严格为 false 零干扰。
    */
   comicDirectorMode?: boolean;
+  /** 是否开启「剧情实体媒介卡」叠加开关（用于按需放行 NAI V5 实景文字）。 */
+  propCardOverlayEnabled?: boolean;
+  /** 本槽位是否附带实体媒介卡 `<prop>`（切换模式重绘时同样按需放行 V5 实景文字，且漫画分镜不强制劈格）。 */
+  hasPropCard?: boolean;
   /**
    * 是否为画集特典盲盒出图：
    * 为 true 时绝不触发漫画分镜正向兜底注入，仅按盲盒自身正向词按需放行多格/Q 版负面压制词。
@@ -481,12 +514,27 @@ export function fullPositivePrompt(
   prompt: string,
   nl = '',
   comicMode = false,
+  allowInSceneText = false,
+  noHumansShield: NoHumansShieldMode = 'none',
 ): string {
-  const artist = naiArtistPrompt(nai);
-  const quality = naiQualityTags(nai);
+  const rawArtist = naiArtistPrompt(nai);
+  const rawQuality = naiQualityTags(nai);
+  let artist = allowInSceneText ? stripNoTextFromPositiveTags(rawArtist) : rawArtist;
+  let quality = allowInSceneText ? stripNoTextFromPositiveTags(rawQuality) : rawQuality;
+  if (noHumansShield !== 'none') {
+    artist = stripFacePortraitTagsFromArtist(artist);
+    quality = stripFacePortraitTagsFromArtist(quality);
+  }
   // 仅当显式为漫画分镜模式时才注入 comic 分格词；若是嬷系 CG 微距浮窗（1.15::multiple views::）则保留原正向词不强塞 comic
-  const effectivePrompt = comicMode ? ensureComicPanelPositiveAnchor(prompt) : prompt.trim();
-  const tags = [artist, effectivePrompt, quality].filter(Boolean).join(', ');
+  let effectivePrompt = comicMode ? ensureComicPanelPositiveAnchor(prompt) : prompt.trim();
+  let leadNoHumans = '';
+  if (noHumansShield !== 'none') {
+    const extracted = extractLeadingNoHumansPrompt(effectivePrompt);
+    leadNoHumans = extracted.lead;
+    effectivePrompt = extracted.rest;
+  }
+  // 纯静物/空镜时把 1.4::no humans:: 置顶到画师串之前抢占第一注意力，彻底压住重修脸人像画师串长脸
+  const tags = [leadNoHumans, artist, effectivePrompt, quality].filter(Boolean).join(', ');
   return nai.naturalLanguage !== false && naiSupportsCharacterPrompts(nai.model) && nl.trim() ? `${tags}. ${nl.trim()}` : tags;
 }
 
@@ -514,13 +562,21 @@ export function fullNegativePrompt(
   comicMode = false,
   stripChibi = false,
   extraNegative = '',
+  allowInSceneText = false,
+  noHumansShield: NoHumansShieldMode = 'none',
 ): string {
   const base = naiUndesiredContent(nai);
-  const resolved = comicMode
+  let resolved = comicMode
     ? stripComicConflictNegatives(base, { stripChibi })
     : stripChibi
       ? stripChibiOnlyNegatives(base)
       : base;
+  if (allowInSceneText) {
+    resolved = stripInSceneTextConflictNegatives(resolved);
+  }
+  if (noHumansShield !== 'none') {
+    resolved = appendNoHumansNegativeShield(resolved, noHumansShield);
+  }
   const extra = extraNegative.trim();
   if (!extra) return resolved;
   return resolved ? `${resolved}, ${extra}` : extra;
@@ -569,6 +625,23 @@ function needsChibiNegativeStrip(
   return stripMultiNeg && hasPositiveChibi(values, nai);
 }
 
+function needsInSceneTextUnlock(values: NaiGenerateValues): boolean {
+  if (values.isBonus) return false;
+  return hasPositiveInSceneTextIntent(values.prompt, values.nl ?? '', {
+    allowBroad: Boolean(values.propCardOverlayEnabled || values.hasPropCard),
+  });
+}
+
+function resolveNoHumansShield(values: NaiGenerateValues): NoHumansShieldMode {
+  if (values.isBonus || values.studioDirectMode || values.rawPromptMode) return 'none';
+  return detectNoHumansShieldMode(
+    values.prompt,
+    values.nl ?? '',
+    values.characters ?? [],
+    Boolean(values.hasPropCard),
+  );
+}
+
 const EXISTING_QUALITY_HINT_RE =
   /\b(?:masterpiece|very\s+aesthetic|best\s+quality|amazing\s+quality|absurdres)\b/i;
 
@@ -582,9 +655,11 @@ export function studioDirectPositivePrompt(
   nai: NaiRunConfig,
   prompt: string,
   nl = '',
+  allowInSceneText = false,
 ): string {
   const cleanPrompt = prompt.trim().replace(/^[,，\s]+|[,，\s]+$/g, '').trim();
-  const defaultQuality = naiDefaultQualityTags(nai.model).trim();
+  const rawQuality = naiDefaultQualityTags(nai.model).trim();
+  const defaultQuality = allowInSceneText ? stripNoTextFromPositiveTags(rawQuality) : rawQuality;
   const hasQualityAlready = EXISTING_QUALITY_HINT_RE.test(cleanPrompt);
   const tags =
     !hasQualityAlready && defaultQuality
@@ -604,17 +679,21 @@ function studioDirectNegativePrompt(
   stripChibiNeg: boolean,
   negativeOverride?: string,
   extraNegative = '',
+  allowInSceneText = false,
 ): string {
   const fixed = naiFixedSettings(nai.model);
   if (!fixed && typeof negativeOverride === 'string' && negativeOverride.trim()) {
     return negativeOverride.trim();
   }
   const base = naiDefaultUndesired(nai.model);
-  const resolved = stripMultiNeg
+  let resolved = stripMultiNeg
     ? stripComicConflictNegatives(base, { stripChibi: stripChibiNeg })
     : stripChibiNeg
       ? stripChibiOnlyNegatives(base)
       : base;
+  if (allowInSceneText) {
+    resolved = stripInSceneTextConflictNegatives(resolved);
+  }
   const extra = extraNegative.trim();
   if (!extra) return resolved;
   return resolved ? `${resolved}, ${extra}` : extra;
@@ -637,17 +716,33 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
   const comicMode = isEffectiveComicValues(values);
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
   const stripChibiNeg = needsChibiNegativeStrip(values, nai, stripMultiNeg);
+  const allowInSceneText = needsInSceneTextUnlock(values);
+  const noHumansShield = resolveNoHumansShield(values);
   const prompt = values.rawPromptMode
     ? values.prompt.trim()
     : values.studioDirectMode
-      ? studioDirectPositivePrompt(nai, values.prompt, values.nl)
-      : fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
+      ? studioDirectPositivePrompt(nai, values.prompt, values.nl, allowInSceneText)
+      : fullPositivePrompt(nai, values.prompt, values.nl, comicMode, allowInSceneText, noHumansShield);
   const fixed = naiFixedSettings(nai.model);
   const negative = values.studioDirectMode
-    ? studioDirectNegativePrompt(nai, stripMultiNeg, stripChibiNeg, values.negativeOverride, values.extraNegative ?? '')
+    ? studioDirectNegativePrompt(
+        nai,
+        stripMultiNeg,
+        stripChibiNeg,
+        values.negativeOverride,
+        values.extraNegative ?? '',
+        allowInSceneText,
+      )
     : !fixed && typeof values.negativeOverride === 'string' && values.negativeOverride.trim()
       ? values.negativeOverride.trim()
-      : fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg, values.extraNegative ?? '');
+      : fullNegativePrompt(
+          nai,
+          stripMultiNeg,
+          stripChibiNeg,
+          values.extraNegative ?? '',
+          allowInSceneText,
+          noHumansShield,
+        );
   const skipCfg = skipCfgAboveSigma(width, height, nai.model, nai.varietyBoost);
   const sampler =
     fixed?.sampler ?? (isNai5(nai.model) && !NAI_V5_SAMPLERS.has(nai.sampler) ? 'k_euler_ancestral' : nai.sampler);
@@ -680,7 +775,15 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
         ? false
         : values.infill.addOriginalImage !== false
       : true,
-    cfg_rescale: fixed ? 0 : nai.cfgRescale,
+    // 官方能力表：V5 Full Medium 不发送 cfg_rescale 字段（省略而非发 0）
+    ...(fixed ? {} : { cfg_rescale: nai.cfgRescale }),
+    // V5 透明背景直出能力（按最终发送模型 sendModel 判：V5 Curated 重绘回退 4.5 时不发）
+    ...(isNai5(sendModel)
+      ? {
+          straight_alpha: true,
+          tag_hint_transparent_background: hasTransparentBackgroundIntent(prompt, normalizedChars),
+        }
+      : {}),
     // 官方能力表中 V5 的 noise_schedule 固定为 karras，不携带旧模型遗留值
     noise_schedule: isNai5(nai.model) ? 'karras' : nai.noiseSchedule,
     skip_cfg_above_sigma: skipCfg,
@@ -734,10 +837,12 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
     };
   }
 
-  // 精准参考（Precise Reference）：仅 4.5 / V5，且 V5 局部重绘按官方限制跳过
+  // 精准参考（Precise Reference）：仅 4.5 / V5，且 V5 局部重绘按官方限制跳过，V5 上限 16 张
   const canApplyPreciseRefs =
     naiSupportsPreciseRef(nai.model) && !(isNai5(nai.model) && !!values.infill);
   if (canApplyPreciseRefs && values.preciseRefs?.length) {
+    const isV5Model = isNai5(nai.model);
+    const maxRefs = isV5Model ? 16 : values.preciseRefs.length;
     const images: string[] = [];
     const descriptions: JsonObject[] = [];
     const strengths: number[] = [];
@@ -745,17 +850,23 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
     const infoExtracted: number[] = [];
 
     for (const ref of values.preciseRefs) {
+      if (images.length >= maxRefs) break;
       const b64 = ref.imageBase64.trim();
       if (!b64) continue;
-      let refType = normalizePreciseRefType(ref.refType);
+      const refType = normalizePreciseRefType(ref.refType);
       if (refType === 'costume' && !naiSupportsOutfitRef(nai.model)) continue;
 
       let baseCaption: string = refType;
       let secondary = 0;
-      if (isNai5(nai.model)) {
-        // V5: Prefer same outfit 仅作用于 character / character&style；secondary 固定 0
-        if (ref.preferSameOutfit && (refType === 'character' || refType === 'character&style')) {
-          baseCaption = `${refType}&costume`;
+      if (isV5Model) {
+        // 对齐官方 Web / Plana V5 精确参考 6 种枚举：
+        // - character: 勾「偏好同服装」→ character_mainoutfit，否则 character
+        // - character&style: 勾「偏好同服装」→ character&style，否则 character&style_anyoutfit
+        // - style → style；costume → costume；secondary 固定 0
+        if (refType === 'character') {
+          baseCaption = ref.preferSameOutfit ? 'character_mainoutfit' : 'character';
+        } else if (refType === 'character&style') {
+          baseCaption = ref.preferSameOutfit ? 'character&style' : 'character&style_anyoutfit';
         }
         secondary = 0;
       } else {
@@ -770,7 +881,7 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
         legacy_uc: false,
       });
       // V5 支持 0 ~ 5 强度区间，V4.5 上限为 0 ~ 1（超 1 会触发官方 400 校验错误）
-      const clampedStrength = isNai5(nai.model)
+      const clampedStrength = isV5Model
         ? clampRefStrength(ref.strength, 0.6)
         : clampRefUnit(ref.strength, 0.6);
       strengths.push(clampedStrength);
@@ -810,7 +921,6 @@ export function buildNaiParameters(nai: NaiRunConfig, values: NaiGenerateValues)
     params.strength = Math.min(0.99, Math.max(0.01, values.img2img.strength));
     params.noise = Math.min(0.99, Math.max(0, values.img2img.noise));
     params.extra_noise_seed = values.img2img.extraNoiseSeed ?? seed;
-    params.color_correct = true;
     if (values.img2img.upscaledEnhance && isNai5(nai.model)) {
       params.upscaled_enhance = true;
     }
@@ -1041,7 +1151,8 @@ export async function generateNaiImage(
   // 绘台「所见即所得」模式下不叠加后台方案画师串，此处不误记后台旧方案的画师串快照。
   const artist = values.studioDirectMode || values.rawPromptMode ? null : naiArtistUsage(nai);
   const params = buildNaiParameters(nai, values);
-  const activeVibes = naiSupportsVibes(nai.model) ? nai.vibes : [];
+  // 官方局部重绘（action: 'infill'）不支持 Vibe Transfer，底层硬跳过防止误带
+  const activeVibes = !values.infill && naiSupportsVibes(nai.model) ? nai.vibes : [];
   const loaded = new Map<string, NaiVibeData>();
   for (const vibe of activeVibes) {
     try {
@@ -1060,7 +1171,9 @@ export async function generateNaiImage(
       console.warn(`[柏宝绘] 读取 vibe「${vibe.name}」失败:`, error);
     }
   }
-  const { applied, skipped } = applyVibes(params, nai, loaded);
+  const { applied, skipped } = values.infill
+    ? { applied: [], skipped: [] }
+    : applyVibes(params, nai, loaded);
   if (skipped.length) {
     const reason = naiSupportsVibes(nai.model) ? '缺当前模型编码' : '当前模型不支持 Vibe Transfer';
     console.warn(`[柏宝绘] 以下 vibe 因${reason}被跳过:`, skipped);
@@ -1070,17 +1183,33 @@ export async function generateNaiImage(
   const comicMode = isEffectiveComicValues(values);
   const stripMultiNeg = needsMultiViewNegativeStrip(values);
   const stripChibiNeg = needsChibiNegativeStrip(values, nai, stripMultiNeg);
+  const allowInSceneText = needsInSceneTextUnlock(values);
+  const noHumansShield = resolveNoHumansShield(values);
   const finalPos = values.rawPromptMode
     ? values.prompt.trim()
     : values.studioDirectMode
-      ? studioDirectPositivePrompt(nai, values.prompt, values.nl)
-      : fullPositivePrompt(nai, values.prompt, values.nl, comicMode);
+      ? studioDirectPositivePrompt(nai, values.prompt, values.nl, allowInSceneText)
+      : fullPositivePrompt(nai, values.prompt, values.nl, comicMode, allowInSceneText, noHumansShield);
   const fixed = naiFixedSettings(nai.model);
   const finalNeg = values.studioDirectMode
-    ? studioDirectNegativePrompt(nai, stripMultiNeg, stripChibiNeg, values.negativeOverride, values.extraNegative ?? '')
+    ? studioDirectNegativePrompt(
+        nai,
+        stripMultiNeg,
+        stripChibiNeg,
+        values.negativeOverride,
+        values.extraNegative ?? '',
+        allowInSceneText,
+      )
     : !fixed && typeof values.negativeOverride === 'string' && values.negativeOverride.trim()
       ? values.negativeOverride.trim()
-      : fullNegativePrompt(nai, stripMultiNeg, stripChibiNeg, values.extraNegative ?? '');
+      : fullNegativePrompt(
+          nai,
+          stripMultiNeg,
+          stripChibiNeg,
+          values.extraNegative ?? '',
+          allowInSceneText,
+          noHumansShield,
+        );
   if (comicMode) {
     console.info('[柏宝绘][漫画分镜 Payload 核验]', {
       model: nai.model,
@@ -1147,7 +1276,7 @@ function naiParamsSnapshot(params: JsonObject, nai: NaiRunConfig): GenerationPar
     sampler: params.sampler as string,
     steps: params.steps as number,
     cfg: params.scale as number,
-    cfgRescale: params.cfg_rescale as number,
+    cfgRescale: typeof params.cfg_rescale === 'number' ? params.cfg_rescale : 0,
     noiseSchedule: params.noise_schedule as string,
     quality: naiQualityTags(nai),
     varietyBoost: nai.varietyBoost,

@@ -93,6 +93,7 @@
 .bbi-figure[data-capped='1'] .bbi-figure__stage {
   width: fit-content;
   max-width: 100%;
+  margin-inline: auto;
 }
 
 .bbi-figure[data-capped='1'] .bbi-figure__img {
@@ -729,7 +730,7 @@
   --bbi-bonus-gold: #c49a5c;
   width: fit-content;
   max-width: 100%;
-  margin: 14px 0 8px;
+  margin: 14px auto 8px;
   padding: 10px 10px 11px;
   border-radius: calc(var(--bbi-radius) + 4px);
   border: 1px solid color-mix(in srgb, var(--bbi-bonus-gold) 44%, var(--bbi-line));
@@ -989,6 +990,7 @@
 .bbi-bonus-deck__shell {
   width: fit-content;
   max-width: 100%;
+  margin-inline: auto;
   padding: 11px 12px 12px;
   border-radius: 18px;
   perspective: 1100px;

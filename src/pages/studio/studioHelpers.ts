@@ -3,13 +3,17 @@
  * 一键回填原楼层槽位（直通同槽版本对比）、图片转 base64 以及副 API 轻量写词润色。
  */
 
+import { zipSync } from 'fflate';
 import type { BonusTagMeta } from '@/autoTag/bonusPresets';
 import { requestCompletion } from '@/api/client';
 import {
   extractStudioRecipeFromBlob,
+  looksLikeA1111Parameters,
   mapSourceToNaiModel,
+  parsePngTextChunksFromBytes,
   type ExtractedStudioCharacter,
 } from '@/backends/imageMetadata';
+import { readJpegExif, readWebpContainerChunks } from '@/backends/jpegExif';
 import { naiDefaultQualityTags } from '@/backends/nai';
 import { utf8ToBase64 } from '@/base64';
 import { hydrateMessage } from '@/floor/hydrate';
@@ -227,9 +231,75 @@ export function buildFeatheredInpaintAlpha(
   return out;
 }
 
+const PNG_BASE64_MAGIC = 'iVBORw0KGgo';
+
+/** 通过 PNG 文件头魔数（89 50 4E 47 0D 0A 1A 0A）判断纯 base64 是否已是标准 PNG。 */
+export function isPngBase64(base64: string): boolean {
+  return base64.trim().startsWith(PNG_BASE64_MAGIC);
+}
+
+/**
+ * 确保发送给 NAI img2img / infill / augment / upscale 的图片字节为标准 PNG：
+ * - 若输入字节魔数已是 PNG，原样零重绘返回；
+ * - 若为 JPG / WebP 等其他格式，在浏览器 Canvas 按原尺寸 1:1 转为无损 PNG 返回（防严格校验接口报 400/422）。
+ */
+export async function ensurePngImageBase64(
+  srcDataUrlOrBase64: string,
+): Promise<{ base64: string; dataUrl: string }> {
+  const raw = srcDataUrlOrBase64.trim();
+  if (!raw) return { base64: '', dataUrl: '' };
+  const dataUrl = raw.startsWith('data:') ? raw : `data:image/png;base64,${raw}`;
+  const parts = dataUrlToParts(dataUrl);
+  if (isPngBase64(parts.base64) || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return { base64: parts.base64, dataUrl };
+  }
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('读取图片失败，无法转换为 PNG'));
+    el.src = dataUrl;
+  });
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (!w || !h) return { base64: parts.base64, dataUrl };
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { base64: parts.base64, dataUrl };
+  ctx.drawImage(img, 0, 0, w, h);
+  const out = canvas.toDataURL('image/png');
+  canvas.width = 1;
+  canvas.height = 1;
+  return { base64: dataUrlToParts(out).base64, dataUrl: out };
+}
+
+/**
+ * 框选重绘（Focused Inpainting）角色坐标换算：将整图归一化坐标映射到局部裁剪发送框 `[0, 1] × [0, 1]`，
+ * 超出选框的坐标钳制到边界（与官方 Web / Plana `centerInSendBox` 同公式）。
+ */
+export function mapCharCenterToFocusedCrop(
+  center: { x: number; y: number } | null | undefined,
+  fullW: number,
+  fullH: number,
+  plan: Pick<FocusedInpaintPlan, 'px' | 'py' | 'pw' | 'ph'>,
+): { x: number; y: number } | null {
+  if (!center) return null;
+  if (fullW <= 0 || fullH <= 0 || plan.pw <= 0 || plan.ph <= 0) {
+    return { x: center.x, y: center.y };
+  }
+  const clamp = (v: number) => Math.max(0, Math.min(1, Math.round(v * 1000) / 1000));
+  return {
+    x: clamp((center.x * fullW - plan.px) / plan.pw),
+    y: clamp((center.y * fullH - plan.py) / plan.ph),
+  };
+}
+
 /**
  * 将底图或黑白遮罩精确重采样至目标 `targetW × targetH`（NovelAI 官方要求 64 倍数，且 mask 须与目标画幅 1:1 对齐）：
- * - `mode === 'image'`：高质量等比 cover 对齐（不压扁变形），宽高已一致时原样返回免重编码损失；
+ * - `mode === 'image'`：高质量等比 cover 对齐（不压扁变形），尺寸一致且已是标准 PNG 时原样返回免重编码；JPG/WebP 自动转标准 PNG；
  * - `mode === 'mask'`：与底图共享同一源裁切矩形 + 8×8 潜空间网格量化（纯黑 #000000 / 纯白 #FFFFFF）。
  */
 export async function resizeImageToTarget(
@@ -254,8 +324,9 @@ export async function resizeImageToTarget(
 
   const w = Math.max(64, Math.round(targetW));
   const h = Math.max(64, Math.round(targetH));
-  if (mode === 'image' && img.naturalWidth === w && img.naturalHeight === h) {
-    return { base64: dataUrlToParts(dataUrl).base64, dataUrl };
+  const origParts = dataUrlToParts(dataUrl);
+  if (mode === 'image' && img.naturalWidth === w && img.naturalHeight === h && isPngBase64(origParts.base64)) {
+    return { base64: origParts.base64, dataUrl };
   }
 
   const crop = computeCoverCropRect(img.naturalWidth || w, img.naturalHeight || h, w, h);
@@ -1032,7 +1103,8 @@ export async function inspectImageForStudioImport(opts: {
     const matchedFloor =
       !opts.explicitFloorRecipe && sidecarLookup ? findFloorContextByImagePath(sidecarLookup) : null;
     const sc = sidecarLookup ? await fetchSidecarForImport(sidecarLookup) : null;
-    const resolvedAnchor = opts.floorAnchor ?? matchedFloor?.anchor ?? null;
+    const rawAnchor = opts.floorAnchor ?? matchedFloor?.anchor ?? null;
+    const resolvedAnchor = isFloorAnchorValidForCurrentChat(rawAnchor) ? rawAnchor : null;
 
     if (opts.explicitFloorRecipe && opts.explicitFloorRecipe.prompt.trim()) {
       const r = opts.explicitFloorRecipe;
@@ -1192,7 +1264,7 @@ export async function inspectImageForStudioImport(opts: {
           characters: chars,
           sourceSeed: seedNum,
           boundParams: recipe.boundParams,
-          floorAnchor: opts.floorAnchor ?? null,
+          floorAnchor: isFloorAnchorValidForCurrentChat(opts.floorAnchor) ? opts.floorAnchor! : null,
           linkedCharName: opts.linkedCharName,
           recommendedAction: recommended,
         };
@@ -1218,7 +1290,7 @@ export async function inspectImageForStudioImport(opts: {
     negative: '',
     characters: [],
     sourceSeed: null,
-    floorAnchor: opts.floorAnchor ?? null,
+    floorAnchor: isFloorAnchorValidForCurrentChat(opts.floorAnchor) ? opts.floorAnchor! : null,
     linkedCharName: opts.linkedCharName,
     recommendedAction: recommended,
   };
@@ -1232,15 +1304,39 @@ export interface MatchedFloorContext {
 }
 
 /**
+ * 校验绘台楼层回填锚点是否严格归属于「当前正在打开的聊天」且目标槽位仍然有效：
+ * - 无有效当前聊天（如在外部主页）或锚点缺少/不匹配 `chatId`（包括切到 B 对话后恢复已锁定绘台）→ 一律返回 false；
+ * - 目标楼层或槽位不存在、或提供了 `promptHash` 却与当前槽位对不上 → 一律返回 false，彻底杜绝跨对话误写！
+ */
+export function isFloorAnchorValidForCurrentChat(
+  anchor: StudioFloorAnchor | null | undefined,
+  explicitChatId?: string | null,
+): boolean {
+  if (!anchor) return false;
+  const ctx = getContext();
+  const currentChatId = (explicitChatId ?? ctx?.getCurrentChatId?.() ?? '').trim();
+  const anchorChatId = (anchor.chatId ?? '').trim();
+  if (!currentChatId || !anchorChatId || currentChatId !== anchorChatId) return false;
+  const msg = ctx?.chat?.[anchor.floor];
+  if (!msg) return false;
+  const tags = parseImageTags(msg.mes ?? '');
+  const tagText = tags[anchor.slot];
+  if (!tagText) return false;
+  if (anchor.promptHash && promptHash(tagText) !== anchor.promptHash) return false;
+  return true;
+}
+
+/**
  * 在「当前正在打开的聊天」内存中反查某张剧情图对应的楼层坐标与原提示词（毫秒级、零网络开销）。
- * 若图片属于其他未打开的历史聊天或绘台图库，返回 null（绝不跨聊天强写，安全零误写）。
+ * 若当前未打开聊天，或图片属于其他历史聊天/绘台图库，返回 null（绝不跨聊天强写，安全零误写）。
  */
 export function findFloorContextByImagePath(imagePath: string): MatchedFloorContext | null {
   const target = normalizeImagePath(imagePath);
   if (!target) return null;
   const ctx = getContext();
+  const currentChatId = String(ctx?.getCurrentChatId?.() ?? '').trim();
   const chat = ctx?.chat;
-  if (!Array.isArray(chat) || !chat.length) return null;
+  if (!currentChatId || !Array.isArray(chat) || !chat.length) return null;
 
   for (let floor = chat.length - 1; floor >= 0; floor--) {
     const msg = chat[floor];
@@ -1263,9 +1359,16 @@ export function findFloorContextByImagePath(imagePath: string): MatchedFloorCont
           }
           if (slot < 0) continue;
 
-          const rawPrompt = entry.prompt || tags[slot] || '';
+          const slotTag = tags[slot] || '';
+          const rawPrompt = entry.prompt || slotTag;
           return {
-            anchor: { floor, slot, swipe: swipeNum },
+            anchor: {
+              chatId: currentChatId,
+              floor,
+              slot,
+              swipe: swipeNum,
+              promptHash: slotTag ? promptHash(slotTag) : undefined,
+            },
             parsed: parseImageTagContent(rawPrompt),
             seed: typeof entry.seed === 'number' ? entry.seed : null,
             meta: entry.meta,
@@ -1419,7 +1522,7 @@ export function addBonusFloorBackfillListener(listener: BonusFloorBackfillHook):
   };
 }
 
-/** 一键将绘台精修成品回填为来源楼层槽位的新版本（保留历史，直通同槽 A/B 对比）。 */
+/** 一键将绘台精修成品回填为来源楼层槽位的新版本（强制同聊天 chatId 校验，绝不跨对话误写）。 */
 export async function writeStudioImageBackToFloor(
   anchor: StudioFloorAnchor,
   dataUrl: string,
@@ -1427,11 +1530,19 @@ export async function writeStudioImageBackToFloor(
   meta?: GenerationMeta,
 ): Promise<string> {
   const ctx = getContext();
+  const currentChatId = String(ctx?.getCurrentChatId?.() ?? '').trim();
+  const anchorChatId = String(anchor.chatId ?? '').trim();
+  if (!currentChatId || !anchorChatId || currentChatId !== anchorChatId) {
+    throw new Error('该关联楼层属于其他对话，已阻止跨对话回填');
+  }
   const msg = ctx?.chat?.[anchor.floor];
   if (!ctx || !msg) throw new Error(`未找到第 ${anchor.floor + 1} 楼消息，可能已切换聊天`);
   const tags = parseImageTags(msg.mes ?? '');
   const tagText = tags[anchor.slot];
   if (!tagText) throw new Error(`第 ${anchor.floor + 1} 楼已不存在原图片槽位`);
+  if (anchor.promptHash && promptHash(tagText) !== anchor.promptHash) {
+    throw new Error(`第 ${anchor.floor + 1} 楼原图片槽位已变更，已阻止错位回填`);
+  }
 
   const swipeId = typeof anchor.swipe === 'number' ? anchor.swipe : (msg.swipe_id ?? 0);
   const { format } = dataUrlToParts(dataUrl);
@@ -1523,4 +1634,441 @@ export async function polishStudioPromptWithAi(
     }
   }
   return { prompt: raw.replace(/```[\s\S]*?```/g, '').trim(), nl: '' };
+}
+
+/* ==================== 绘台「清除数据」（纯本地清除图片元数据与 Alpha 隐写并按所选格式导出） ==================== */
+
+export type StudioCleanExportFormat = 'png' | 'jpg' | 'webp';
+
+export interface StudioCleanInspection {
+  imageSrc: string;
+  name: string;
+  width: number;
+  height: number;
+  originalBytes: number;
+  originalFormat: string;
+  /** 是否检测到 AI 生图元数据（生图提示词 / 参数 / 角色 / 工作流 / Alpha 隐写）；普通截图 EXIF 不算在内 */
+  hasMetadata: boolean;
+  /** 是否存在普通图片信息（如设备/截屏 EXIF、非 AI 文本块），清洗导出时同样会一并剥离 */
+  hasGenericInfo: boolean;
+  details: string[];
+  summary: string;
+}
+
+/**
+ * 彻底清除 NAI Alpha 通道 LSB 隐写位（`stealth_pngcomp` / `stealth_pnginfo`）的纯像素处理函数：
+ * - 若全图属于实底图（最小 Alpha ≥ 250，无真实半透明区域）：将所有像素 Alpha 统一归整为 255，100% 抹除隐写；
+ * - 若原图含真实透明背景（如去背景 PNG，存在 Alpha < 250）：保留真实透明通道，同时将近似不透明区（≥254）归 255、
+ *   半透明像素 Alpha 最低位清零（`a & 0xfe`），既不破坏透明边缘又彻底破坏隐写比特流。
+ */
+export function cleanAlphaStealthBits(rgba: Uint8ClampedArray | Uint8Array): {
+  hadRealTransparency: boolean;
+  scrubbedPixels: number;
+} {
+  let minAlpha = 255;
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] < minAlpha) {
+      minAlpha = rgba[i];
+      if (minAlpha < 250) break;
+    }
+  }
+  const hadRealTransparency = minAlpha < 250;
+  let scrubbedPixels = 0;
+
+  if (!hadRealTransparency) {
+    for (let i = 3; i < rgba.length; i += 4) {
+      if (rgba[i] !== 255) {
+        rgba[i] = 255;
+        scrubbedPixels += 1;
+      }
+    }
+    return { hadRealTransparency: false, scrubbedPixels };
+  }
+
+  for (let i = 3; i < rgba.length; i += 4) {
+    const a = rgba[i];
+    if (a >= 254 && a !== 255) {
+      rgba[i] = 255;
+      scrubbedPixels += 1;
+    } else if (a > 0 && a < 254 && (a & 1) === 1) {
+      rgba[i] = a & 0xfe;
+      scrubbedPixels += 1;
+    }
+  }
+  return { hadRealTransparency: true, scrubbedPixels };
+}
+
+function inferImageFormatFromBytes(bytes: Uint8Array, mime = ''): string {
+  if (bytes.byteLength >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) {
+    return 'PNG';
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'JPG';
+  }
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'WebP';
+  }
+  const m = mime.match(/image\/([a-z0-9+.-]+)/i);
+  return m ? m[1].replace('jpeg', 'jpg').toUpperCase() : '图片';
+}
+
+/**
+ * 按字节内容分级识别容器里的 AI 生图元数据与普通图片信息（纯函数，便于单测验证）：
+ * - 精准区分 AI 生图元数据（NAI / A1111 / ComfyUI / 柏宝绘 EXIF / Alpha 隐写）与普通截屏/相机 EXIF 备注；
+ * - 杜绝普通 JPG/PNG 截图被误报为“含生图提示词与参数”。
+ */
+export function classifyContainerMetadataForClean(opts: {
+  bytes: Uint8Array;
+  originalFormat: string;
+  recipe?: {
+    hasPrompt: boolean;
+    sourceLabel?: string;
+    characters?: unknown[];
+  } | null;
+}): {
+  hasMetadata: boolean;
+  hasGenericInfo: boolean;
+  details: string[];
+  summary: string;
+} {
+  const { bytes, originalFormat, recipe } = opts;
+  const aiDetails: string[] = [];
+  const genericDetails: string[] = [];
+
+  const isJsonObjectText = (val: string | undefined): boolean => {
+    const t = String(val ?? '').trim();
+    if (!t.startsWith('{') || !t.endsWith('}')) return false;
+    try {
+      const parsed = JSON.parse(t) as unknown;
+      return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed);
+    } catch {
+      return false;
+    }
+  };
+
+  const isAiJsonText = (val: string | undefined): boolean => {
+    const t = String(val ?? '').trim();
+    if (!t.startsWith('{') || !t.endsWith('}')) return false;
+    try {
+      const parsed = JSON.parse(t) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      const obj = parsed as Record<string, unknown>;
+      return (
+        obj.format === 'bbi-exif-meta' ||
+        'prompt' in obj ||
+        'v4_prompt' in obj ||
+        'uc' in obj ||
+        'negative_prompt' in obj ||
+        'steps' in obj ||
+        'sampler' in obj ||
+        'seed' in obj ||
+        'nodes' in obj
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  if (originalFormat === 'PNG') {
+    const pngChunks = parsePngTextChunksFromBytes(bytes);
+    const entries = Object.entries(pngChunks.metadata);
+    const aiKeys: string[] = [];
+    const genericKeys: string[] = [];
+    const aiToolText = `${pngChunks.metadata.Software ?? ''} ${pngChunks.metadata.Source ?? ''} ${pngChunks.metadata.Title ?? ''}`;
+    const isAiSoftware = /novelai|stable\s*diffusion|comfyui|automatic1111|forge|invokeai|midjourney|ai\s*generated/i.test(
+      aiToolText,
+    );
+
+    for (const [k, v] of entries) {
+      const lower = k.toLowerCase();
+      if (lower === 'parameters' && looksLikeA1111Parameters(v)) {
+        aiKeys.push(k);
+      } else if ((lower === 'prompt' || lower === 'workflow') && isJsonObjectText(v)) {
+        aiKeys.push(k);
+      } else if (lower === 'comment' && isAiJsonText(v)) {
+        aiKeys.push(k);
+      } else if (
+        (lower === 'software' || lower === 'source' || lower === 'description' || lower === 'title') &&
+        isAiSoftware
+      ) {
+        aiKeys.push(k);
+      } else if (lower === 'generation_data' || lower === 'sd-metadata' || lower === 'invokeai_metadata') {
+        aiKeys.push(k);
+      } else {
+        genericKeys.push(k);
+      }
+    }
+
+    if (aiKeys.length) {
+      aiDetails.push(`PNG 生图块（${aiKeys.slice(0, 4).join(' / ')}${aiKeys.length > 4 ? ' 等' : ''}）`);
+    } else if (genericKeys.length) {
+      genericDetails.push(`普通 PNG 信息（${genericKeys.slice(0, 3).join(' / ')}${genericKeys.length > 3 ? ' 等' : ''}）`);
+    }
+  } else if (originalFormat === 'JPG') {
+    const exif = readJpegExif(bytes);
+    const hasExifText = Boolean(exif && (exif.userComment || exif.imageDescription || exif.xmpText));
+    if (hasExifText && !recipe?.hasPrompt) {
+      genericDetails.push('普通 JPG EXIF / 截图信息');
+    }
+  } else if (originalFormat === 'WebP') {
+    const webp = readWebpContainerChunks(bytes);
+    const hasExifText = Boolean(webp && (webp.userComment || webp.imageDescription || webp.xmpText));
+    if (hasExifText && !recipe?.hasPrompt) {
+      genericDetails.push('普通 WebP EXIF / XMP 信息');
+    }
+  }
+
+  if (recipe?.hasPrompt) {
+    if (
+      recipe.sourceLabel &&
+      !aiDetails.some(
+        d => d.includes(recipe.sourceLabel!) || (recipe.sourceLabel === 'PNG 文本块' && d.startsWith('PNG 生图块')),
+      )
+    ) {
+      aiDetails.push(recipe.sourceLabel);
+    }
+    aiDetails.push(
+      recipe.characters?.length
+        ? `含生图提示词与 ${recipe.characters.length} 位角色信息`
+        : '含生图提示词与参数',
+    );
+  }
+
+  const hasMetadata = aiDetails.length > 0;
+  const hasGenericInfo = !hasMetadata && genericDetails.length > 0;
+  const details = hasMetadata ? aiDetails : genericDetails;
+  const summary = hasMetadata
+    ? `检测到生图元数据：${aiDetails.join(' · ')}`
+    : hasGenericInfo
+      ? `未检出生图提示词与参数（含${genericDetails.join('、')}，保存时将一并清净）`
+      : '未检出生图元数据（保存时仍将重绘清净并剥离潜在隐写位）';
+
+  return { hasMetadata, hasGenericInfo, details, summary };
+}
+
+/** 探测待清除图片的像素尺寸、原始体积及可识别的元数据条目（精准区分 AI 生图元数据与普通截图 EXIF）。 */
+export async function inspectImageForMetadataClean(opts: {
+  src?: string;
+  blob?: Blob;
+  name?: string;
+}): Promise<StudioCleanInspection> {
+  let blob = opts.blob ?? null;
+  let imageSrc = (opts.src ?? '').trim();
+
+  if (blob && !imageSrc) {
+    imageSrc = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.readAsDataURL(blob!);
+    });
+  } else if (imageSrc && !blob) {
+    if (imageSrc.startsWith('data:')) {
+      const resp = await fetch(imageSrc);
+      blob = await resp.blob();
+    } else {
+      const fetchUrl = normalizeFetchImageUrl(imageSrc);
+      const resp = await fetch(fetchUrl, { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`读取图片失败 (${resp.status})`);
+      blob = await resp.blob();
+      imageSrc = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(new Error('读取图片数据失败'));
+        reader.readAsDataURL(blob!);
+      });
+    }
+  }
+
+  if (!blob || !imageSrc) {
+    throw new Error('未能读取到有效图片');
+  }
+
+  const dim = await new Promise<{ width: number; height: number }>(resolve => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth || 0, height: img.naturalHeight || 0 });
+    img.onerror = () => resolve({ width: 0, height: 0 });
+    img.src = imageSrc;
+  });
+
+  const cleanName =
+    (opts.name ?? '').trim() ||
+    decodeURIComponent((opts.src ?? '').split('/').pop() ?? '').replace(/\.[^.]+$/, '') ||
+    'image';
+
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const originalFormat = inferImageFormatFromBytes(bytes, blob.type);
+
+  let recipe: { hasPrompt: boolean; sourceLabel?: string; characters?: unknown[] } | null = null;
+  try {
+    recipe = await extractStudioRecipeFromBlob(blob, cleanName);
+  } catch {
+    recipe = null;
+  }
+
+  const classified = classifyContainerMetadataForClean({
+    bytes,
+    originalFormat,
+    recipe,
+  });
+
+  return {
+    imageSrc,
+    name: cleanName,
+    width: dim.width,
+    height: dim.height,
+    originalBytes: bytes.byteLength,
+    originalFormat,
+    hasMetadata: classified.hasMetadata,
+    hasGenericInfo: classified.hasGenericInfo,
+    details: classified.details,
+    summary: classified.summary,
+  };
+}
+
+/**
+ * 纯本地浏览器重绘清除全部元数据（PNG 文本块 / EXIF / XMP / Alpha LSB 隐写）并按目标格式导出干净 Blob。
+ */
+export async function stripImageMetadataToBlob(
+  imageSrc: string,
+  opts: {
+    format: StudioCleanExportFormat;
+    quality?: number;
+    name?: string;
+  },
+): Promise<{
+  blob: Blob;
+  filename: string;
+  width: number;
+  height: number;
+  scrubbedStealthPixels: number;
+}> {
+  const src = imageSrc.trim();
+  if (!src) throw new Error('请先选择待清除数据的图片');
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      el.crossOrigin = 'anonymous';
+    }
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('加载图片失败，无法清除元数据'));
+    el.src = src.startsWith('data:') || src.startsWith('blob:') ? src : normalizeFetchImageUrl(src);
+  });
+
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (!w || !h) throw new Error('无法识别图片像素尺寸');
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('当前环境不支持 Canvas 图像处理');
+
+  const format = opts.format;
+  const quality = Math.max(0.5, Math.min(1, opts.quality ?? 0.95));
+
+  if (format === 'jpg') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.drawImage(img, 0, 0, w, h);
+
+  let scrubbedStealthPixels = 0;
+  if (format === 'png' || format === 'webp') {
+    const frame = ctx.getImageData(0, 0, w, h);
+    const res = cleanAlphaStealthBits(frame.data);
+    scrubbedStealthPixels = res.scrubbedPixels;
+    if (res.scrubbedPixels > 0) {
+      ctx.putImageData(frame, 0, 0);
+    }
+  }
+
+  const mime =
+    format === 'jpg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      b => {
+        if (b) resolve(b);
+        else reject(new Error(`浏览器不支持导出 ${format.toUpperCase()} 格式`));
+      },
+      mime,
+      format === 'png' ? undefined : quality,
+    );
+  });
+
+  canvas.width = 1;
+  canvas.height = 1;
+
+  const baseName = (opts.name ?? 'image')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
+    .replace(/\.[^.]+$/, '')
+    .slice(0, 64) || 'image';
+  const ext = format === 'jpg' ? 'jpg' : format === 'webp' ? 'webp' : 'png';
+  const filename = `${baseName}_clean.${ext}`;
+
+  return { blob, filename, width: w, height: h, scrubbedStealthPixels };
+}
+
+/** 批量导出时为重名图片自动追加 `_2` / `_3` 后缀，确保打包 ZIP 中每张图零覆盖。 */
+export function deduplicateCleanFilename(filename: string, usedNames: Set<string>): string {
+  const safe = filename.trim() || 'image_clean.png';
+  const key = safe.toLowerCase();
+  if (!usedNames.has(key)) {
+    usedNames.add(key);
+    return safe;
+  }
+  const dot = safe.lastIndexOf('.');
+  const stem = dot > 0 ? safe.slice(0, dot) : safe;
+  const ext = dot > 0 ? safe.slice(dot) : '';
+  let idx = 2;
+  while (usedNames.has(`${stem}_${idx}${ext}`.toLowerCase())) {
+    idx += 1;
+  }
+  const unique = `${stem}_${idx}${ext}`;
+  usedNames.add(unique.toLowerCase());
+  return unique;
+}
+
+/**
+ * 将多张已完成元数据清洗的图片按 STORE(0 级无损快速)模式纯本地打包为单个 ZIP，
+ * 避免浏览器批量弹出多文件下载被拦截，同时自动解决同名文件冲突。
+ */
+export function packCleanedImagesToZip(
+  items: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
+): { blob: Blob; fileCount: number; filenames: string[] } {
+  const entries: Record<string, [Uint8Array, { level: 0 }]> = {};
+  const used = new Set<string>();
+  const filenames: string[] = [];
+
+  for (const item of items) {
+    if (!item.bytes?.byteLength) continue;
+    const uniqueName = deduplicateCleanFilename(item.filename, used);
+    entries[uniqueName] = [item.bytes, { level: 0 }];
+    filenames.push(uniqueName);
+  }
+
+  if (!filenames.length) {
+    throw new Error('没有可打包的已清洗图片');
+  }
+
+  const zipped = zipSync(entries);
+  const copy = new Uint8Array(zipped.byteLength);
+  copy.set(zipped);
+  return {
+    blob: new Blob([copy], { type: 'application/zip' }),
+    fileCount: filenames.length,
+    filenames,
+  };
 }

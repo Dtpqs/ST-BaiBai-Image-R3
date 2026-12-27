@@ -133,6 +133,16 @@ export interface STContext {
   }>;
   /** 全部已加载的世界书文件名(全局 + 角色绑定)。ST 稳定 API。 */
   getWorldInfoNames?: () => string[];
+  /** 向主 API 聊天补全/文本补全注入扩展提示词（同世界书 IN_CHAT 深度注入通道）。ST 稳定 API。 */
+  setExtensionPrompt?: (
+    key: string,
+    value: string,
+    position: number,
+    depth: number,
+    scan?: boolean,
+    role?: number,
+    filter?: (() => boolean | Promise<boolean>) | null,
+  ) => void;
   /** 主上下文最大 token(给 getWorldInfoPrompt 的预算参数) */
   maxContext?: number;
   // 兼容旧式命名

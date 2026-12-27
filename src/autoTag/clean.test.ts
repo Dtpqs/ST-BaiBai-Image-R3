@@ -4,10 +4,12 @@ import {
   cleanHistoryText,
   cleanTargetText,
   prepareTargetText,
+  resolveSafeInsertLine,
   stripCustomTags,
 } from '@/autoTag/clean';
 import { injectImageTags } from '@/autoTag/protocol';
 import { rebaseImagePositions } from '@/autoTag/rebase';
+import { injectSelectionTagsPreservingExisting } from '@/autoTag/selectionPlan';
 
 describe('stripCustomTags', () => {
   it('配对块整删(含内部内容)', () => {
@@ -291,5 +293,110 @@ second useful line \u27e6P2\u27e7`,
     expect(lines[1]).toBe('<Think>');
     expect(lines[lines.indexOf('第一幕：红毯迎宾。') + 1]).toContain('scene1');
     expect(lines[lines.indexOf('第二幕：登台剪彩。') + 1]).toContain('scene2');
+  });
+
+  it('automatically escapes <bbi_image> out of paired frontend markup blocks like <chat>...</chat> while keeping inner prose visible to the planner', () => {
+    const text = [
+      '窗外风雪呼啸，她低头解锁屏幕。',
+      '<chat>',
+      '[与Mori的聊天界面]',
+      '{Mori|blct9w.png|那是发条纤维。|23:44}',
+      '{Mori|5fs6a2.png|只要您手里握着这部手机，协议边界就会保护您。|23:46}',
+      '{Mori|81mhjn.png|不过，请稍微抬高一点脚尖。|23:46}',
+      '</chat>',
+      '她把手机贴在胸口，轻轻舒了一口气。',
+    ].join('\n');
+
+    // 未配置 customStripTags=['chat'] 时，副 API 依然能完整看到聊天内容用于作画与生成道具卡
+    const prepared = prepareTargetText(text, []);
+    const targetSeg = prepared.segments.find(s => s.text.includes('只要您手里握着这部手机'));
+    expect(targetSeg).toBeDefined();
+    expect(targetSeg!.sourceLine).toBe(4);
+
+    // 落盘插入时自动逃逸到 </chat> 所在行之后，绝不破坏 <chat>...</chat> 结构
+    expect(resolveSafeInsertLine(text, 4)).toBe(6);
+    const injected = injectImageTags(text, [
+      {
+        position: targetSeg!.id,
+        sourceLine: targetSeg!.sourceLine,
+        tag: '1girl, glowing smartphone',
+        nl: '',
+        negative: '',
+        characters: [],
+        size: 'portrait',
+      },
+      {
+        position: targetSeg!.id,
+        sourceLine: targetSeg!.sourceLine,
+        tag: 'no humans, glowing smartphone screen',
+        nl: '',
+        negative: '',
+        characters: [],
+        size: 'portrait',
+      },
+    ]);
+
+    const chatOpenIdx = injected.indexOf('<chat>');
+    const chatCloseIdx = injected.indexOf('</chat>');
+    const firstImgIdx = injected.indexOf('<bbi_image>1girl, glowing smartphone');
+    const secondImgIdx = injected.indexOf('<bbi_image>no humans, glowing smartphone screen');
+    expect(chatOpenIdx).toBeGreaterThan(-1);
+    expect(chatCloseIdx).toBeGreaterThan(chatOpenIdx);
+    // 整个 <chat>...</chat> 内部严禁夹杂任何 <bbi_image>
+    expect(injected.slice(chatOpenIdx, chatCloseIdx)).not.toContain('<bbi_image>');
+    // 两张图按先后顺序紧贴 </chat> 下方、后文段落之前
+    expect(firstImgIdx).toBeGreaterThan(chatCloseIdx);
+    expect(secondImgIdx).toBeGreaterThan(firstImgIdx);
+    expect(injected.indexOf('她把手机贴在胸口')).toBeGreaterThan(secondImgIdx);
+
+    // 划词精准生图选中 <chat> 内台词时同样自动逃逸至 </chat> 外部
+    const selRes = injectSelectionTagsPreservingExisting(
+      text,
+      '只要您手里握着这部手机，协议边界就会保护您。',
+      [{ tag: 'close-up, glowing phone', nl: '', negative: '', characters: [], size: 'portrait' }],
+      [],
+    );
+    expect(selRes).not.toBeNull();
+    const selChatBlock = selRes!.nextText.slice(
+      selRes!.nextText.indexOf('<chat>'),
+      selRes!.nextText.indexOf('</chat>'),
+    );
+    expect(selChatBlock).not.toContain('<bbi_image>');
+    expect(selRes!.nextText.indexOf('<bbi_image>close-up, glowing phone')).toBeGreaterThan(
+      selRes!.nextText.indexOf('</chat>'),
+    );
+  });
+
+  it('handles nested markup blocks, [chat]...[/chat], code fences, and preserves passthrough wrappers like <content> and unclosed stray tags', () => {
+    const nested = [
+      '<content>',
+      '外层正文第一段。',
+      '<phone>',
+      '<chat>',
+      '消息一行',
+      '</chat>',
+      '</phone>',
+      '[diary]',
+      '日记正文',
+      '[/diary]',
+      '```txt',
+      'code block line',
+      '```',
+      '尾声正文，提到一个落单的 <chat> 标签。',
+      '最后一行。',
+      '</content>',
+    ].join('\n');
+
+    // <content> 透传白名单：外层正文留在原地，不推出 </content>
+    expect(resolveSafeInsertLine(nested, 1)).toBe(1);
+    // 多层嵌套 <phone><chat>...</chat></phone>：直接逃逸到最外层 </phone>（行 6）
+    expect(resolveSafeInsertLine(nested, 4)).toBe(6);
+    // 成对方括号 [diary]...[/diary]：逃逸到 [/diary]（行 9）
+    expect(resolveSafeInsertLine(nested, 8)).toBe(9);
+    // 代码围栏 ```...```：逃逸到闭合围栏（行 12）
+    expect(resolveSafeInsertLine(nested, 11)).toBe(12);
+    // 落单未闭合 <chat>：绝不误触发逃逸
+    expect(resolveSafeInsertLine(nested, 13)).toBe(13);
+    expect(resolveSafeInsertLine(nested, 14)).toBe(14);
   });
 });

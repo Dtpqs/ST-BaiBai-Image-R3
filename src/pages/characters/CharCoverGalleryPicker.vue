@@ -43,11 +43,14 @@ const props = defineProps<{
   preferName?: string;
   /** 自定义弹窗标题（默认「从图库挑选图片」）。 */
   title?: string;
+  /** 是否开启多选模式（勾选多张后统一点击底部确认导入；默认关闭保持单点即选）。 */
+  multiple?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'update:open', v: boolean): void;
   (e: 'select', src: string): void;
+  (e: 'select-multiple', srcs: string[]): void;
 }>();
 
 const loading = ref(false);
@@ -55,6 +58,10 @@ const error = ref('');
 const groups = ref<PickerGroup[]>([]);
 const subTab = ref<'story' | 'favorites' | 'studio'>('story');
 const query = ref('');
+
+/** 多选模式下的已选图片列表（按勾选先后顺序保序去重，支持跨角色组与跨标签连续勾选） */
+const selectedSrcs = ref<string[]>([]);
+const selectedSet = computed(() => new Set(selectedSrcs.value));
 
 /** 按文件夹记录展开状态与懒挂载状态（默认全折叠，收起不卸载 DOM） */
 const expanded = ref<Set<string>>(new Set());
@@ -181,6 +188,7 @@ watch(
     if (open) {
       query.value = '';
       subTab.value = 'story';
+      selectedSrcs.value = [];
       void load();
     }
   },
@@ -241,8 +249,50 @@ function switchTab(next: 'story' | 'favorites' | 'studio') {
   }
 }
 
+function selectionOrderOf(src: string): number {
+  const idx = selectedSrcs.value.indexOf(src);
+  return idx >= 0 ? idx + 1 : 0;
+}
+
+function isGroupAllSelected(group: PickerGroup): boolean {
+  return group.images.length > 0 && group.images.every(img => selectedSet.value.has(img.src));
+}
+
+function toggleSelectGroup(group: PickerGroup): void {
+  if (!props.multiple || !group.images.length) return;
+  if (isGroupAllSelected(group)) {
+    const rm = new Set(group.images.map(img => img.src));
+    selectedSrcs.value = selectedSrcs.value.filter(s => !rm.has(s));
+  } else {
+    const next = [...selectedSrcs.value];
+    const seen = new Set(next);
+    for (const img of group.images) {
+      if (!seen.has(img.src)) {
+        seen.add(img.src);
+        next.push(img.src);
+      }
+    }
+    selectedSrcs.value = next;
+  }
+}
+
 function pick(img: PickerImage): void {
+  if (props.multiple) {
+    const idx = selectedSrcs.value.indexOf(img.src);
+    if (idx >= 0) {
+      selectedSrcs.value = selectedSrcs.value.filter(s => s !== img.src);
+    } else {
+      selectedSrcs.value = [...selectedSrcs.value, img.src];
+    }
+    return;
+  }
   emit('select', img.src);
+  close();
+}
+
+function confirmMultiple(): void {
+  if (!selectedSrcs.value.length) return;
+  emit('select-multiple', [...selectedSrcs.value]);
   close();
 }
 </script>
@@ -320,7 +370,11 @@ function pick(img: PickerImage): void {
       </div>
 
       <div v-if="!loading && !error && filteredGroups.length" class="cg-meta-bar">
-        <span>共 {{ filteredGroups.length }} 个分组 · {{ totalCount }} 张图片（点击角色卡展开挑选）</span>
+        <span>
+          共 {{ filteredGroups.length }} 个分组 · {{ totalCount }} 张图片（{{
+            multiple ? '点击图片多选，可跨分组连续勾选' : '点击角色卡展开挑选'
+          }}）
+        </span>
       </div>
 
       <div class="cg-scroll">
@@ -343,21 +397,32 @@ function pick(img: PickerImage): void {
             class="cg-group"
             :class="{ 'is-collapsed': !isGroupExpanded(group.folder) }"
           >
-            <button
-              class="cg-fold-trigger"
-              type="button"
-              :aria-expanded="isGroupExpanded(group.folder)"
-              @click="toggleFold(group.folder)"
-            >
-              <Icon
-                name="chevron"
-                :size="13"
-                class="cg-caret"
-                :class="{ 'is-collapsed': !isGroupExpanded(group.folder) }"
-              />
-              <span class="cg-group-name">{{ group.name }}</span>
-              <span class="cg-group-badge">{{ group.images.length }} 张</span>
-            </button>
+            <div class="cg-fold-head">
+              <button
+                class="cg-fold-trigger"
+                type="button"
+                :aria-expanded="isGroupExpanded(group.folder)"
+                @click="toggleFold(group.folder)"
+              >
+                <Icon
+                  name="chevron"
+                  :size="13"
+                  class="cg-caret"
+                  :class="{ 'is-collapsed': !isGroupExpanded(group.folder) }"
+                />
+                <span class="cg-group-name">{{ group.name }}</span>
+                <span class="cg-group-badge">{{ group.images.length }} 张</span>
+              </button>
+              <button
+                v-if="multiple"
+                type="button"
+                class="bbi-btn bbi-btn-sm cg-group-sel-btn"
+                :class="{ 'is-on': isGroupAllSelected(group) }"
+                @click.stop="toggleSelectGroup(group)"
+              >
+                {{ isGroupAllSelected(group) ? '取消本组' : '全选本组' }}
+              </button>
+            </div>
 
             <div class="cg-fold-wrap" :class="{ 'is-collapsed': !isGroupExpanded(group.folder) }">
               <div class="cg-fold-inner">
@@ -367,11 +432,16 @@ function pick(img: PickerImage): void {
                       v-for="img in visibleImagesOf(group)"
                       :key="img.key"
                       class="cg-tile"
+                      :class="{ 'is-selected': multiple && selectedSet.has(img.src) }"
                       type="button"
-                      :title="`选择图片（${img.groupName}）`"
+                      :aria-pressed="multiple ? selectedSet.has(img.src) : undefined"
+                      :title="multiple ? `勾选或取消（${img.groupName}）` : `选择图片（${img.groupName}）`"
                       @click="pick(img)"
                     >
                       <img class="cg-img" :src="img.src" :alt="img.groupName" loading="lazy" />
+                      <span v-if="multiple" class="cg-sel-badge" :class="{ 'is-on': selectedSet.has(img.src) }">
+                        {{ selectionOrderOf(img.src) || '' }}
+                      </span>
                     </button>
                   </div>
                   <div v-if="group.images.length > visibleImagesOf(group).length" class="cg-more-wrap">
@@ -385,6 +455,30 @@ function pick(img: PickerImage): void {
           </section>
         </div>
       </div>
+
+      <footer v-if="multiple" class="cg-multi-foot">
+        <span class="cg-multi-count">
+          {{ selectedSrcs.length ? `已选 ${selectedSrcs.length} 张` : '点击图片勾选（可跨分组）' }}
+        </span>
+        <div class="cg-multi-acts">
+          <button
+            v-if="selectedSrcs.length"
+            type="button"
+            class="bbi-btn bbi-btn-sm"
+            @click="selectedSrcs = []"
+          >
+            清空
+          </button>
+          <button
+            type="button"
+            class="bbi-btn bbi-btn-sm bbi-btn-primary"
+            :disabled="!selectedSrcs.length"
+            @click="confirmMultiple"
+          >
+            导入 ({{ selectedSrcs.length }})
+          </button>
+        </div>
+      </footer>
     </div>
   </ModalMask>
 </template>
@@ -473,8 +567,16 @@ function pick(img: PickerImage): void {
   overflow: hidden;
 }
 
+.cg-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 10px;
+}
+
 .cg-fold-trigger {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -486,6 +588,18 @@ function pick(img: PickerImage): void {
   text-align: left;
   cursor: pointer;
   transition: background var(--bbi-dur) var(--bbi-ease);
+}
+
+.cg-group-sel-btn {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.cg-group-sel-btn.is-on {
+  border-color: var(--bbi-accent);
+  background: var(--bbi-accent-soft);
+  color: var(--bbi-accent);
 }
 
 .cg-fold-trigger:hover {
@@ -572,6 +686,59 @@ function pick(img: PickerImage): void {
   border-color: var(--bbi-accent);
   transform: translateY(-1px);
   box-shadow: 0 6px 16px -10px var(--bbi-overlay);
+}
+
+.cg-tile.is-selected {
+  border-color: var(--bbi-accent);
+  box-shadow: 0 0 0 2px var(--bbi-accent);
+}
+
+.cg-sel-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--bbi-radius-pill);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  background: rgba(15, 23, 42, 0.42);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.cg-sel-badge.is-on {
+  background: var(--bbi-accent);
+  color: var(--bbi-accent-ink);
+  border-color: var(--bbi-surface);
+}
+
+.cg-multi-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--bbi-line);
+}
+
+.cg-multi-count {
+  font-size: 12px;
+  color: var(--bbi-ink-soft);
+  font-weight: 500;
+}
+
+.cg-multi-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .cg-img {

@@ -339,6 +339,31 @@ export function mapSourceToNaiModel(sourceText: string, explicitModel = ''): Nai
   return undefined;
 }
 
+/**
+ * 判断纯文本字符串是否具备 A1111 / WebUI / ComfyUI 生图参数特征：
+ * 严防手机/电脑普通截图的 EXIF 备注（如 `Screenshot`、`oplus_8388608`、`Exif_JPEG_420` 等）被误当成生图提示词。
+ */
+export function looksLikeA1111Parameters(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (/(?:^|\r?\n)\s*Negative prompt\s*:/i.test(trimmed)) return true;
+  const hasSteps = /(?:^|\r?\n|,)\s*Steps\s*:\s*\d+/i.test(trimmed);
+  const hasSecondaryParam =
+    /\b(?:Sampler|CFG scale|Seed|Size|Model|Model hash|Schedule type|Denoising strength|Clip skip|Version)\s*:/i.test(
+      trimmed,
+    );
+  if (hasSteps && hasSecondaryParam) return true;
+  let strongHits = 0;
+  if (/\bCFG scale\s*:\s*[\d.]+/i.test(trimmed)) strongHits += 1;
+  if (/\bSeed\s*:\s*\d+/i.test(trimmed)) strongHits += 1;
+  if (/\bSampler\s*:\s*[^\r\n,]+/i.test(trimmed)) strongHits += 1;
+  if (/\bModel hash\s*:\s*[0-9a-f]{6,}/i.test(trimmed)) strongHits += 1;
+  if (/\bSize\s*:\s*\d+\s*[x×]\s*\d+/i.test(trimmed)) strongHits += 1;
+  if (/\bDenoising strength\s*:\s*[\d.]+/i.test(trimmed)) strongHits += 1;
+  if (/\bClip skip\s*:\s*\d+/i.test(trimmed)) strongHits += 1;
+  return strongHits >= 2;
+}
+
 /** 解析 A1111 / WebUI / Comfy 常见的 `parameters` 多行文本。 */
 export function parseA1111Parameters(raw: string): {
   prompt: string;
@@ -508,8 +533,17 @@ export function extractCandidateFromRawMetadata(
       ? commentObj.v4_negative_prompt.caption
       : {};
 
-  // 按官方格式原样读取：优先 base_caption / prompt / Description（天然不含 char_captions 角色分区）
-  let prompt = asText(v4Pos.base_caption || commentObj.prompt || meta.Description || meta.prompt);
+  // 按官方格式原样读取：优先 base_caption / prompt；meta.Description 仅在确认来自 AI 生图来源（含 Comment JSON 或 NAI/SD 标识）时采信，防普通截图备注误报
+  const aiOriginHint = `${asText(meta.Software)} ${asText(meta.Source)} ${asText(meta.Title)}`;
+  const allowDescriptionFallback =
+    Object.keys(commentObj).length > 0 ||
+    /novelai|stable\s*diffusion|ai\s*generated/i.test(aiOriginHint);
+  let prompt = asText(
+    v4Pos.base_caption ||
+      commentObj.prompt ||
+      (allowDescriptionFallback ? meta.Description : '') ||
+      meta.prompt,
+  );
   let negative = asText(commentObj.uc || commentObj.negative_prompt || v4Neg.base_caption || meta.negative_prompt);
   let sourceSeed = commentObj.seed !== undefined && commentObj.seed !== null ? asText(commentObj.seed) : '';
 
@@ -528,8 +562,8 @@ export function extractCandidateFromRawMetadata(
     height: commentObj.height,
   });
 
-  // 3. 兼容 A1111 / WebUI / 普通 EXIF 纯文本 parameters
-  if (!prompt && typeof meta.parameters === 'string') {
+  // 3. 兼容 A1111 / WebUI / EXIF 纯文本 parameters（严格校验参数特征，避免普通设备备注误报）
+  if (!prompt && typeof meta.parameters === 'string' && looksLikeA1111Parameters(meta.parameters)) {
     const a1111 = parseA1111Parameters(meta.parameters);
     if (a1111) {
       prompt = a1111.prompt;
@@ -593,10 +627,13 @@ function parseExifStringIntoMeta(rawText: string): Record<string, unknown> {
       const obj = JSON.parse(t) as unknown;
       if (isPlainObject(obj)) return obj;
     } catch {
-      /* 按普通文本处理 */
+      /* 按普通文本校验是否属于 A1111 参数 */
     }
   }
-  return { parameters: t };
+  if (looksLikeA1111Parameters(t)) {
+    return { parameters: t };
+  }
+  return {};
 }
 
 /**
@@ -634,7 +671,8 @@ export function parseImageMetadataFromBytes(
   if (isPng) {
     const { metadata } = parsePngTextChunksFromBytes(bytes);
     if (metadata.Comment || metadata.Description || metadata.parameters) {
-      return extractCandidateFromRawMetadata(metadata, fileName, 'PNG 文本块');
+      const cand = extractCandidateFromRawMetadata(metadata, fileName, 'PNG 文本块');
+      if (cand.hasPrompt) return cand;
     }
     const decoded = getDecoded?.() ?? null;
     if (decoded) {

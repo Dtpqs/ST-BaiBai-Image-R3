@@ -70,18 +70,27 @@ import ModalMask from '@/components/ModalMask.vue';
 import { isValidDirectorModeId, listDirectorModeOptions } from '@/autoTag/directorModes';
 import { getContext } from '@/st/context';
 import {
+  activateBonusPlan,
   activateNaiPlan,
+  activatePropCardPlan,
   activateQuickRerollPlan,
+  activeBonusNaiPlan,
+  activePropCardNaiPlan,
   activeQuickRerollPlan,
+  allOtherNaiPlans,
   applyQuickVibeGroupToPlan,
   captureNaiParams,
   clearAllVibesInPlan,
   clearQuickVibeGroupFromPlan,
   ensureArtistTags,
+  ensureBonusPlans,
   ensureDirectorPresets,
+  ensurePropCardPlans,
   ensureQuickRerollPlans,
   ensureQuickVibeGroups,
+  newBonusPlan,
   newNaiQuickVibeGroup,
+  newPropCardPlan,
   newQuickRerollPlan,
   selectNaiArtist,
   setActiveDirectorMode,
@@ -122,7 +131,12 @@ function modelLabel(model: string): string {
  * 方案与接入点共用一个删除确认框(同 ComfyUIPanel):同一时刻只会有一个待删对象。
  * 存 id 而非对象引用——确认前库可能被别处改动,删时按 id 现查。
  */
-type DeleteTarget = { type: 'plan' | 'quickRerollPlan' | 'endpoint'; id: string; name: string };
+type OtherPlanKind = 'quickReroll' | 'bonus' | 'propCard';
+type DeleteTarget = {
+  type: 'plan' | 'quickRerollPlan' | 'bonusPlan' | 'propCardPlan' | 'endpoint';
+  id: string;
+  name: string;
+};
 const pendingDelete = ref<DeleteTarget | null>(null);
 const deleteOpen = computed({
   get: () => !!pendingDelete.value,
@@ -133,6 +147,8 @@ const deleteOpen = computed({
 const DELETE_TITLES: Record<DeleteTarget['type'], string> = {
   plan: '删除出图方案',
   quickRerollPlan: '删除快捷重Roll方案',
+  bonusPlan: '删除画集特典盲盒方案',
+  propCardPlan: '删除剧情道具卡方案',
   endpoint: '删除接入点',
 };
 
@@ -141,7 +157,9 @@ function confirmDelete() {
   pendingDelete.value = null;
   if (!target) return;
   if (target.type === 'plan') removePlan(target.id);
-  else if (target.type === 'quickRerollPlan') removeQuickRerollPlan(target.id);
+  else if (target.type === 'quickRerollPlan') removeOtherPlan('quickReroll', target.id);
+  else if (target.type === 'bonusPlan') removeOtherPlan('bonus', target.id);
+  else if (target.type === 'propCardPlan') removeOtherPlan('propCard', target.id);
   else removeEndpoint(target.id);
 }
 
@@ -151,7 +169,7 @@ function planNames(plans: NaiPlan[]): string {
 
 /** 按**解析后**的引用统计:悬空引用回落到谁,就算谁在用(与出图实际取值同口径)。 */
 function plansUsingEndpoint(id: string): NaiPlan[] {
-  return [...settings.nai.plans, ...ensureQuickRerollPlans()].filter(
+  return [...settings.nai.plans, ...allOtherNaiPlans()].filter(
     p => naiEndpointFor(p).id === id,
   );
 }
@@ -171,81 +189,189 @@ function switchTo(target: { id: string }) {
   activateNaiPlan(target.id);
 }
 
-/* ============ 快捷重Roll方案（仅绑定正文卡片的循环K按钮，绝不影响主出图方案与导演模式） ============ */
+/* ============ 其他方案配置区（快捷重Roll / 画集特典盲盒 / 剧情道具卡，均严格隔离主出图方案与导演模式） ============ */
 
+const otherPlanTab = ref<OtherPlanKind>('quickReroll');
 const quickRerollPlans = computed(() => ensureQuickRerollPlans());
 const activeQuickReroll = computed(() => activeQuickRerollPlan());
+const bonusPlans = computed(() => ensureBonusPlans());
+const activeBonusPlan = computed(() => activeBonusNaiPlan());
+const propCardPlans = computed(() => ensurePropCardPlans());
+const activePropCardPlan = computed(() => activePropCardNaiPlan());
 
-function switchQuickRerollTo(target: { id: string } | null) {
-  if (!target) {
-    activateQuickRerollPlan('');
-    return;
+const OTHER_PLAN_META: Record<
+  OtherPlanKind,
+  {
+    tabLabel: string;
+    groupLabel: string;
+    emptyHint: string;
+    descHint: string;
+    disableBtnLabel: string;
+    disableBtnTitle: string;
+    disabledHint: string;
+    defaultPrefix: string;
+    unnamed: string;
+    editTitle: string;
+    deleteType: 'quickRerollPlan' | 'bonusPlan' | 'propCardPlan';
   }
-  // 再次点击当前已选中的项不取消（由「停用」或单选行清晰控制）；直接切过去即可
-  activateQuickRerollPlan(target.id);
+> = {
+  quickReroll: {
+    tabLabel: '快捷重Roll',
+    groupLabel: '快捷重Roll方案',
+    descHint:
+      '专为正文图片快速换画师串 / 换 Q 版串重 Roll 设计，自动绑定到图片菜单中重绘按钮左侧的「循环 K」按钮。仅影响快捷重Roll，绝不改动上方主出图方案与顶栏导演模式；未启用或清空时自动隐藏该按钮。',
+    emptyHint:
+      '尚未新建快捷重Roll方案。点下方「新建方案」会自动复制当前主方案参数，只需换一条画师串即可一键换串重Roll。',
+    disableBtnLabel: '停用按钮',
+    disableBtnTitle: '停用快捷重Roll（保留方案列表，但正文图片上暂时隐藏循环K按钮）',
+    disabledHint: '已停用 · 点上方任一方案即可启用',
+    defaultPrefix: '快捷重Roll',
+    unnamed: '未命名快捷重Roll方案',
+    editTitle: '编辑快捷重Roll方案',
+    deleteType: 'quickRerollPlan',
+  },
+  bonus: {
+    tabLabel: '画集特典盲盒',
+    groupLabel: '画集特典盲盒方案',
+    descHint:
+      '专为画集特典盲盒配置出图方案（如主线用 V5、盲盒用 4.5 或其他）。启用后自动作用于盲盒出图，不改变主出图方案；未启用时自动跟随主方案。',
+    emptyHint:
+      '尚未新建画集特典盲盒方案（当前默认跟随主出图方案）。点下方「新建方案」即可为盲盒单独配置模型或画师串。',
+    disableBtnLabel: '跟随主方案',
+    disableBtnTitle: '停用专用盲盒方案（保留列表，盲盒出图改回跟随主出图方案）',
+    disabledHint: '当前跟随主方案 · 点上方任一方案即可启用',
+    defaultPrefix: '特典盲盒方案',
+    unnamed: '未命名特典盲盒方案',
+    editTitle: '编辑画集特典盲盒方案',
+    deleteType: 'bonusPlan',
+  },
+  propCard: {
+    tabLabel: '剧情道具卡',
+    groupLabel: '剧情道具卡方案',
+    descHint:
+      '专为剧情道具卡配置出图方案（如主线用 V5、道具卡用 4.5 或其他）。启用后自动作用于道具卡出图，不改变主出图方案；未启用时自动跟随主方案。',
+    emptyHint:
+      '尚未新建剧情道具卡方案（当前默认跟随主出图方案）。点下方「新建方案」即可为道具卡单独配置模型或画师串。',
+    disableBtnLabel: '跟随主方案',
+    disableBtnTitle: '停用专用道具卡方案（保留列表，道具卡出图改回跟随主出图方案）',
+    disabledHint: '当前跟随主方案 · 点上方任一方案即可启用',
+    defaultPrefix: '剧情道具卡方案',
+    unnamed: '未命名剧情道具卡方案',
+    editTitle: '编辑剧情道具卡方案',
+    deleteType: 'propCardPlan',
+  },
+};
+
+function otherPlanListOf(kind: OtherPlanKind): NaiPlan[] {
+  if (kind === 'bonus') return ensureBonusPlans();
+  if (kind === 'propCard') return ensurePropCardPlans();
+  return ensureQuickRerollPlans();
 }
 
-function addQuickRerollPlan() {
-  const list = ensureQuickRerollPlans();
-  const created = newQuickRerollPlan(`快捷重Roll ${list.length + 1}`, active.value);
+function activeOtherPlanOf(kind: OtherPlanKind): NaiPlan | null {
+  if (kind === 'bonus') return activeBonusPlan.value;
+  if (kind === 'propCard') return activePropCardPlan.value;
+  return activeQuickReroll.value;
+}
+
+const currentOtherMeta = computed(() => OTHER_PLAN_META[otherPlanTab.value]);
+const currentOtherPlans = computed(() => {
+  if (otherPlanTab.value === 'bonus') return bonusPlans.value;
+  if (otherPlanTab.value === 'propCard') return propCardPlans.value;
+  return quickRerollPlans.value;
+});
+const currentActiveOtherPlan = computed(() => activeOtherPlanOf(otherPlanTab.value));
+
+function switchOtherPlanTo(kind: OtherPlanKind, target: { id: string } | null) {
+  const id = target ? target.id : '';
+  if (kind === 'bonus') activateBonusPlan(id);
+  else if (kind === 'propCard') activatePropCardPlan(id);
+  else activateQuickRerollPlan(id);
+}
+
+function addOtherPlan(kind: OtherPlanKind) {
+  const list = otherPlanListOf(kind);
+  const meta = OTHER_PLAN_META[kind];
+  const name = `${meta.defaultPrefix} ${list.length + 1}`;
+  const created =
+    kind === 'bonus'
+      ? newBonusPlan(name, active.value)
+      : kind === 'propCard'
+        ? newPropCardPlan(name, active.value)
+        : newQuickRerollPlan(name, active.value);
   list.push(created);
-  // 首次新建或当前未启用时，顺手自动绑定到快捷重Roll按钮，省去再点一次
-  if (!activeQuickReroll.value) {
-    activateQuickRerollPlan(created.id);
+  if (!activeOtherPlanOf(kind)) {
+    switchOtherPlanTo(kind, created);
   }
   openPlan(created);
 }
 
-function duplicateQuickRerollPlan(source: NaiPlan) {
-  const list = ensureQuickRerollPlans();
-  const created = newQuickRerollPlan(`${source.name || '未命名方案'} 副本`, source);
+function duplicateOtherPlan(kind: OtherPlanKind, source: NaiPlan) {
+  const list = otherPlanListOf(kind);
+  const name = `${source.name || '未命名方案'} 副本`;
+  const created =
+    kind === 'bonus'
+      ? newBonusPlan(name, source)
+      : kind === 'propCard'
+        ? newPropCardPlan(name, source)
+        : newQuickRerollPlan(name, source);
   const index = list.findIndex(p => p.id === source.id);
   list.splice(index < 0 ? list.length : index + 1, 0, created);
   openPlan(created);
 }
 
-function askRemoveQuickRerollPlan(target: NaiPlan) {
+function askRemoveOtherPlan(kind: OtherPlanKind, target: NaiPlan) {
+  const meta = OTHER_PLAN_META[kind];
   pendingDelete.value = {
-    type: 'quickRerollPlan',
+    type: meta.deleteType,
     id: target.id,
-    name: target.name || '未命名快捷重Roll方案',
+    name: target.name || meta.unnamed,
   };
 }
 
-function removeQuickRerollPlan(id: string) {
-  const list = ensureQuickRerollPlans();
+function removeOtherPlan(kind: OtherPlanKind, id: string) {
+  const list = otherPlanListOf(kind);
   const index = list.findIndex(p => p.id === id);
   if (index < 0) return;
-  const wasActive = activeQuickReroll.value?.id === id;
+  const wasActive = activeOtherPlanOf(kind)?.id === id;
   list.splice(index, 1);
   if (editingPlanId.value === id) editingPlanId.value = '';
   if (wasActive) {
-    // 删掉的是当前绑定项：还有剩余就顺位接上，删空则自动隐藏卡片上的快捷重Roll按钮
-    settings.nai.activeQuickRerollPlanId = list.length
-      ? list[Math.min(index, list.length - 1)].id
-      : '';
+    const nextId = list.length ? list[Math.min(index, list.length - 1)].id : '';
+    if (kind === 'bonus') settings.nai.activeBonusPlanId = nextId;
+    else if (kind === 'propCard') settings.nai.activePropCardPlanId = nextId;
+    else settings.nai.activeQuickRerollPlanId = nextId;
   }
 }
 
 /**
- * 方案编辑弹窗的对象（主出图方案与快捷重Roll方案共用同一套弹窗）。
+ * 方案编辑弹窗的对象（主出图方案与其他方案配置区全部共用同一套弹窗）。
  * 编辑与「选中出图」脱钩:改哪套就点哪套的 ✎,不必先把它设成当前。
  */
 const editingPlanId = ref('');
-const editingIsQuickReroll = computed(() =>
-  !!editingPlanId.value && ensureQuickRerollPlans().some(p => p.id === editingPlanId.value),
+const editingOtherKind = computed<OtherPlanKind | null>(() => {
+  const id = editingPlanId.value;
+  if (!id) return null;
+  if (ensureQuickRerollPlans().some(p => p.id === id)) return 'quickReroll';
+  if (ensureBonusPlans().some(p => p.id === id)) return 'bonus';
+  if (ensurePropCardPlans().some(p => p.id === id)) return 'propCard';
+  return null;
+});
+const editingIsOtherPlan = computed(() => editingOtherKind.value !== null);
+const editingPlanModalTitle = computed(() =>
+  editingOtherKind.value ? OTHER_PLAN_META[editingOtherKind.value].editTitle : '编辑方案',
 );
 const plan = computed(
   () =>
     settings.nai.plans.find(p => p.id === editingPlanId.value) ??
-    ensureQuickRerollPlans().find(p => p.id === editingPlanId.value) ??
+    allOtherNaiPlans().find(p => p.id === editingPlanId.value) ??
     active.value,
 );
 const planOpen = computed(
   () =>
     !!editingPlanId.value &&
     (settings.nai.plans.some(p => p.id === editingPlanId.value) ||
-      ensureQuickRerollPlans().some(p => p.id === editingPlanId.value)),
+      allOtherNaiPlans().some(p => p.id === editingPlanId.value)),
 );
 
 function openPlan(target: { id: string }) {
@@ -374,7 +500,7 @@ const planArtistBoundMode = computed<string>({
     const artist = planArtist.value;
     if (!artist || planArtistBuiltin.value) return;
     artist.boundDirectorMode = v.trim() || undefined;
-    if (artist.boundDirectorMode && !editingIsQuickReroll.value && plan.value.id === active.value.id) {
+    if (artist.boundDirectorMode && !editingIsOtherPlan.value && plan.value.id === active.value.id) {
       setActiveDirectorMode(artist.boundDirectorMode);
     }
   },
@@ -384,7 +510,7 @@ const planArtistBoundMode = computed<string>({
 const artistSharedWith = computed(() => {
   const a = planArtist.value;
   if (!a) return [];
-  return [...settings.nai.plans, ...ensureQuickRerollPlans()].filter(
+  return [...settings.nai.plans, ...allOtherNaiPlans()].filter(
     p => p.id !== plan.value.id && p.artistId === a.id,
   );
 });
@@ -1180,8 +1306,8 @@ async function removeVibe(vibe: NaiVibe) {
   }
   const index = settings.nai.vibes.indexOf(vibe);
   if (index >= 0) settings.nai.vibes.splice(index, 1);
-  // 各方案（含快捷重Roll方案）的勾选、单独强度与快捷 Vibe 组引用一并清掉,不留指向已删 vibe 的悬空 id
-  for (const p of [...settings.nai.plans, ...ensureQuickRerollPlans()]) {
+  // 各方案（含其他方案配置区全部子方案）的勾选、单独强度与快捷 Vibe 组引用一并清掉,不留指向已删 vibe 的悬空 id
+  for (const p of [...settings.nai.plans, ...allOtherNaiPlans()]) {
     if (p.vibeIds.includes(vibe.id)) p.vibeIds = p.vibeIds.filter(id => id !== vibe.id);
     if (p.vibeStrengths && vibe.id in p.vibeStrengths) delete p.vibeStrengths[vibe.id];
   }
@@ -1420,38 +1546,77 @@ async function executeBackupImport(
         </div>
       </Collapsible>
 
-      <Collapsible title="快捷重Roll方案" :open="false">
+      <Collapsible title="其他方案配置区" :open="false">
+        <div class="ref-hub-tabs other-plan-tabs" role="tablist" aria-label="其他方案用途切换">
+          <button
+            class="ref-hub-tab"
+            :class="{ 'is-on': otherPlanTab === 'quickReroll' }"
+            type="button"
+            role="tab"
+            :aria-selected="otherPlanTab === 'quickReroll'"
+            @click="otherPlanTab = 'quickReroll'"
+          >
+            快捷重Roll<span v-if="activeQuickReroll" class="other-plan-dot" aria-hidden="true"></span>
+          </button>
+          <button
+            class="ref-hub-tab"
+            :class="{ 'is-on': otherPlanTab === 'bonus' }"
+            type="button"
+            role="tab"
+            :aria-selected="otherPlanTab === 'bonus'"
+            @click="otherPlanTab = 'bonus'"
+          >
+            画集特典盲盒<span v-if="activeBonusPlan" class="other-plan-dot" aria-hidden="true"></span>
+          </button>
+          <button
+            class="ref-hub-tab"
+            :class="{ 'is-on': otherPlanTab === 'propCard' }"
+            type="button"
+            role="tab"
+            :aria-selected="otherPlanTab === 'propCard'"
+            @click="otherPlanTab = 'propCard'"
+          >
+            剧情道具卡<span v-if="activePropCardPlan" class="other-plan-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+
         <p class="bbi-field-hint vibe-hint">
-          专为正文图片快速换画师串 / 换 Q 版串重 Roll 设计，自动绑定到图片菜单中重绘按钮左侧的「循环 K」按钮。仅影响快捷重Roll，绝不改动上方主出图方案与顶栏导演模式；未启用或清空时自动隐藏该按钮。
+          {{ currentOtherMeta.descHint }}
         </p>
-        <div v-if="quickRerollPlans.length" class="grp" role="radiogroup" aria-label="快捷重Roll方案">
+
+        <div
+          v-if="currentOtherPlans.length"
+          class="grp"
+          role="radiogroup"
+          :aria-label="currentOtherMeta.groupLabel"
+        >
           <div
-            v-for="p in quickRerollPlans"
+            v-for="p in currentOtherPlans"
             :key="p.id"
             class="grp-item plan-item"
-            :class="{ 'is-on': activeQuickReroll?.id === p.id }"
+            :class="{ 'is-on': currentActiveOtherPlan?.id === p.id }"
           >
             <button
               class="item-main"
               type="button"
               role="radio"
-              :aria-checked="activeQuickReroll?.id === p.id"
+              :aria-checked="currentActiveOtherPlan?.id === p.id"
               :title="
-                activeQuickReroll?.id === p.id
-                  ? '当前绑定到快捷重Roll按钮的方案'
-                  : '改用这套方案绑定快捷重Roll按钮'
+                currentActiveOtherPlan?.id === p.id
+                  ? `当前生效的${currentOtherMeta.groupLabel}`
+                  : `切换为这套${currentOtherMeta.groupLabel}`
               "
-              @click="switchQuickRerollTo(p)"
+              @click="switchOtherPlanTo(otherPlanTab, p)"
             >
               <span class="plan-radio" aria-hidden="true"></span>
-              <span class="item-name">{{ p.name || '未命名快捷重Roll方案' }}</span>
+              <span class="item-name">{{ p.name || currentOtherMeta.unnamed }}</span>
             </button>
             <span class="item-ops">
               <button
                 class="icon-btn"
                 type="button"
-                title="编辑这套快捷重Roll方案"
-                aria-label="编辑这套快捷重Roll方案"
+                :title="`编辑这套${currentOtherMeta.groupLabel}`"
+                :aria-label="`编辑这套${currentOtherMeta.groupLabel}`"
                 @click="openPlan(p)"
               >
                 <Icon name="edit" :size="14" />
@@ -1459,18 +1624,18 @@ async function executeBackupImport(
               <button
                 class="icon-btn"
                 type="button"
-                title="复制这套快捷重Roll方案"
-                aria-label="复制这套快捷重Roll方案"
-                @click="duplicateQuickRerollPlan(p)"
+                :title="`复制这套${currentOtherMeta.groupLabel}`"
+                :aria-label="`复制这套${currentOtherMeta.groupLabel}`"
+                @click="duplicateOtherPlan(otherPlanTab, p)"
               >
                 <Icon name="copy" :size="14" />
               </button>
               <button
                 class="icon-btn is-danger"
                 type="button"
-                title="删除这套快捷重Roll方案"
-                aria-label="删除这套快捷重Roll方案"
-                @click="askRemoveQuickRerollPlan(p)"
+                :title="`删除这套${currentOtherMeta.groupLabel}`"
+                :aria-label="`删除这套${currentOtherMeta.groupLabel}`"
+                @click="askRemoveOtherPlan(otherPlanTab, p)"
               >
                 <Icon name="trash" :size="14" />
               </button>
@@ -1478,25 +1643,25 @@ async function executeBackupImport(
           </div>
         </div>
         <p v-else class="bbi-field-hint">
-          尚未新建快捷重Roll方案。点下方「新建方案」会自动复制当前主方案参数，只需换一条画师串即可一键换串重Roll。
+          {{ currentOtherMeta.emptyHint }}
         </p>
         <div class="list-foot">
-          <button class="bbi-btn bbi-btn-sm" type="button" @click="addQuickRerollPlan">
+          <button class="bbi-btn bbi-btn-sm" type="button" @click="addOtherPlan(otherPlanTab)">
             <Icon name="plus" :size="12" />
             新建方案
           </button>
           <span class="list-foot-spacer"></span>
           <button
-            v-if="activeQuickReroll"
+            v-if="currentActiveOtherPlan"
             class="quiet-btn"
             type="button"
-            title="停用快捷重Roll（保留方案列表，但正文图片上暂时隐藏循环K按钮）"
-            @click="switchQuickRerollTo(null)"
+            :title="currentOtherMeta.disableBtnTitle"
+            @click="switchOtherPlanTo(otherPlanTab, null)"
           >
-            停用按钮
+            {{ currentOtherMeta.disableBtnLabel }}
           </button>
-          <span v-else-if="quickRerollPlans.length" class="bbi-field-hint" style="margin: 0">
-            已停用 · 点上方任一方案即可启用
+          <span v-else-if="currentOtherPlans.length" class="bbi-field-hint" style="margin: 0">
+            {{ currentOtherMeta.disabledHint }}
           </span>
         </div>
       </Collapsible>
@@ -1979,9 +2144,9 @@ async function executeBackupImport(
 
     <!-- ===== 方案编辑弹窗:按「来源 / 画风 / Vibe / 画面 / 采样」分组,改动即时生效 ===== -->
     <ModalMask :open="planOpen" @close="closePlan">
-      <div v-if="planOpen" class="bbi-modal plan-modal" role="dialog" aria-modal="true" :aria-label="editingIsQuickReroll ? '编辑快捷重Roll方案' : '编辑出图方案'">
+      <div v-if="planOpen" class="bbi-modal plan-modal" role="dialog" aria-modal="true" :aria-label="editingPlanModalTitle">
         <header class="bbi-modal-head">
-          <span class="bbi-modal-title">{{ editingIsQuickReroll ? '编辑快捷重Roll方案' : '编辑方案' }}</span>
+          <span class="bbi-modal-title">{{ editingPlanModalTitle }}</span>
           <button class="bbi-icon-mini" type="button" title="关闭" aria-label="关闭" @click="closePlan">
             <Icon name="close" />
           </button>
@@ -3985,6 +4150,37 @@ async function executeBackupImport(
   background: var(--bbi-accent);
   color: var(--bbi-accent-ink);
   font-weight: 500;
+}
+.other-plan-tabs {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.other-plan-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--bbi-accent);
+  vertical-align: middle;
+}
+.ref-hub-tab.is-on .other-plan-dot {
+  background: var(--bbi-accent-ink);
+}
+@media (max-width: 640px) {
+  .other-plan-tabs {
+    border-radius: 14px;
+    gap: 2px;
+  }
+  .other-plan-tabs .ref-hub-tab {
+    font-size: 11.5px;
+    padding: 4px 8px;
+  }
+  .other-plan-tabs .other-plan-dot {
+    width: 5px;
+    height: 5px;
+    margin-left: 4px;
+  }
 }
 
 @media (max-width: 640px) {

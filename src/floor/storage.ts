@@ -85,12 +85,23 @@ export const BBI_IMAGE_EXTRA_KEY = 'bbiImage';
 
 /* —— hash 与命名 —— */
 
+/**
+ * 剥离 `<prop>...</prop>` 实体媒介卡外壳元数据后再计算哈希：
+ * 仅微调卡片文字、版式、材质、边饰、印章或增删外壳时，不改变原图缓存桶，已生成图片绝不失效重画；
+ * 存量无 `<prop>` 标签与普通字符串完全按原文计算，逐位兼容。
+ */
+export function normalizeTagForHash(text: string): string {
+  if (!text.includes('<prop>')) return text;
+  return text.replace(/<prop>[\s\S]*?<\/prop>/gi, '');
+}
+
 /** cyrb53 派生：同步、确定、对聊天级提示词足够分散；输出 14 位 hex。 */
 export function promptHash(text: string): string {
+  const input = normalizeTagForHash(text);
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
     h1 = Math.imul(h1 ^ ch, 2654435761);
     h2 = Math.imul(h2 ^ ch, 1597334677);
   }

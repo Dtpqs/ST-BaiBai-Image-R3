@@ -21,11 +21,20 @@ import {
   resolveCharAnchors,
   type PositionedCharOp,
 } from '@/autoTag/charAnchors';
-import { prepareTargetText } from '@/autoTag/clean';
+import { prepareTargetText, resolveSafeInsertLine } from '@/autoTag/clean';
+import { fetchCharCard, fetchWorldInfo } from '@/autoTag/context';
 import { ensureComicPanelPositiveAnchor } from '@/autoTag/comicStoryboard';
 import { isValidDirectorModeId, listDirectorModeOptions } from '@/autoTag/directorModes';
 import { beginGeneration, clearGeneration, consumeGeneration } from '@/autoTag/generationGate';
-import { autoTagProfile, buildAutoTagMessages, isNaiComicDirectorActive } from '@/autoTag/prompt';
+import {
+  buildSeparatePropMediaMessages,
+  sanitizePropMediaPrompt,
+  type FloorPropTask,
+  type PropCardMeta,
+  type PropPlaceholderBrief,
+} from '@/autoTag/immersiveDirector';
+import { autoTagProfile, buildAutoTagMessages, isNaiComicDirectorActive, type AutoTagProfile } from '@/autoTag/prompt';
+import { shouldRollPropCard } from '@/autoTag/propPromptInjector';
 import { rebaseImagePositions, type RebaseReport } from '@/autoTag/rebase';
 import {
   BBI_IMAGE_EXTRA_KEY,
@@ -50,31 +59,57 @@ import {
   type CharTagEntry,
   type CharTagField,
 } from '@/state/charTags';
-import { injectImageTags, parseComicPlan, parseImagePlan, type ImagePlan } from '@/autoTag/protocol';
+import {
+  injectImageTags,
+  parseComicPlan,
+  parseFallbackPropCardFromRaw,
+  parseImagePlan,
+  parsePropMediaFromRaw,
+  type FallbackPropCardItem,
+  type ImageInsertion,
+  type ImagePlan,
+  type PropMediaItem,
+} from '@/autoTag/protocol';
 import { bakeAppearance, comicAppearance, type ComicLayout } from '@/backends/mossLayout';
+import { templateSupportsNegative } from '@/backends/comfyTemplates';
+import { getWorkflowPlaceholders } from '@/backends/comfyui';
 import {
   clearAutoGenerateForFloor,
   clearAutoGenerateSlot,
   consumeAutoGenerate,
   markForAutoGenerate,
 } from '@/floor/autoGenerate';
+import {
+  ensureBonusCastOrUserFallback,
+  pickBonusCastSubset,
+  resolveBonusChatKey,
+  resolveEffectiveBonusCast,
+} from '@/floor/bonusCastMemory';
+import { beginPropPlan, clearAllPropPlans, endPropPlan } from '@/floor/propPlanState';
 import { applyMessageText, type ApplyMessageResult } from '@/st/messageEdit';
 import { getContext, isAiStoryMessage, type STMessage } from '@/st/context';
 import {
   extractBonusImageTags,
   hasStoryImageTagTrace,
+  IMAGE_TAG_FIND_REGEX,
   imageTagKind,
   parseImageTagContent,
   parseImageTags,
+  parsePropPlaceholders,
   replaceImageTagAt,
   serializeImageTag,
   stripImageTags,
+  stripPropPlaceholderTags,
   type ImageTagContent,
 } from '@/st/imageTagRegex';
 import { hydrateMessage } from '@/floor/hydrate';
 import { remapBonusEntriesSlotSeqs, type BbiImageStore } from '@/floor/storage';
 import {
+  activeComfyPreset,
   DEFAULT_JAILBREAK_PROMPT,
+  effectivePropCardMode,
+  effectivePropCardStylePool,
+  effectivePropCardTiming,
   ensureBonusSettings,
   ensureDirectorPresets,
   ensureSelectDrawSettings,
@@ -244,6 +279,142 @@ function bakeComicAppearance(layout: ComicLayout, entries: CharTagEntry[], unkno
   }
 }
 
+/** 将副 API 产出的实体媒介配图条目完成角色外貌锚定与 Q 版泄漏净化（绝不套用漫画强制分格锚点）。 */
+function finalizePropMediaContent(
+  item: PropMediaItem,
+  prop: PropCardMeta,
+  entries: CharTagEntry[],
+  effectiveOps: PositionedCharOp[],
+  sourceLine: number,
+  profile: AutoTagProfile,
+  lockedNames: ReadonlySet<string>,
+  unknownNames: Set<string>,
+): ImageTagContent {
+  const tagRes = applyPositionedCharRefs(item.tag, entries, effectiveOps, sourceLine, 'tag', lockedNames);
+  for (const n of tagRes.unknown) unknownNames.add(n);
+  const rawTag = tagRes.text || item.tag;
+  const finalTag = sanitizePropMediaPrompt(rawTag, prop, item.characters.length > 0) || rawTag;
+
+  const finalNl =
+    profile.nl && item.nl
+      ? (() => {
+          const nlRes = applyPositionedCharRefs(item.nl, entries, effectiveOps, sourceLine, 'nl', lockedNames);
+          for (const n of nlRes.unknown) unknownNames.add(n);
+          return nlRes.text;
+        })()
+      : '';
+
+  const finalChars = item.characters.map(ch => {
+    const cTag = applyPositionedCharRefs(ch.tag, entries, effectiveOps, sourceLine, 'tag', lockedNames);
+    for (const n of cTag.unknown) unknownNames.add(n);
+    const cNl =
+      profile.nl && ch.nl
+        ? (() => {
+            const r = applyPositionedCharRefs(ch.nl, entries, effectiveOps, sourceLine, 'nl', lockedNames);
+            for (const n of r.unknown) unknownNames.add(n);
+            return r.text;
+          })()
+        : '';
+    return { name: ch.name, tag: cTag.text, nl: cNl };
+  });
+
+  return {
+    tag: finalTag,
+    nl: finalNl,
+    negative: item.negative ?? '',
+    characters: finalChars,
+    size: profile.lockedSize ?? item.size,
+    prop,
+  };
+}
+
+/**
+ * 原位把正文中指定的 `<bbi_prop>` 占位替换为 `<bbi_image>…<prop>…</prop></bbi_image>`，
+ * 并精确算出每张新落位卡片在全文 `<bbi_image>` 序列中的最终 0-based `seq`（便于顺移旧图历史）。
+ */
+function replacePropPlaceholdersPreservingOrder(
+  currentText: string,
+  replacements: ReadonlyArray<{ propIndex: number; serializedTag: string }>,
+): { nextText: string; insertedSeqs: number[] } | null {
+  if (!replacements.length) return null;
+  const propSpans: Array<{ start: number; end: number }> = [];
+  const propRe = /<bbi_prop>[\s\S]+?<\/bbi_prop>/gi;
+  for (let m = propRe.exec(currentText); m; m = propRe.exec(currentText)) {
+    propSpans.push({ start: m.index, end: m.index + m[0].length });
+  }
+  if (!propSpans.length) return null;
+
+  const imageStarts: number[] = [];
+  const imgRe = /<bbi_image>[\s\S]+?<\/bbi_image>/gi;
+  for (let m = imgRe.exec(currentText); m; m = imgRe.exec(currentText)) {
+    imageStarts.push(m.index);
+  }
+
+  const byIndex = new Map<number, string>();
+  for (const r of replacements) {
+    if (Number.isInteger(r.propIndex) && r.propIndex >= 0 && r.propIndex < propSpans.length) {
+      byIndex.set(r.propIndex, r.serializedTag);
+    }
+  }
+  const ordered = [...byIndex.entries()].sort((a, b) => a[0] - b[0]);
+  if (!ordered.length) return null;
+
+  let nextText = '';
+  let cursor = 0;
+  const insertedSeqs: number[] = [];
+  ordered.forEach(([propIndex, serializedTag], idx) => {
+    const span = propSpans[propIndex];
+    const beforeExisting = imageStarts.filter(pos => pos < span.start).length;
+    insertedSeqs.push(beforeExisting + idx);
+    nextText += currentText.slice(cursor, span.start) + serializedTag;
+    cursor = span.end;
+  });
+  nextText += currentText.slice(cursor);
+  return { nextText, insertedSeqs };
+}
+
+/** 独立轮次兜底补位：在保留楼层全部既有 `<bbi_image>` 的前提下，于指定段落行尾插入实体媒介卡。 */
+function injectFallbackPropPreservingExisting(
+  currentText: string,
+  sourceLine: number,
+  serializedTag: string,
+): { nextText: string; insertSeq: number } {
+  const lines: Array<{ text: string; eol: string; end: number }> = [];
+  const nlRe = /\r\n|\n|\r/g;
+  let start = 0;
+  for (let m = nlRe.exec(currentText); m; m = nlRe.exec(currentText)) {
+    lines.push({ text: currentText.slice(start, m.index), eol: m[0], end: m.index });
+    start = m.index + m[0].length;
+  }
+  lines.push({ text: currentText.slice(start), eol: '', end: currentText.length });
+
+  let targetLine = Math.min(lines.length - 1, Math.max(0, sourceLine));
+  targetLine = resolveSafeInsertLine(currentText, targetLine);
+  while (
+    targetLine + 1 < lines.length &&
+    /^\s*<bbi_image>[\s\S]+?<\/bbi_image>\s*$/i.test(lines[targetLine + 1].text)
+  ) {
+    targetLine += 1;
+  }
+  const prefix = currentText.slice(0, lines[targetLine].end);
+  const insertSeq = (prefix.match(IMAGE_TAG_FIND_REGEX) ?? []).length;
+  const eol = lines[targetLine].eol || lines.find(l => l.eol)?.eol || '\n';
+  const nextText = `${prefix}${eol}${serializedTag}${currentText.slice(lines[targetLine].end)}`;
+  return { nextText, insertSeq };
+}
+
+function activeComfySupportsNegative(): boolean {
+  if (settings.defaultBackend !== 'comfyui') return false;
+  const preset = activeComfyPreset();
+  if (preset.mode === 'simple') return templateSupportsNegative(preset.simple.template);
+  if (!preset.workflow.trim()) return false;
+  try {
+    return getWorkflowPlaceholders(preset.workflow).includes('negative_prompt');
+  } catch {
+    return false;
+  }
+}
+
 async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> {
   const context = getContext();
   diagnostic('runForFloor:enter', {
@@ -374,6 +545,8 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
   const controller = new AbortController();
   running.set(runKey, controller);
   activeTasks.set(runKey, { id: runKey, floor, kind: 'tag' });
+  const markSwipeId = message.swipe_id ?? 0;
+  let startedPropPlan = false;
 
   try {
     const memory = readBookMemory(floor, context.chat[floor]?.mes ?? '', context.name1);
@@ -410,6 +583,37 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       ? profile.naiCharPrompts && slotDirectorModeId === 'comic'
       : isNaiComicDirectorActive();
 
+    // 剧情道具卡判定（全导演模式通用，仅跳过 ComfyUI 整楼漫画方案与单槽重写，对主线正文严格零注入）：
+    // 1) 若历史楼层留有存量 <bbi_prop> 占位卡，仍向下兼容原地配图；
+    // 2) 开启「每楼必出」或「随机出现」(前端 CSPRNG 50%) 命中时，由写 tag API 同轮或独立轮次生成道具卡。
+    const parsedPlaceholders = !slot && !profile.comic ? parsePropPlaceholders(rawSource) : [];
+    const validPlaceholders: PropPlaceholderBrief[] = [];
+    parsedPlaceholders.forEach((entry, index) => {
+      if (entry) validPlaceholders.push({ index, prop: entry.prop, scene: entry.scene });
+    });
+    const propMode = effectivePropCardMode();
+    const propTiming = effectivePropCardTiming();
+    const needsFallbackProp =
+      !slot &&
+      !profile.comic &&
+      validPlaceholders.length === 0 &&
+      shouldRollPropCard(propMode);
+    const floorPropTask: FloorPropTask | null =
+      !slot && !profile.comic
+        ? validPlaceholders.length > 0
+          ? { kind: 'pair_placeholders', placeholders: validPlaceholders }
+          : needsFallbackProp
+            ? { kind: 'fallback_create' }
+            : null
+        : null;
+    const sameRoundProp = Boolean(floorPropTask && propTiming !== 'separate');
+    const separateRoundProp = Boolean(floorPropTask && propTiming === 'separate');
+
+    if (sameRoundProp && validPlaceholders.length > 0) {
+      beginPropPlan(chatId, floor, markSwipeId);
+      startedPropPlan = true;
+    }
+
     // 画集特典盲盒自动判定（仅非单槽重写路径）：前端先按设定张数抽签，自动避开近期已抽与近 2 楼已出现的特典，防重不卡顿
     const bonusCfg = ensureBonusSettings();
     const triggerAutoBonus = !slot && shouldTriggerAutoBonus(bonusCfg);
@@ -439,11 +643,26 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     const baseTaskNote = slot
       ? buildSlotTaskNote(rawSource, slot.seq, undefined, slot.instruction ?? '', slotDirectorModeLabel)
       : '';
+    const bonusChatKey = resolveBonusChatKey(context);
+    const sameRoundBonusCast: BonusCastMember[] =
+      sameRoundBonus && bonusCfg.castMode === 'manual'
+        ? pickBonusCastSubset(
+            resolveEffectiveBonusCast({
+              chatKey: bonusChatKey,
+              libraryCast: extractBonusCastFromEntries(entriesBefore),
+              charName: context.name2,
+              userName: context.name1,
+            }).cast,
+            bonusCfg.manualCastPick,
+            { chatKey: bonusChatKey },
+          )
+        : [];
     const sameRoundTaskNote = sameRoundBonus
       ? buildSameRoundBonusInstruction(rolledAutoBonus, {
           nlOn: profile.nl,
           naiCharPrompts: profile.naiCharPrompts,
           cfg: bonusCfg,
+          cast: sameRoundBonusCast.length ? sameRoundBonusCast : undefined,
           comicDirectorActive: comicDirectorSnapshot,
         })
       : '';
@@ -458,6 +677,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       anchors.text,
       combinedTaskNote,
       profile,
+      sameRoundProp ? floorPropTask : null,
     );
     const channel = getTagGenChannel();
     // 失败重试:请求异常与「返回无法解析/校验不通过」都视为可重试的异常(后者常见于模型没遵守协议);
@@ -467,6 +687,8 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     const retries = Math.max(0, Math.floor(Number(settings.autoTag.retryCount) || 0));
     let plan: ImagePlan | null = null;
     let sameRoundBonusCards: ParsedBonusCard[] = [];
+    let sameRoundPropMedia: PropMediaItem[] = [];
+    let sameRoundFallbackProp: FallbackPropCardItem | null = null;
     let lastError = '';
     for (let attempt = 0; attempt <= retries && !plan; attempt++) {
       if (controller.signal.aborted) {
@@ -476,7 +698,12 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       try {
         // parsed 用对象壳装着:validate 闭包写入,await 之后读取——请求成功 + 验收通过才非空。
         // (直接 let 会被 TS 收窄成 null:闭包内的赋值控制流分析看不见。)
-        const parsed: { plan: ImagePlan | null; bonusCards: ParsedBonusCard[] } = { plan: null, bonusCards: [] };
+        const parsed: {
+          plan: ImagePlan | null;
+          bonusCards: ParsedBonusCard[];
+          propMedia: PropMediaItem[];
+          fallbackProp: FallbackPropCardItem | null;
+        } = { plan: null, bonusCards: [], propMedia: [], fallbackProp: null };
         const validate = (raw: string) => {
           // 漫画不受张数上下限约束(页数由 AI 按内容定),只要求至少一页
           const candidate = profile.comic
@@ -505,9 +732,25 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
               strict: false,
               lockedSize: profile.lockedSize,
               nlOn: profile.nl,
+              castNames: sameRoundBonusCast.length ? sameRoundBonusCast.map(c => c.name) : undefined,
               cfg: bonusCfg,
               stripLeakedComicTags: comicDirectorSnapshot,
             });
+          }
+          if (sameRoundProp && floorPropTask) {
+            if (floorPropTask.kind === 'pair_placeholders') {
+              parsed.propMedia = parsePropMediaFromRaw(raw, floorPropTask.placeholders.length, {
+                strict: false,
+                lockedSize: profile.lockedSize,
+                nlOn: profile.nl,
+              });
+            } else {
+              parsed.fallbackProp = parseFallbackPropCardFromRaw(raw, preparedTarget.segments, {
+                strict: false,
+                lockedSize: profile.lockedSize,
+                nlOn: profile.nl,
+              });
+            }
           }
         };
         // 有重试时给 source 带上第几次,历史里两条记录一眼看出是重试关系
@@ -535,6 +778,8 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
         }
         plan = parsed.plan;
         sameRoundBonusCards = parsed.bonusCards;
+        sameRoundPropMedia = parsed.propMedia;
+        sameRoundFallbackProp = parsed.fallbackProp;
       } catch (error) {
         if (controller.signal.aborted) {
           processed.delete(identity);
@@ -593,8 +838,8 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
         lockedNames,
       );
       if (tagRes.text) image.tag = tagRes.text;
-      // 仅当本次生成运行于 [漫画分镜] 模式时，代码层兜底确保 Base.tag 最前端具备高权重分格硬锚点（其他模式 100% 不碰）
-      if (comicDirectorSnapshot) {
+      // 仅当本次生成运行于 [漫画分镜] 模式且非实体媒介卡时，兜底确保 Base.tag 具备分格锚点（实体卡按自身提示词自由决定单幅或多格）
+      if (comicDirectorSnapshot && !image.prop) {
         image.tag = ensureComicPanelPositiveAnchor(image.tag);
       }
       if (image.nl) {
@@ -635,6 +880,54 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       }
       for (const n of tagRes.unknown) unknownNames.add(n);
     }
+
+    // 处理同轮实体媒介卡（原地占位配图 或 顶层兜底补位），保留主 API 原样卡面且绝不混入漫画强制分格
+    const sameRoundPropReplacements: Array<{ propIndex: number; serializedTag: string }> = [];
+    if (sameRoundProp && floorPropTask?.kind === 'pair_placeholders' && sameRoundPropMedia.length) {
+      const pairCount = Math.min(floorPropTask.placeholders.length, sameRoundPropMedia.length);
+      for (let i = 0; i < pairCount; i++) {
+        const targetPlaceholder = floorPropTask.placeholders[i];
+        const content = finalizePropMediaContent(
+          sameRoundPropMedia[i],
+          targetPlaceholder.prop,
+          anchors.entries,
+          effectiveOps,
+          preparedTarget.segments[preparedTarget.segments.length - 1]?.sourceLine ?? 0,
+          profile,
+          lockedNames,
+          unknownNames,
+        );
+        sameRoundPropReplacements.push({
+          propIndex: targetPlaceholder.index,
+          serializedTag: serializeImageTag(content),
+        });
+      }
+    }
+
+    let sameRoundFallbackInsertion: ImageInsertion | null = null;
+    if (sameRoundProp && floorPropTask?.kind === 'fallback_create' && sameRoundFallbackProp) {
+      const content = finalizePropMediaContent(
+        sameRoundFallbackProp,
+        sameRoundFallbackProp.prop,
+        anchors.entries,
+        effectiveOps,
+        sameRoundFallbackProp.sourceLine,
+        profile,
+        lockedNames,
+        unknownNames,
+      );
+      sameRoundFallbackInsertion = {
+        position: sameRoundFallbackProp.position,
+        sourceLine: sameRoundFallbackProp.sourceLine,
+        tag: content.tag,
+        nl: content.nl,
+        negative: content.negative,
+        characters: content.characters,
+        size: content.size,
+        prop: content.prop,
+      };
+    }
+
     if (unknownNames.size) {
       // 模型认为这是角色、却没给它建档 —— 该角色在图里将完全没有外貌。
       // 这是漏建档唯一的确定性信号,藏进控制台等于没有,必须让用户看见。
@@ -648,11 +941,16 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       toastr.info('模型没有给出新的提示词，本张保持原样', '柏宝绘');
       return;
     }
-    // 没有图片、没有特典、没有角色变化、也没有旧楼层变化要清理时,保持原来的无写入早退。
-    const totalNewCards = plan.images.length + sameRoundBonusCards.length;
+    const sameRoundPropCount =
+      sameRoundPropReplacements.length + (sameRoundFallbackInsertion ? 1 : 0);
+    // 没有图片、没有实体卡、没有特典、没有角色变化、也没有旧楼层变化要清理时,保持原来的无写入早退。
+    const totalNewCards = plan.images.length + sameRoundPropCount + sameRoundBonusCards.length;
     if (!totalNewCards && !floorOps.length && !previousDelta) {
       if (opts.manual) toastr.info('模型认为本楼没有值得插图的画面', '柏宝绘');
       else console.debug(`[柏宝绘] 第 ${floor} 楼无需插图`);
+      if (separateRoundProp) {
+        void requestFloorPropMedia(floor, { fallbackCreate: needsFallbackProp, auto: !opts.manual });
+      }
       if (separateRoundBonus) {
         void requestFloorBonus(floor, { presets: rolledAutoBonus, auto: true });
       }
@@ -663,10 +961,9 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     // (见 floor/autoGenerate.ts);写回失败则撤销标记。
     // 单槽重写是用户在卡片上的显式意图(同提示词编辑弹窗的「应用并重新生成」),
     // 不受 autoTag.autoGenerate 开关约束,一律 force 出图。
-    const markSwipeId = message.swipe_id ?? 0;
     const marked = totalNewCards > 0 && (settings.autoTag.autoGenerate || !!slot);
     const markedSeqs: number[] = [];
-    const applyAutoMarkSeqs = (preservedBonusCount: number) => {
+    const applyAutoMarkSeqs = (storyAndPropCount: number, preservedBonusCount: number) => {
       if (!marked) return;
       for (const prev of markedSeqs) {
         clearAutoGenerateSlot(chatId, floor, markSwipeId, prev);
@@ -684,27 +981,29 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
         markedSeqs.push(slot.seq);
         return;
       }
-      // 新正文图排在 0..plan.images.length-1，保留的旧盲盒排在中间不打标，
-      // 本轮同轮新出的特典排在最后（plan.images.length + preservedBonusCount 起）
-      for (let seq = 0; seq < plan.images.length; seq++) {
+      // 新正文图 + 原地合体的实体媒介卡排在 0..storyAndPropCount-1，保留的旧盲盒排在中间不打标，
+      // 本轮同轮新出的特典排在最后（storyAndPropCount + preservedBonusCount 起）
+      for (let seq = 0; seq < storyAndPropCount; seq++) {
         markForAutoGenerate(chatId, floor, markSwipeId, seq);
         markedSeqs.push(seq);
       }
-      const newBonusStart = plan.images.length + preservedBonusCount;
+      const newBonusStart = storyAndPropCount + preservedBonusCount;
       for (let i = 0; i < sameRoundBonusCards.length; i++) {
         const seq = newBonusStart + i;
         markForAutoGenerate(chatId, floor, markSwipeId, seq);
         markedSeqs.push(seq);
       }
     };
+    const initialStoryAndPropCount = plan.images.length + sameRoundPropCount;
     const initialPreservedCount = slot ? 0 : extractBonusImageTags(message.mes ?? '').length;
-    applyAutoMarkSeqs(initialPreservedCount);
+    applyAutoMarkSeqs(initialStoryAndPropCount, initialPreservedCount);
 
     // 正文在 buildNext 里基于「落盘那一刻的真实正文」现算:分析期间别的插件对正文的修改
     // (翻译/润色/追加状态栏/改写句子)与用户已开启的画集特典盲盒全部保留,
-    // 正文 tag 按叙事行重新定位后照常注入,原有盲盒稳稳拼回楼底并同步顺移其图片 slotSeq。
+    // 正文 tag 按叙事行重新定位后照常注入,原地实体媒介占位就地合体,原有盲盒稳稳拼回楼底并同步顺移其图片 slotSeq。
     let rebaseNote = '';
     let preservedBonusTagsSnapshot: string[] = [];
+    let finalStoryAndPropCount = initialStoryAndPropCount;
     const result = await applyMessageText(
       floor,
       currentText => {
@@ -722,23 +1021,35 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
         // 完整捞出本楼所有已有的画集特典盲盒，确保无论是先开盒再生正文还是重生成正文，绝不误删盲盒
         const preservedBonusTags = extractBonusImageTags(currentText);
         preservedBonusTagsSnapshot = preservedBonusTags;
-        if (preservedBonusTags.length !== initialPreservedCount) {
-          applyAutoMarkSeqs(preservedBonusTags.length);
-        }
 
         const base = stripImageTags(currentText);
         let nextText = base;
-        if (plan.images.length) {
+        const storyImagesToInject = sameRoundFallbackInsertion
+          ? [...plan.images, sameRoundFallbackInsertion]
+          : plan.images;
+        if (storyImagesToInject.length) {
           const rebased = rebaseImagePositions(
             base,
             preparedTarget.segments,
-            plan.images,
+            storyImagesToInject,
             settings.excludes.customStripTags,
           );
           if (!rebased) return null;
           rebaseNote = describeRebase(rebased.report);
           nextText = injectImageTags(base, rebased.images);
         }
+        if (sameRoundPropReplacements.length) {
+          const merged = replacePropPlaceholdersPreservingOrder(nextText, sameRoundPropReplacements);
+          if (merged) nextText = merged.nextText;
+        }
+        finalStoryAndPropCount = parseImageTags(nextText).length;
+        if (
+          finalStoryAndPropCount !== initialStoryAndPropCount ||
+          preservedBonusTags.length !== initialPreservedCount
+        ) {
+          applyAutoMarkSeqs(finalStoryAndPropCount, preservedBonusTags.length);
+        }
+
         const allBonusTags = [
           ...preservedBonusTags,
           ...sameRoundBonusCards.map(card => serializeImageTag(card)),
@@ -767,7 +1078,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
                 curStore,
                 markSwipeId,
                 preservedBonusTagsSnapshot,
-                plan.images.length,
+                finalStoryAndPropCount,
               );
               if (remapped && remapped !== curStore) {
                 updates.push({ key: BBI_IMAGE_EXTRA_KEY, value: remapped });
@@ -783,18 +1094,24 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
       }
       recomputeCharTags();
       if (rebaseNote) console.info(`[柏宝绘] 第 ${floor} 楼 tag 位置重定位:${rebaseNote}`);
-      if (plan.images.length || sameRoundBonusCards.length) {
+      if (plan.images.length || sameRoundPropCount || sameRoundBonusCards.length) {
+        const propSuffix = sameRoundPropCount ? ` + ${sameRoundPropCount} 张剧情道具卡` : '';
         const bonusSuffix = sameRoundBonusCards.length ? ` + ${sameRoundBonusCards.length} 张画集特典` : '';
-        toastr.success(
-          profile.comic
-            ? `已在第 ${floor} 楼插入 ${plan.images.length} 页漫画分镜${bonusSuffix}`
-            : `已在第 ${floor} 楼插入 ${plan.images.length} 个生图 tag${bonusSuffix}`,
-          '柏宝绘',
-        );
+        const summary = profile.comic
+          ? `已在第 ${floor} 楼插入 ${plan.images.length} 页漫画分镜${bonusSuffix}`
+          : plan.images.length > 0
+            ? `已在第 ${floor} 楼插入 ${plan.images.length} 个生图 tag${propSuffix}${bonusSuffix}`
+            : sameRoundPropCount > 0
+              ? `已在第 ${floor} 楼完成 ${sameRoundPropCount} 张剧情道具卡配图${bonusSuffix}`
+              : `已在第 ${floor} 楼插入 ${sameRoundBonusCards.length} 张画集特典`;
+        toastr.success(summary, '柏宝绘');
       } else if (opts.manual) {
         toastr.info('模型认为本楼没有值得插图的画面', '柏宝绘');
       } else {
         console.debug(`[柏宝绘] 第 ${floor} 楼无需插图`);
+      }
+      if (separateRoundProp) {
+        void requestFloorPropMedia(floor, { fallbackCreate: needsFallbackProp, auto: !opts.manual });
       }
       if (separateRoundBonus) {
         void requestFloorBonus(floor, { presets: rolledAutoBonus, auto: true });
@@ -827,6 +1144,9 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
     console.error(`[柏宝绘] 第 ${floor} 楼自动生成 tag 失败`, error);
     toastr.error(message, '柏宝绘自动 tag 失败');
   } finally {
+    if (startedPropPlan) {
+      endPropPlan(chatId, floor, markSwipeId);
+    }
     if (running.get(runKey) === controller) {
       running.delete(runKey);
       activeTasks.delete(runKey);
@@ -837,6 +1157,7 @@ async function runForFloor(floor: number, opts: RunOptions = {}): Promise<void> 
 function cancelAll(): void {
   diagnostic('cancelAll', { scheduled: scheduled.size, running: running.size });
   clearGeneration();
+  clearAllPropPlans();
   for (const timer of scheduled) clearTimeout(timer);
   scheduled.clear();
   for (const controller of running.values()) controller.abort();
@@ -1023,7 +1344,7 @@ export async function rewriteSlotTagDraft(
 
   const tagRes = applyPositionedCharRefs(image.tag, anchors.entries, [], image.sourceLine, 'tag', lockedNames);
   const rawTagOut = tagRes.text || image.tag;
-  const finalTag = effectiveIsComicDirector ? ensureComicPanelPositiveAnchor(rawTagOut) : rawTagOut;
+  const finalTag = effectiveIsComicDirector && !image.prop ? ensureComicPanelPositiveAnchor(rawTagOut) : rawTagOut;
   const finalNl = image.nl
     ? applyPositionedCharRefs(image.nl, anchors.entries, [], image.sourceLine, 'nl', lockedNames).text
     : '';
@@ -1035,6 +1356,7 @@ export async function rewriteSlotTagDraft(
       : '',
   }));
 
+  const resolvedProp = image.prop ?? origParsed.prop ?? null;
   return {
     tag: finalTag,
     nl: finalNl,
@@ -1042,6 +1364,7 @@ export async function rewriteSlotTagDraft(
     characters: finalChars,
     size: image.size,
     ...(origParsed.bonus ? { bonus: origParsed.bonus } : {}),
+    ...(resolvedProp ? { prop: resolvedProp } : {}),
   };
 }
 
@@ -1221,9 +1544,10 @@ export async function generateSelectionTagDrafts(
       lockedNames,
     );
     const rawFinalTag = tagRes.text || image.tag;
-    const finalTag = comicDirectorSnapshot
-      ? ensureComicPanelPositiveAnchor(rawFinalTag)
-      : rawFinalTag;
+    const finalTag =
+      comicDirectorSnapshot && !image.prop
+        ? ensureComicPanelPositiveAnchor(rawFinalTag)
+        : rawFinalTag;
     const finalNl = image.nl
       ? applyPositionedCharRefs(
           image.nl,
@@ -1467,10 +1791,24 @@ export async function requestFloorBonus(
   const rawMes = message.mes ?? '';
   const cleanedStory = stripImageTags(rawMes).trim();
   const entries = charTagsBeforeFloor(floor + 1);
-  const cast: BonusCastMember[] =
-    opts.castMembers !== undefined
-      ? opts.castMembers
-      : extractBonusCastFromEntries(entries);
+  const libraryCast = extractBonusCastFromEntries(entries);
+  const bonusChatKey = resolveBonusChatKey(context);
+  const hasExplicitManualCast = opts.castMembers !== undefined;
+  const strictCastWhitelist = hasExplicitManualCast || bonusCfg.castMode === 'manual';
+  const cast: BonusCastMember[] = hasExplicitManualCast
+    ? ensureBonusCastOrUserFallback(opts.castMembers!, libraryCast, context.name1).cast
+    : bonusCfg.castMode === 'manual'
+      ? pickBonusCastSubset(
+          resolveEffectiveBonusCast({
+            chatKey: bonusChatKey,
+            libraryCast,
+            charName: context.name2,
+            userName: context.name1,
+          }).cast,
+          bonusCfg.manualCastPick,
+          { chatKey: bonusChatKey },
+        )
+      : libraryCast;
 
   const profile = autoTagProfile();
   const jailbreak = (settings.autoTag.prompts?.jailbreak ?? '').trim() || DEFAULT_JAILBREAK_PROMPT;
@@ -1479,6 +1817,7 @@ export async function requestFloorBonus(
     cast,
     storyExcerpt: cleanedStory,
     useStoryMood: opts.useStoryMood ?? true,
+    strictCastWhitelist,
     nlOn: profile.nl,
     naiCharPrompts: profile.naiCharPrompts,
     lockedSize: profile.lockedSize,
@@ -1504,7 +1843,7 @@ export async function requestFloorBonus(
             strict: true,
             lockedSize: profile.lockedSize,
             nlOn: profile.nl,
-            castNames: cast.map(c => c.name),
+            castNames: strictCastWhitelist ? cast.map(c => c.name) : undefined,
             cfg: bonusCfg,
           });
         };
@@ -1564,6 +1903,300 @@ export async function requestFloorBonus(
   }
   if (!opts.auto) {
     toastr.warning(ABANDON_REASON[result] ?? '画集特典未能写入本楼', '画集特典');
+  }
+  return false;
+}
+
+export interface FloorPropMediaOptions {
+  /** 指定只为第 propIndex 张 `<bbi_prop>` 占位卡配图；不传则一次性配完本楼全部占位卡。 */
+  propIndex?: number;
+  /** 本楼没有 `<bbi_prop>` 占位卡时，是否由独立副 API 补造 1 张实体媒介卡并插在对应段落后。 */
+  fallbackCreate?: boolean;
+  /** true = 占位卡按钮手动点击（无论自动出图开关是否打开，均立即出图并给清晰反馈）。 */
+  manual?: boolean;
+  /** true = 后台独立轮次自动触发（静默处理失败，避免打断阅读）。 */
+  auto?: boolean;
+}
+
+/**
+ * 独立轮次为指定楼层的实体媒介卡配图并原地合体（供「独立轮次」模式与占位卡手动点击共用）：
+ * - 完整保留同楼全部已有 `<bbi_image>`（含正文图与画集特典），精确顺移其 `slotSeq` 历史指针，绝不掉图；
+ * - 独立请求与正文导演模式零耦合，不会把漫画 Q 版或嬷系锁脸串进实体媒介卡。
+ */
+export async function requestFloorPropMedia(
+  floor: number,
+  opts: FloorPropMediaOptions = {},
+): Promise<boolean> {
+  const context = getContext();
+  const message = context?.chat?.[floor];
+  const chatId = context?.getCurrentChatId?.() ?? '';
+  if (!context || !message || !chatId || !settings.enabled) {
+    if (opts.manual) toastr.warning('找不到当前楼层，无法为剧情道具卡配图', '柏宝绘');
+    return false;
+  }
+
+  const profile = autoTagProfile();
+  if (profile.comic) {
+    if (opts.manual) toastr.warning('ComfyUI 整楼漫画方案暂不支持剧情道具卡配图', '柏宝绘');
+    return false;
+  }
+
+  const rawMes = message.mes ?? '';
+  const allPlaceholders = parsePropPlaceholders(rawMes);
+  const targets: PropPlaceholderBrief[] = [];
+  if (opts.propIndex !== undefined) {
+    const picked = allPlaceholders[opts.propIndex];
+    if (picked) targets.push({ index: opts.propIndex, prop: picked.prop, scene: picked.scene });
+  } else {
+    allPlaceholders.forEach((entry, index) => {
+      if (entry) targets.push({ index, prop: entry.prop, scene: entry.scene });
+    });
+  }
+
+  const cleanNoImages = stripImageTags(rawMes);
+  const preparedTarget = prepareTargetText(cleanNoImages, settings.excludes.customStripTags);
+  let task: FloorPropTask | null = null;
+  if (targets.length > 0) {
+    task = { kind: 'pair_placeholders', placeholders: targets };
+  } else if (opts.fallbackCreate && preparedTarget.segments.length > 0) {
+    task = { kind: 'fallback_create' };
+  }
+  if (!task) {
+    if (opts.manual) toastr.info('当前楼层没有待配图的剧情道具占位卡', '柏宝绘');
+    return false;
+  }
+
+  const swipeId = activeSwipeId(message);
+  const markSwipeId = message.swipe_id ?? 0;
+  const entries = charTagsBeforeFloor(floor + 1);
+  const lockedNames = lockedCharTagNames();
+  const anchors = resolveCharAnchors(entries, lockedNames);
+  const jailbreak = (settings.autoTag.prompts?.jailbreak ?? '').trim() || DEFAULT_JAILBREAK_PROMPT;
+  const storyExcerpt =
+    task.kind === 'pair_placeholders'
+      ? stripPropPlaceholderTags(cleanNoImages).trim()
+      : preparedTarget.promptText;
+  const propStylePool = effectivePropCardStylePool();
+  const recentPropRaw: string[] = [];
+  const worldEraTexts: string[] = [];
+  if (task.kind === 'fallback_create') {
+    for (let f = floor - 1; f >= 0 && recentPropRaw.length < 10; f -= 1) {
+      const m = context.chat[f];
+      if (isAiStoryMessage(m) && m.mes) recentPropRaw.push(m.mes);
+    }
+    if (propStylePool === 'auto') {
+      const card = fetchCharCard(context);
+      if (card) worldEraTexts.push(card);
+      const wi = await fetchWorldInfo(context.chat, [floor], context.name1, context.name2).catch(() => '');
+      if (wi) worldEraTexts.push(wi);
+    }
+  }
+  const messages = buildSeparatePropMediaMessages({
+    jailbreak,
+    storyExcerpt,
+    libraryText: anchors.text ?? '',
+    task,
+    nlOn: profile.nl,
+    naiCharPrompts: profile.naiCharPrompts,
+    lockedSize: profile.lockedSize,
+    negativeOn: activeComfySupportsNegative(),
+    recentRawMessages: recentPropRaw,
+    stylePool: propStylePool,
+    worldTexts: worldEraTexts,
+  });
+
+  const channel = getTagGenChannel();
+  const retries = Math.min(2, Math.max(0, Math.floor(Number(settings.autoTag.retryCount) || 0)));
+  const taskId = `prop:${chatId}:${floor}:${++bonusTaskSeq}`;
+  activeTasks.set(taskId, { id: taskId, floor, kind: 'tag' });
+  beginPropPlan(chatId, floor, markSwipeId);
+
+  let pairedItems: PropMediaItem[] = [];
+  let fallbackItem: FallbackPropCardItem | null = null;
+  let lastErr = '';
+
+  try {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const box: { items: PropMediaItem[]; fallback: FallbackPropCardItem | null } = {
+          items: [],
+          fallback: null,
+        };
+        const validate = (raw: string) => {
+          if (task!.kind === 'pair_placeholders') {
+            box.items = parsePropMediaFromRaw(raw, task!.placeholders.length, {
+              strict: true,
+              lockedSize: profile.lockedSize,
+              nlOn: profile.nl,
+            });
+          } else {
+            box.fallback = parseFallbackPropCardFromRaw(raw, preparedTarget.segments, {
+              strict: true,
+              lockedSize: profile.lockedSize,
+              nlOn: profile.nl,
+            });
+          }
+        };
+        const source = `剧情道具卡配图(第 ${floor} 楼${attempt > 0 ? ` · 重试 ${attempt}` : ''})`;
+        if (channel) {
+          await requestCompletion(channel, messages, { source, validate });
+        } else {
+          await requestViaMainApi(messages, { source, validate });
+        }
+        pairedItems = box.items;
+        fallbackItem = box.fallback;
+        break;
+      } catch (error) {
+        lastErr = error instanceof Error ? error.message : String(error);
+        console.warn(`[柏宝绘] 第 ${floor} 楼剧情道具卡配图失败 (attempt ${attempt + 1})`, error);
+      }
+    }
+  } finally {
+    endPropPlan(chatId, floor, markSwipeId);
+    activeTasks.delete(taskId);
+  }
+
+  const unknownNames = new Set<string>();
+  const shouldAutoGen = Boolean(opts.manual || settings.autoTag.autoGenerate);
+  const insertedSeqsSnapshot: number[] = [];
+
+  if (task.kind === 'pair_placeholders') {
+    if (!pairedItems.length) {
+      if (opts.manual) toastr.error(lastErr || '剧情道具卡配图失败，请重试', '柏宝绘');
+      return false;
+    }
+    const pairCount = Math.min(task.placeholders.length, pairedItems.length);
+    const replacements: Array<{ propIndex: number; serializedTag: string }> = [];
+    const lastSegLine = preparedTarget.segments[preparedTarget.segments.length - 1]?.sourceLine ?? 0;
+    for (let i = 0; i < pairCount; i++) {
+      const targetPlaceholder = task.placeholders[i];
+      const content = finalizePropMediaContent(
+        pairedItems[i],
+        targetPlaceholder.prop,
+        anchors.entries,
+        [],
+        lastSegLine,
+        profile,
+        lockedNames,
+        unknownNames,
+      );
+      replacements.push({
+        propIndex: targetPlaceholder.index,
+        serializedTag: serializeImageTag(content),
+      });
+    }
+
+    const result = await applyMessageText(
+      floor,
+      currentText => {
+        const merged = replacePropPlaceholdersPreservingOrder(currentText, replacements);
+        if (!merged) return null;
+        insertedSeqsSnapshot.length = 0;
+        insertedSeqsSnapshot.push(...merged.insertedSeqs);
+        if (shouldAutoGen) {
+          for (const seq of merged.insertedSeqs) {
+            markForAutoGenerate(chatId, floor, markSwipeId, seq, opts.manual ? 'force' : undefined);
+          }
+        }
+        return merged.nextText;
+      },
+      chatId,
+      swipeId,
+      message,
+      currentMsg => {
+        if (!insertedSeqsSnapshot.length) return [];
+        let curStore = (currentMsg.extra?.[BBI_IMAGE_EXTRA_KEY] ?? null) as BbiImageStore | null;
+        const origStore = curStore;
+        for (const seq of insertedSeqsSnapshot) {
+          curStore = shiftImageStoreSlotsForInsertion(curStore, markSwipeId, seq, 1) ?? curStore;
+        }
+        if (curStore && curStore !== origStore) {
+          return [{ key: BBI_IMAGE_EXTRA_KEY, value: curStore }];
+        }
+        return [];
+      },
+    );
+
+    if (result === 'saved') {
+      hydrateMessage(floor, context);
+      toastr.success(`已为第 ${floor} 楼 ${replacements.length} 张剧情道具卡配图`, '柏宝绘');
+      return true;
+    }
+    if (shouldAutoGen) {
+      for (const seq of insertedSeqsSnapshot) {
+        consumeAutoGenerate(chatId, floor, markSwipeId, seq);
+      }
+    }
+    if (opts.manual) toastr.warning(ABANDON_REASON[result] ?? '剧情道具卡未能写回本楼', '柏宝绘');
+    return false;
+  }
+
+  // fallback_create 独立轮次路径：插入 1 张完整剧情道具卡并顺移后续槽位历史
+  if (!fallbackItem) {
+    if (opts.manual) toastr.error(lastErr || '剧情道具卡生成失败', '柏宝绘');
+    return false;
+  }
+  const content = finalizePropMediaContent(
+    fallbackItem,
+    fallbackItem.prop,
+    anchors.entries,
+    [],
+    fallbackItem.sourceLine,
+    profile,
+    lockedNames,
+    unknownNames,
+  );
+  const serializedTag = serializeImageTag(content);
+  const fallbackInsertion: ImageInsertion = {
+    position: fallbackItem.position,
+    sourceLine: fallbackItem.sourceLine,
+    tag: content.tag,
+    nl: content.nl,
+    negative: content.negative,
+    characters: content.characters,
+    size: content.size,
+    prop: content.prop,
+  };
+
+  let insertedSeq = -1;
+  const result = await applyMessageText(
+    floor,
+    currentText => {
+      const rebased = rebaseImagePositions(
+        currentText,
+        preparedTarget.segments,
+        [fallbackInsertion],
+        [...settings.excludes.customStripTags, 'bbi_image'],
+      );
+      const targetLine = rebased?.images[0]?.sourceLine ?? fallbackItem!.sourceLine;
+      const injected = injectFallbackPropPreservingExisting(currentText, targetLine, serializedTag);
+      insertedSeq = injected.insertSeq;
+      if (shouldAutoGen) {
+        markForAutoGenerate(chatId, floor, markSwipeId, insertedSeq, opts.manual ? 'force' : undefined);
+      }
+      return injected.nextText;
+    },
+    chatId,
+    swipeId,
+    message,
+    currentMsg => {
+      if (insertedSeq < 0) return [];
+      const curStore = (currentMsg.extra?.[BBI_IMAGE_EXTRA_KEY] ?? null) as BbiImageStore | null;
+      const shifted = shiftImageStoreSlotsForInsertion(curStore, markSwipeId, insertedSeq, 1);
+      if (shifted && shifted !== curStore) {
+        return [{ key: BBI_IMAGE_EXTRA_KEY, value: shifted }];
+      }
+      return [];
+    },
+  );
+
+  if (result === 'saved') {
+    hydrateMessage(floor, context);
+    toastr.success(`已在第 ${floor} 楼叠加 1 张剧情道具卡`, '柏宝绘');
+    return true;
+  }
+  if (shouldAutoGen && insertedSeq >= 0) {
+    consumeAutoGenerate(chatId, floor, markSwipeId, insertedSeq);
   }
   return false;
 }

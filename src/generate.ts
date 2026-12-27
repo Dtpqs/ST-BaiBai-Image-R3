@@ -47,7 +47,7 @@ import type { GenerationMeta } from '@/generationMeta';
 import { imageTagKind, type ImageTagContent } from '@/st/imageTagRegex';
 import { findCharTag } from '@/state/charTags';
 import { refreshNaiQuota } from '@/state/naiQuota';
-import { activeComfyPreset, activeComfyServer, activeNaiEndpoint, activeNaiPlan, activeOrientationLock, effectiveComfyConn, effectiveNai, ensureDirectorPresets, ensureRefAssets, naiEndpointFor, settings, type BackendId, type ComfyKind, type NaiPlan } from '@/state/settings';
+import { activeBonusNaiPlan, activeComfyPreset, activeComfyServer, activeNaiEndpoint, activeNaiPlan, activeOrientationLock, activePropCardNaiPlan, effectiveComfyConn, effectiveNai, effectivePropCardMode, ensureDirectorPresets, ensureRefAssets, naiEndpointFor, settings, type BackendId, type ComfyKind, type NaiPlan } from '@/state/settings';
 
 /** 一次生成的输入。与协议层 ImageInsertion 同形,但不含正文位置信息。 */
 export interface GenerateInput {
@@ -76,6 +76,8 @@ export interface GenerateInput {
    * 为 true 时严格隔离正文导演模式（绝不继承漫画分镜模式的 `comicDirectorMode` 强制分格注入）。
    */
   isBonus?: boolean;
+  /** 本槽位是否带有实体媒介卡 `<prop>`（用于按需放行 NAI V5 实景文字）。 */
+  hasPropCard?: boolean;
   /**
    * 可选覆盖本次 NAI 出图所用方案（供正文卡片「快捷重Roll（循环K）」、提示词编辑弹窗临时换串/方案、角色定妆照使用），
    * 仅作用于这一次出图，绝不改动主出图方案或导演模式。
@@ -257,6 +259,22 @@ export function decideSeed(backend: BackendId, override?: number, naiPlan?: NaiP
 }
 
 /**
+ * 解析本次 NAI 出图应采用的方案（单点路由口径，Card.vue 与 generateImage 共用）：
+ * 1. 显式传入 `naiPlanOverride`（如快捷重Roll、提示词编辑弹窗临时换方案/换串、绘台、定妆照）最高优先；
+ * 2. 画集特典盲盒（`isBonus`）→ 启用了专用盲盒方案时走之，否则跟随主方案；
+ * 3. 剧情道具卡（`hasPropCard`）→ 启用了专用道具卡方案时走之，否则跟随主方案；
+ * 4. 其余默认走主出图方案 `activeNaiPlan()`。
+ */
+export function resolveEffectiveNaiPlanForInput(
+  input: Pick<GenerateInput, 'naiPlanOverride' | 'isBonus' | 'hasPropCard'>,
+): NaiPlan {
+  if (input.naiPlanOverride) return input.naiPlanOverride;
+  if (input.isBonus) return activeBonusNaiPlan() ?? activeNaiPlan();
+  if (input.hasPropCard) return activePropCardNaiPlan() ?? activeNaiPlan();
+  return activeNaiPlan();
+}
+
+/**
  * 按当前设置出一张图。**楼层卡片与公开接口的唯一生成路径。**
  *
  * 不负责落盘、不负责显示、不登记运行态、不做埋点 —— 那些是调用方的事。
@@ -282,7 +300,7 @@ export async function generateImage(
   }
 
   const isNai = forceNai || status.backend === 'nai';
-  const targetNaiPlan = isNai ? resolvePlanForGeneration(input.naiPlanOverride ?? activeNaiPlan()) : null;
+  const targetNaiPlan = isNai ? resolvePlanForGeneration(resolveEffectiveNaiPlanForInput(input)) : null;
   const targetNaiEp = targetNaiPlan ? naiEndpointFor(targetNaiPlan) : null;
   if (isNai && targetNaiEp) {
     if (!targetNaiEp.url.trim()) throw new Error('所选 NAI 接入点未填写服务地址');
@@ -316,7 +334,13 @@ export async function generateImage(
       // 盲盒与显式隔离场景（如角色试画定妆照）绝不继承漫画分镜模式的强制分格注入；
       // 提示词弹窗临时切导演模式重写时优先遵循本次覆写的模式 ID；正文默认路径保持 100% 原样。
       const effectiveDirectorModeId = input.directorModeOverride?.trim() || ensureDirectorPresets().activeModeId;
-      const isComicDirector = !input.isBonus && !input.ignoreComicDirector && effectiveDirectorModeId === 'comic';
+      // 实体媒介卡槽位不强行注入 comic 分格锚点：若副 API 写了单幅特写（如试卷）就稳出单幅，若写了多格道具连拍则按显式锚点自动放行分格！
+      const isComicDirector =
+        !input.isBonus &&
+        !input.hasPropCard &&
+        !input.ignoreComicDirector &&
+        effectiveDirectorModeId === 'comic';
+      const propCardOverlayEnabled = !input.isBonus && effectivePropCardMode() !== 'off';
       let resolvedPreciseRefs = input.preciseRefs;
       if (
         !resolvedPreciseRefs &&
@@ -325,7 +349,7 @@ export async function generateImage(
         Array.isArray(targetNaiPlan.preciseRefs) &&
         targetNaiPlan.preciseRefs.length > 0
       ) {
-        resolvedPreciseRefs = await resolvePlanPreciseRefs(targetNaiPlan.preciseRefs);
+        resolvedPreciseRefs = await resolvePlanPreciseRefs(targetNaiPlan.preciseRefs, targetNaiPlan.model);
       }
       const output = await generateNaiImage(
         effectiveNai(targetNaiPlan),
@@ -342,6 +366,8 @@ export async function generateImage(
             : {}),
           ...(input.isBonus ? { isBonus: true } : {}),
           ...(isComicDirector ? { comicDirectorMode: true } : {}),
+          ...(propCardOverlayEnabled ? { propCardOverlayEnabled: true } : {}),
+          ...(input.hasPropCard ? { hasPropCard: true } : {}),
           ...(input.extraNegative?.trim() ? { extraNegative: input.extraNegative.trim() } : {}),
           ...(input.negativeOverride?.trim() ? { negativeOverride: input.negativeOverride.trim() } : {}),
           ...(input.rawPromptMode ? { rawPromptMode: true } : {}),
@@ -415,9 +441,10 @@ export async function generateImage(
   }
 }
 
-/** 将方案挂载的精准参考绑定解析为经过官方黑边 padding 的可执行数组（单个缺失时静默跳过）。 */
+/** 将方案挂载的精准参考绑定解析为按目标模型适配（V5 走 97 档约 1MP 无黑边裁切 / V4.5 走黑边填充）的可执行数组（单个缺失时静默跳过）。 */
 export async function resolvePlanPreciseRefs(
   bindings: NaiPreciseRefBinding[],
+  model?: string,
 ): Promise<NaiResolvedPreciseRef[]> {
   if (!bindings.length) return [];
   const assets = ensureRefAssets();
@@ -444,7 +471,7 @@ export async function resolvePlanPreciseRefs(
         }
       }
       if (!src) continue;
-      const imageBase64 = await preparePreciseRefBase64(src);
+      const imageBase64 = await preparePreciseRefBase64(src, model);
       out.push({
         imageBase64,
         refType: item.refType,

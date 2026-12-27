@@ -1,5 +1,6 @@
 import { h, render } from 'vue';
 import { requestFloorBonus } from '@/autoTag/runner';
+import { resolveBonusChatKey } from '@/floor/bonusCastMemory';
 import BonusDrawModal from '@/floor/BonusDrawModal.vue';
 import { getContext } from '@/st/context';
 import { stripImageTags } from '@/st/imageTagRegex';
@@ -43,10 +44,9 @@ export function openBonusDrawModal(floor: number, opts: OpenBonusDrawOptions = {
 
   const entries = charTagsBeforeFloor(floor + 1);
   const floorText = stripImageTags(message.mes ?? '');
-  const rawChatId = ctx.getCurrentChatId?.();
-  const chatKey =
-    (typeof rawChatId === 'string' && rawChatId.trim()) ||
-    (ctx.groupId ? `group:${ctx.groupId}` : ctx.characterId !== undefined ? `char:${String(ctx.characterId)}` : 'default');
+  const chatKey = resolveBonusChatKey(ctx);
+  const charName = ctx.name2 ?? '';
+  const userName = ctx.name1 ?? '';
   let closing = false;
   let submitted = false;
 
@@ -68,6 +68,8 @@ export function openBonusDrawModal(floor: number, opts: OpenBonusDrawOptions = {
       h(BonusDrawModal, {
         floor,
         chatKey,
+        charName,
+        userName,
         entries,
         floorText,
         busy: false,
