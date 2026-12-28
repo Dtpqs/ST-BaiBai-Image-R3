@@ -12,6 +12,7 @@ import type {
   NaiPlan,
   NaiQuickVibeGroup,
   PropCardStylePool,
+  RecordedImageKind,
   SelectDrawSettings,
 } from '@/state/settings';
 
@@ -77,6 +78,7 @@ export interface WinterSnowStorePayload {
   propCardEnabled?: boolean;
   keepJpegExif: boolean;
   favoriteImages: string[];
+  imageKinds?: Record<string, RecordedImageKind>;
   charPortraits: Record<string, string>;
   charPortraitHistory: Record<string, Partial<Record<CharPortraitPresetKey, CharPortraitTrialRecord[]>>>;
   studioChars?: CharTagEntry[];
@@ -164,6 +166,7 @@ export function extractWinterSnowPayload(
     propCardStylePool,
     keepJpegExif: !!s.storage?.keepJpegExif,
     favoriteImages: Array.isArray(s.favoriteImages) ? s.favoriteImages : [],
+    imageKinds: s.imageKinds && typeof s.imageKinds === 'object' ? s.imageKinds : {},
     charPortraits: s.charPortraits ?? {},
     charPortraitHistory: s.charPortraitHistory ?? {},
     studioChars: Array.isArray(s.studioChars) ? s.studioChars : [],
@@ -190,6 +193,7 @@ export function winterSnowFingerprint(s: ImageSettings): string {
 export function stripWinterSnowFromBase(s: ImageSettings): Record<string, unknown> {
   const copy = cloneJson(s) as unknown as Record<string, unknown>;
   delete copy.favoriteImages;
+  delete copy.imageKinds;
   delete copy.charPortraits;
   delete copy.charPortraitHistory;
   delete copy.studioChars;
@@ -257,6 +261,7 @@ export function hasLegacyWinterSnowFields(raw: unknown): boolean {
   const r = raw as Record<string, unknown>;
   if (
     'favoriteImages' in r ||
+    'imageKinds' in r ||
     'charPortraits' in r ||
     'charPortraitHistory' in r ||
     'studioChars' in r ||
@@ -374,6 +379,12 @@ export function mergeWinterSnowIntoRaw(
     (payload.favoriteImages?.length ?? 0) > 0 || baseFavs.length === 0
       ? cloneJson(payload.favoriteImages ?? [])
       : cloneJson(baseFavs);
+
+  const baseKinds = isPlainObject(rawBase.imageKinds) ? rawBase.imageKinds : {};
+  merged.imageKinds =
+    Object.keys(payload.imageKinds ?? {}).length > 0 || Object.keys(baseKinds).length === 0
+      ? cloneJson(payload.imageKinds ?? {})
+      : cloneJson(baseKinds);
 
   const basePortraits = isPlainObject(rawBase.charPortraits) ? rawBase.charPortraits : {};
   merged.charPortraits =

@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
 
 import { activeTagKind, backendStatus, decideSeed, generateImage } from '@/generate';
 import type { GenerationMeta } from '@/generationMeta';
 import { saveExternalImage } from '@/floor/storage';
 import {
+  clonePublic,
   generate,
   getBackendStatus,
   getCharacters,
@@ -339,5 +341,20 @@ describe('generate', () => {
     abort.name = 'AbortError';
     vi.mocked(generateImage).mockRejectedValue(abort);
     await expect(generate({ prompt: '1girl' })).rejects.toMatchObject({ code: 'aborted' });
+  });
+});
+
+describe('clonePublic', () => {
+  it('safely strips Vue reactive Proxy without throwing DataCloneError', () => {
+    const proxied = reactive({
+      rawPath: '/user/images/a.png',
+      meta: { artist: { id: 'a1', name: '测试', prompt: 'p' }, params: { steps: 28 } },
+    });
+    const cloned = clonePublic(proxied);
+    expect(() => structuredClone(cloned)).not.toThrow();
+    expect(cloned).toEqual({
+      rawPath: '/user/images/a.png',
+      meta: { artist: { id: 'a1', name: '测试', prompt: 'p' }, params: { steps: 28 } },
+    });
   });
 });

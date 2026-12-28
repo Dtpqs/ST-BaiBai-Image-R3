@@ -101,8 +101,9 @@ function openLocalDb(): Promise<IDBDatabase> {
 
 async function writeLocalData(key: string, data: NaiRefAssetData): Promise<string> {
   const db = await openLocalDb();
+  const plain = JSON.parse(JSON.stringify(data)) as NaiRefAssetData;
   await new Promise<void>((resolve, reject) => {
-    const req = db.transaction(LOCAL_STORE_NAME, 'readwrite').objectStore(LOCAL_STORE_NAME).put(data, key);
+    const req = db.transaction(LOCAL_STORE_NAME, 'readwrite').objectStore(LOCAL_STORE_NAME).put(plain, key);
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error ?? new Error('写入参考库本地存储失败'));
   });

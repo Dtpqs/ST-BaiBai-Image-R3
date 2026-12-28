@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
 
 import {
   appendEntry,
@@ -612,7 +613,15 @@ describe('deleteImageResult', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('window', {
-      SillyTavern: { getContext: () => fakeCtx(message, saveChat) },
+      SillyTavern: {
+        getContext: () => ({
+          chat: [message],
+          name2: '测试',
+          saveChat,
+          getRequestHeaders: () => ({}),
+          getCurrentChatId: () => 'chat-a',
+        }),
+      },
     });
 
     await expect(deleteImageResult(0, 0, 'h', 'g1')).resolves.toBe(true);
@@ -630,7 +639,15 @@ describe('deleteImageResult', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('window', {
-      SillyTavern: { getContext: () => fakeCtx(message, saveChat) },
+      SillyTavern: {
+        getContext: () => ({
+          chat: [message],
+          name2: '测试',
+          saveChat,
+          getRequestHeaders: () => ({}),
+          getCurrentChatId: () => 'chat-a',
+        }),
+      },
     });
 
     await expect(deleteImageResult(0, 0, 'h', 'g1')).rejects.toThrow('Save failed');
@@ -661,5 +678,66 @@ describe('deleteImageFileOnly', () => {
       headers: {},
       body: JSON.stringify({ path: '/user/files/bbi_abc_0_h-g1.json' }),
     });
+  });
+});
+
+describe('saveImageResult Vue Proxy sanitization', () => {
+  it('strips Vue reactive Proxy from meta so SillyTavern structuredClone(message.extra) never throws DataCloneError', async () => {
+    const message = fakeMessage();
+    const saveChat = vi.fn(async () => undefined);
+    const fetchMock = vi.fn(async (input: string) => {
+      if (input === '/api/images/upload') {
+        return new Response(JSON.stringify({ path: '/user/images/柏宝绘_测试/bbi_proxy-g1.png' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ path: '/user/files/bbi_proxy-g1.json' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('window', {
+      SillyTavern: {
+        getContext: () => ({
+          chat: [message],
+          name2: '测试',
+          saveChat,
+          getRequestHeaders: () => ({}),
+          getCurrentChatId: () => 'chat-a',
+        }),
+      },
+    });
+
+    // 模拟绘台 results = ref([]) 中的深层 Vue 响应式 Proxy meta
+    const reactiveMeta = reactive<GenerationMeta>({
+      backend: 'nai',
+      model: 'nai-diffusion-5-full',
+      width: 832,
+      height: 1216,
+      positive: '1girl, winter snow',
+      negative: 'lowres',
+      artist: { id: 'a1', name: '测试画师', prompt: 'artist:test' },
+      vibes: [{ id: 'v1', name: '雪景', group: '', strength: 0.6, effectiveStrength: 0.6 }],
+      params: { sampler: 'k_euler_ancestral', steps: 28, cfg: 5 },
+    });
+
+    const saved = await saveImageResult(
+      0,
+      0,
+      0,
+      '<bbi_image>1girl, winter snow<size>portrait</size></bbi_image>',
+      12345,
+      { url: 'data:image/png;base64,iVBORw0KGgo=', filename: 'studio.png', format: 'png', revoke() {} },
+      reactiveMeta,
+    );
+
+    // 核心回归断言：酒馆 swipe() / edit 会对 message.extra 直接调用 structuredClone，必须零报错
+    expect(() => structuredClone(message.extra)).not.toThrow();
+    const cloned = structuredClone(message.extra) as Record<string, unknown>;
+    expect(cloned[BBI_IMAGE_EXTRA_KEY]).toBeTruthy();
+    expect(saved.meta?.artist?.name).toBe('测试画师');
+    expect(saved.meta?.params.steps).toBe(28);
   });
 });

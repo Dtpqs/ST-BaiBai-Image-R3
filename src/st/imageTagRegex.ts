@@ -305,6 +305,11 @@ export function isBonusImageTag(rawTag: string): boolean {
   return /<bonus>[\s\S]*?<\/bonus>/i.test(rawTag) && !!parseImageTagContent(rawTag).bonus;
 }
 
+/** 判断单条完整 <bbi_image>…</bbi_image> 原文是否为「剧情道具卡」tag。 */
+export function isPropImageTag(rawTag: string): boolean {
+  return /<prop>[\s\S]*?<\/prop>/i.test(rawTag) && !!parseImageTagContent(rawTag).prop;
+}
+
 /** 按出现顺序提取消息里全部合法的「画集特典盲盒」tag 原文。 */
 export function extractBonusImageTags(mes: string): string[] {
   return parseImageTags(String(mes ?? '')).filter(isBonusImageTag);

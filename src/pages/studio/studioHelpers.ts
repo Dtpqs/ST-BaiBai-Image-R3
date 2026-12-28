@@ -1546,6 +1546,11 @@ export async function writeStudioImageBackToFloor(
 
   const swipeId = typeof anchor.swipe === 'number' ? anchor.swipe : (msg.swipe_id ?? 0);
   const { format } = dataUrlToParts(dataUrl);
+  // 绘台 results 为 Vue 响应式数组，item.meta 带 Proxy 包装；写进 message.extra 与派发给集邮册前
+  // 必须先深拷贝脱壳为纯对象，否则酒馆 swipe() / 集邮册桥调用 structuredClone 会抛 DataCloneError
+  const plainMeta: GenerationMeta | undefined = meta
+    ? (JSON.parse(JSON.stringify(meta)) as GenerationMeta)
+    : undefined;
   const saved = await saveImageResult(
     anchor.floor,
     swipeId,
@@ -1558,7 +1563,7 @@ export async function writeStudioImageBackToFloor(
       format,
       revoke() {},
     },
-    meta,
+    plainMeta,
   );
   hydrateMessage(anchor.floor, ctx);
 
@@ -1578,7 +1583,7 @@ export async function writeStudioImageBackToFloor(
       prompt: tagText,
       seed: typeof seed === 'number' ? seed : null,
       createdAt: saved.createdAt || Date.now(),
-      ...(meta ? { meta } : {}),
+      ...(plainMeta ? { meta: plainMeta } : {}),
     };
     for (const hook of bonusFloorBackfillHooks) {
       try {

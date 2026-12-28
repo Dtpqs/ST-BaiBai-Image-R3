@@ -50,7 +50,13 @@ import {
 
 export function clonePublic<T>(value: T): T {
   if (value === undefined || value === null || typeof value !== 'object') return value;
-  if (typeof structuredClone === 'function') return structuredClone(value);
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(value);
+    } catch {
+      // Vue 响应式 Proxy 无法被 structuredClone 克隆，回退 JSON 序列化脱壳
+    }
+  }
   return JSON.parse(JSON.stringify(value)) as T;
 }
 

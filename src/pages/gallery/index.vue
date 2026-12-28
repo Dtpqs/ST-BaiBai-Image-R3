@@ -23,10 +23,26 @@ import {
   addStudioGalleryCategory,
   ensureStudioGalleryCategories,
   isFavoriteImage,
+  recordImageKindsBatch,
   removeFavoriteImages,
   removeStudioGalleryCategory,
   settings,
+  type RecordedImageKind,
 } from '@/state/settings';
+import {
+  browseToManageFilter,
+  buildGalleryDeleteConfirmText,
+  classifyTagKind,
+  fetchStampAlbumBonusPaths,
+  isManageFilterActive,
+  loadKindScanCache,
+  matchesBrowseFilter,
+  matchesManageFilter,
+  saveKindScanCache,
+  type GalleryBrowseFilter,
+  type GalleryManageFilter,
+  type GalleryMediaKind,
+} from '@/pages/gallery/galleryKinds';
 import {
   isStudioGalleryFolder,
   parseStudioPromptHashFromFile,
@@ -83,12 +99,27 @@ interface GalleryImage {
   serverIndex: number;
 }
 
+interface GalleryGroupStats {
+  totalStory: number;
+  totalBonus: number;
+  totalProp: number;
+  totalFavorite: number;
+  shownStory: number;
+  shownBonus: number;
+  shownProp: number;
+  shownFavorite: number;
+}
+
 interface GalleryGroup {
   /** 完整目录名(含前缀) */
   folder: string;
   /** 展示用角色名(去前缀) */
   name: string;
   images: GalleryImage[];
+  /** 筛选前的本组原始总张数（用于筛选态下显示 筛后/总数）。 */
+  totalCount?: number;
+  /** 剧情主标签页下，本角色卡各分类精确张数（用于折叠/展开状态下都一眼看到本卡各类型数量）。 */
+  stats?: GalleryGroupStats;
 }
 
 const groups = ref<GalleryGroup[]>([]);
@@ -215,15 +246,57 @@ function renderPrompt(rawTag: string, seed: number | null, meta?: GenerationMeta
 }
 
 /**
- * 扫当前聊天的 extra,把 path → 提示词全部收进缓存。
- *
- * 只扫当前这一个聊天:跨全库反查提示词曾评估过,单个角色的 chats 目录就能到 GB 级、
- * 且 /api/chats/get 整文件返回无分页,扫下去必然卡死。本聊天已在内存里,白拿。
+ * 图片来源分类缓存（story / bonus / prop）：
+ * - 新图走冬雪版独立文件仓轻索引 `settings.imageKinds`（0 请求跨设备同步）；
+ * - 存量老图经 当前聊天 extra + 集邮册 1 次请求 + 已展开组懒扫侧写 回填到本缓存并落 localStorage，
+ *   扫过一次后续永久 0 请求。
  */
+const kindCache = ref<Map<string, GalleryMediaKind>>(loadKindScanCache());
+/** 当前正在并发扫描老图侧写的任务数（>0 时在筛选条尾部展示轻量「识别中…」提示）。 */
+const kindScanning = ref(0);
+/** 避免对同一张老图并发重复发起侧写探测。 */
+const scanningKeys = new Set<string>();
+
+function imageKindOf(key: string): GalleryMediaKind {
+  const recorded = settings.imageKinds?.[key];
+  if (recorded === 'bonus' || recorded === 'prop') return recorded;
+  return kindCache.value.get(key) ?? 'story';
+}
+
+function isKindResolved(key: string): boolean {
+  const recorded = settings.imageKinds?.[key];
+  return recorded === 'bonus' || recorded === 'prop' || kindCache.value.has(key);
+}
+
+function commitScannedKinds(updates: ReadonlyMap<string, GalleryMediaKind>): void {
+  if (!updates.size) return;
+  const next = new Map(kindCache.value);
+  const persistentKinds: Array<[string, RecordedImageKind]> = [];
+  let changed = false;
+  for (const [k, kind] of updates) {
+    if (next.get(k) !== kind) {
+      next.set(k, kind);
+      changed = true;
+    }
+    if (kind === 'bonus' || kind === 'prop') {
+      persistentKinds.push([k, kind]);
+    }
+  }
+  if (changed) {
+    kindCache.value = next;
+    saveKindScanCache(next);
+  }
+  if (persistentKinds.length) {
+    recordImageKindsBatch(persistentKinds);
+  }
+}
+
+/** 扫当前聊天的 extra,把 path → 提示词与来源分类全部收进缓存（零网络开销）。 */
 function seedPromptsFromChat(): void {
   const chat = getContext()?.chat;
   if (!Array.isArray(chat)) return;
   const next = new Map(promptCache.value);
+  const kindUpdates = new Map<string, GalleryMediaKind>();
   for (const message of chat) {
     const store = readStore(message);
     if (!store) continue;
@@ -231,36 +304,123 @@ function seedPromptsFromChat(): void {
       for (const list of Object.values(bucket)) {
         for (const entry of list) {
           if (!entry?.path || !entry.prompt) continue;
-          next.set(normalizeImagePath(entry.path), renderPrompt(entry.prompt, entry.seed ?? null, entry.meta));
+          const norm = normalizeImagePath(entry.path);
+          if (!norm) continue;
+          next.set(norm, renderPrompt(entry.prompt, entry.seed ?? null, entry.meta));
+          kindUpdates.set(norm, classifyTagKind(entry.prompt));
         }
       }
     }
   }
   promptCache.value = next;
+  commitScannedKinds(kindUpdates);
+}
+
+interface SidecarFetchOutcome {
+  prompt: string | null;
+  kind: GalleryMediaKind | null;
+  /** true 表示服务端明确给出结论（200 或 404），可安全写入本地缓存避免重复请求。 */
+  definitive: boolean;
+}
+
+async function fetchSidecarData(imagePath: string): Promise<SidecarFetchOutcome> {
+  const sidecar = sidecarPathFor(imagePath);
+  if (!sidecar) return { prompt: null, kind: 'story', definitive: true };
+  if (typeof fetch !== 'function') return { prompt: null, kind: null, definitive: false };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SIDECAR_TIMEOUT_MS);
+  try {
+    const response = await fetch(sidecar, { signal: controller.signal });
+    if (response.status === 404) return { prompt: null, kind: 'story', definitive: true };
+    if (!response.ok) return { prompt: null, kind: null, definitive: false };
+    const data = (await response.json()) as Partial<BbiImageSidecar>;
+    if (!data || typeof data.prompt !== 'string' || !data.prompt) {
+      return { prompt: null, kind: 'story', definitive: true };
+    }
+    return {
+      prompt: renderPrompt(data.prompt, typeof data.seed === 'number' ? data.seed : null, data.meta),
+      kind: classifyTagKind(data.prompt),
+      definitive: true,
+    };
+  } catch {
+    return { prompt: null, kind: null, definitive: false };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
  * 取侧写 json。走裸 fetch 不带 headers——静态路由不需要鉴权头
  * (与 backends/vibeStore.ts loadVibeData 同款)。
- * 任何失败(404 / 超时 / 不是 JSON)都返回 null 静默降级:老图本来就没有侧写,
- * 那是预期内的常态,不该报错也不该拦住灯箱。
+ * 顺手将解析出的分类写入缓存，避免二次探测。
  */
 async function fetchSidecarPrompt(imagePath: string): Promise<string | null> {
-  const sidecar = sidecarPathFor(imagePath);
-  if (!sidecar) return null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SIDECAR_TIMEOUT_MS);
-  try {
-    const response = await fetch(sidecar, { signal: controller.signal });
-    if (!response.ok) return null;
-    const data = (await response.json()) as Partial<BbiImageSidecar>;
-    if (!data || typeof data.prompt !== 'string' || !data.prompt) return null;
-    return renderPrompt(data.prompt, typeof data.seed === 'number' ? data.seed : null, data.meta);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  const res = await fetchSidecarData(imagePath);
+  if (res.definitive && res.kind) {
+    commitScannedKinds(new Map([[normalizeImagePath(imagePath), res.kind]]));
   }
+  return res.prompt;
+}
+
+/** 按需轻扫一批尚未定性老图的侧写 .json（限 6 并发，扫完即落本地缓存，并顺手填充 promptCache）。 */
+async function scanImagesKinds(images: readonly GalleryImage[]): Promise<void> {
+  const pendingList = images.filter(
+    img => !isKindResolved(img.key) && !scanningKeys.has(img.key) && Boolean(sidecarPathFor(img.key)),
+  );
+  if (!pendingList.length) return;
+  pendingList.forEach(img => scanningKeys.add(img.key));
+  kindScanning.value++;
+  const bufferedKinds = new Map<string, GalleryMediaKind>();
+  const bufferedPrompts = new Map<string, string | null>();
+  const flushBuffers = (): void => {
+    if (bufferedKinds.size) {
+      commitScannedKinds(bufferedKinds);
+      bufferedKinds.clear();
+    }
+    if (bufferedPrompts.size) {
+      const nextPrompts = new Map(promptCache.value);
+      for (const [k, v] of bufferedPrompts) {
+        if (!nextPrompts.has(k)) nextPrompts.set(k, v);
+      }
+      bufferedPrompts.clear();
+      promptCache.value = nextPrompts;
+    }
+  };
+  try {
+    await mapLimit(pendingList, REQUEST_CONCURRENCY, async image => {
+      const res = await fetchSidecarData(image.key);
+      if (res.definitive && res.kind) {
+        bufferedKinds.set(image.key, res.kind);
+        bufferedPrompts.set(image.key, res.prompt);
+        if (bufferedKinds.size >= SIZE_PUBLISH_BATCH) flushBuffers();
+      }
+    });
+  } finally {
+    flushBuffers();
+    pendingList.forEach(img => scanningKeys.delete(img.key));
+    kindScanning.value--;
+  }
+}
+
+function scanGroupKinds(folder: string): void {
+  if (isStudioGalleryFolder(folder)) return;
+  const grp = groups.value.find(g => g.folder === folder);
+  if (grp) void scanImagesKinds(grp.images);
+}
+
+function scanExpandedGroupsKinds(): void {
+  for (const folder of expanded.value) {
+    scanGroupKinds(folder);
+  }
+}
+
+/** 刷新后最多发 1 次轻量请求读集邮册索引，瞬间认出全部跨聊天已入册特典。 */
+async function seedBonusKindsFromStampAlbum(): Promise<void> {
+  const bonusPaths = await fetchStampAlbumBonusPaths();
+  if (!bonusPaths.length) return;
+  const updates = new Map<string, GalleryMediaKind>();
+  for (const p of bonusPaths) updates.set(p, 'bonus');
+  commitScannedKinds(updates);
 }
 
 async function load(): Promise<void> {
@@ -314,6 +474,8 @@ async function load(): Promise<void> {
       return rank || collator.compare(a.name, b.name);
     });
     groups.value = next;
+    void seedBonusKindsFromStampAlbum();
+    scanExpandedGroupsKinds();
     // ⚠ 暂时禁用分组体积统计:作者不满意当前方案——逐张 HEAD 读 Content-Length,
     // 请求数随图库规模线性增长,进一次图库就是几百上千个后台请求。
     // 体积相关的计算、模板、CSS 与测试全部原样保留,恢复时解注下面这一行即可。
@@ -412,9 +574,60 @@ const totalSizeText = computed(() => {
 
 const favoriteKeySet = computed(() => new Set(settings.favoriteImages));
 
-/** 按当前副标签页（剧情 / 已收藏 / 绘台）与时间排序（最新 / 最早）派生后的分组 */
+/** 剧情主标签页顶部筛选状态：未进管理为单选看图栏，进管理后无缝切为多选排除栏。 */
+const browseFilter = ref<GalleryBrowseFilter>('all');
+const manageFilter = ref<GalleryManageFilter>({
+  story: true,
+  bonus: true,
+  prop: true,
+  favoriteMode: 'exclude',
+});
+
+/** 「剧情」主标签页未按子类型筛选前的原始分组（用于统计五类总数与判断图库是否真的为空）。 */
+const storyRawGroups = computed<GalleryGroup[]>(() => {
+  const order = sortOrder.value;
+  return groups.value
+    .filter(g => !isStudioGalleryFolder(g.folder))
+    .map(g => ({ ...g, images: sortGalleryImages(g.images, order) }));
+});
+
+/** 剧情页各分类计数（全部 / 剧情 / 特典 / 收藏 / 道具卡）。 */
+const storyKindCounts = computed(() => {
+  const favSet = favoriteKeySet.value;
+  let all = 0;
+  let story = 0;
+  let bonus = 0;
+  let favorite = 0;
+  let prop = 0;
+  for (const g of storyRawGroups.value) {
+    for (const img of g.images) {
+      all++;
+      const kind = imageKindOf(img.key);
+      if (kind === 'bonus') bonus++;
+      else if (kind === 'prop') prop++;
+      else story++;
+      if (favSet.has(img.key)) favorite++;
+    }
+  }
+  return { all, story, bonus, favorite, prop };
+});
+
+/** 当前剧情页是否处于子筛选态（决定空态提示文案与重置按钮）。 */
+const hasStoryFilterActive = computed(() => {
+  if (subTab.value !== 'all') return false;
+  return selecting.value ? isManageFilterActive(manageFilter.value) : browseFilter.value !== 'all';
+});
+
+/** 当前主标签页原本是否存在至少 1 张图（即使被子筛选滤空也不应禁用「管理」或误报无图）。 */
+const hasAnyInCurrentTab = computed(() => {
+  if (subTab.value === 'all') return storyRawGroups.value.length > 0;
+  return tabGroups.value.length > 0;
+});
+
+/** 按当前副标签页（剧情 / 已收藏 / 绘台）、顶部筛选与时间排序（最新 / 最早）派生后的分组 */
 const tabGroups = computed<GalleryGroup[]>(() => {
   const order = sortOrder.value;
+  const favSet = favoriteKeySet.value;
   if (subTab.value === 'studio') {
     const collator = new Intl.Collator('zh-Hans-CN');
     return groups.value
@@ -431,11 +644,50 @@ const tabGroups = computed<GalleryGroup[]>(() => {
       });
   }
   if (subTab.value === 'all') {
-    return groups.value
-      .filter(g => !isStudioGalleryFolder(g.folder))
-      .map(g => ({ ...g, images: sortGalleryImages(g.images, order) }));
+    const isSel = selecting.value;
+    const bFilter = browseFilter.value;
+    const mFilter = manageFilter.value;
+    return storyRawGroups.value
+      .map(g => {
+        const stats: GalleryGroupStats = {
+          totalStory: 0,
+          totalBonus: 0,
+          totalProp: 0,
+          totalFavorite: 0,
+          shownStory: 0,
+          shownBonus: 0,
+          shownProp: 0,
+          shownFavorite: 0,
+        };
+        const matched: GalleryImage[] = [];
+        for (const img of g.images) {
+          const kind = imageKindOf(img.key);
+          const isFav = favSet.has(img.key);
+          if (kind === 'bonus') stats.totalBonus++;
+          else if (kind === 'prop') stats.totalProp++;
+          else stats.totalStory++;
+          if (isFav) stats.totalFavorite++;
+
+          const ok = isSel
+            ? matchesManageFilter(kind, isFav, mFilter)
+            : matchesBrowseFilter(kind, isFav, bFilter);
+          if (ok) {
+            matched.push(img);
+            if (kind === 'bonus') stats.shownBonus++;
+            else if (kind === 'prop') stats.shownProp++;
+            else stats.shownStory++;
+            if (isFav) stats.shownFavorite++;
+          }
+        }
+        return {
+          ...g,
+          images: matched,
+          totalCount: g.images.length,
+          stats,
+        };
+      })
+      .filter(g => g.images.length > 0);
   }
-  const favSet = favoriteKeySet.value;
   if (!favSet.size) return [];
   return groups.value
     .map(g => ({
@@ -450,6 +702,68 @@ const tabGroups = computed<GalleryGroup[]>(() => {
     }))
     .filter(g => g.images.length > 0);
 });
+
+function selectBrowseFilter(next: GalleryBrowseFilter): void {
+  browseFilter.value = next;
+  if (next === 'story' || next === 'bonus' || next === 'prop') {
+    scanExpandedGroupsKinds();
+  }
+}
+
+function pruneHiddenSelection(): void {
+  if (!selected.value.size) return;
+  const visibleKeys = new Set<string>();
+  for (const g of tabGroups.value) {
+    for (const img of g.images) visibleKeys.add(img.key);
+  }
+  let changed = false;
+  const next = new Set<string>();
+  for (const key of selected.value) {
+    if (visibleKeys.has(key)) next.add(key);
+    else changed = true;
+  }
+  if (changed) {
+    selected.value = next;
+    if (next.size <= 1) exportMenuOpen.value = false;
+  }
+}
+
+function toggleManageKind(kind: GalleryMediaKind): void {
+  manageFilter.value = {
+    ...manageFilter.value,
+    [kind]: !manageFilter.value[kind],
+  };
+  scanExpandedGroupsKinds();
+  pruneHiddenSelection();
+}
+
+function toggleManageExcludeFavorite(): void {
+  const cur = manageFilter.value.favoriteMode;
+  manageFilter.value = {
+    ...manageFilter.value,
+    favoriteMode: cur === 'exclude' ? 'all' : cur === 'only' ? 'all' : 'exclude',
+  };
+  pruneHiddenSelection();
+}
+
+function resetStoryFilter(): void {
+  if (selecting.value) {
+    manageFilter.value = { story: true, bonus: true, prop: true, favoriteMode: 'all' };
+    pruneHiddenSelection();
+  } else {
+    browseFilter.value = 'all';
+  }
+}
+
+function showFavMark(key: string): boolean {
+  return subTab.value !== 'favorites' && isFavoriteImage(key);
+}
+
+function showMediaKindMark(key: string): 'bonus' | 'prop' | null {
+  if (subTab.value === 'studio') return null;
+  const kind = imageKindOf(key);
+  return kind === 'bonus' || kind === 'prop' ? kind : null;
+}
 
 const totalStudioCount = computed(() =>
   groups.value
@@ -509,7 +823,10 @@ function toggleFold(folder: string): void {
   // 首次展开时才挂内容;之后收起不再卸载。
   // 不必分两帧「先挂内容、下一帧再展开」——.gal-fold-wrap 自页面加载起就常驻且停在 0fr,
   // 过渡的起点值早已落定,同帧插入内容不影响它从 0fr 过渡到 1fr。
-  if (open) mounted.value = new Set(mounted.value).add(folder);
+  if (open) {
+    mounted.value = new Set(mounted.value).add(folder);
+    scanGroupKinds(folder);
+  }
 
   const next = new Set(expanded.value);
   if (open) next.add(folder);
@@ -658,16 +975,24 @@ const selecting = ref(false);
 /** 已勾选的图(归一化路径 key,跨分组唯一)。 */
 const selected = ref(new Set<string>());
 const deleting = ref(false);
+const verifying = ref(false);
 
 const selectedCount = computed(() => selected.value.size);
 
 function toggleSelecting(): void {
-  selecting.value = !selecting.value;
-  // 退出管理态一律清空:留着选中项,下次进来会对着一批不记得为何选中的图按删除
-  if (!selecting.value) {
-    selected.value = new Set();
-    exportMenuOpen.value = false;
+  const entering = !selecting.value;
+  if (entering) {
+    if (subTab.value === 'all') {
+      manageFilter.value = browseToManageFilter(browseFilter.value);
+      scanExpandedGroupsKinds();
+    }
+    selecting.value = true;
+    return;
   }
+  selecting.value = false;
+  // 退出管理态一律清空:留着选中项,下次进来会对着一批不记得为何选中的图按删除
+  selected.value = new Set();
+  exportMenuOpen.value = false;
 }
 
 function toggleSelected(image: GalleryImage): void {
@@ -717,17 +1042,89 @@ function onCellClick(cell: GalleryGridCell, group: GalleryGroup): void {
  * 就地从列表摘掉(不重新 load,免得把用户的展开态和已加载批次全重置)、清理体积缓存。
  */
 async function deleteSelected(): Promise<void> {
-  if (!selectedCount.value || deleting.value) return;
-  const targets = groups.value
+  if (!selectedCount.value || deleting.value || verifying.value) return;
+  let targets = groups.value
     .flatMap(group => group.images)
     .filter(image => selected.value.has(image.key));
   if (!targets.length) return;
 
+  // 删前最后一道防误删核验铁闸：当用户开启了排除特典或排除道具卡、且待删名单里存在
+  // 未展开老角色中尚未核验过侧写的存量老图时，先并发读一次侧写，自动保护漏网特典/道具卡。
+  let protectedSkipped: { bonus: number; prop: number } | undefined;
+  if (
+    subTab.value === 'all' &&
+    (!manageFilter.value.bonus || !manageFilter.value.prop)
+  ) {
+    const unresolved = targets.filter(
+      img => !isKindResolved(img.key) && Boolean(sidecarPathFor(img.key)),
+    );
+    if (unresolved.length) {
+      verifying.value = true;
+      try {
+        await scanImagesKinds(unresolved);
+      } finally {
+        verifying.value = false;
+      }
+    }
+    const favSetNow = favoriteKeySet.value;
+    const mFilter = manageFilter.value;
+    let skippedBonus = 0;
+    let skippedProp = 0;
+    const keptTargets: GalleryImage[] = [];
+    const removedKeys = new Set<string>();
+    for (const img of targets) {
+      const kind = imageKindOf(img.key);
+      const isFav = favSetNow.has(img.key);
+      if (!matchesManageFilter(kind, isFav, mFilter)) {
+        if (kind === 'bonus') skippedBonus++;
+        else if (kind === 'prop') skippedProp++;
+        removedKeys.add(img.key);
+      } else {
+        keptTargets.push(img);
+      }
+    }
+    if (removedKeys.size) {
+      selected.value = new Set([...selected.value].filter(k => !removedKeys.has(k)));
+      if (selected.value.size <= 1) exportMenuOpen.value = false;
+      targets = keptTargets;
+      if (skippedBonus > 0 || skippedProp > 0) {
+        protectedSkipped = { bonus: skippedBonus, prop: skippedProp };
+      }
+    }
+    if (!targets.length) {
+      const labels: string[] = [];
+      if (skippedBonus > 0) labels.push(`${skippedBonus} 张特典盲盒`);
+      if (skippedProp > 0) labels.push(`${skippedProp} 张剧情道具卡`);
+      toastr.info(
+        labels.length
+          ? `核验后均为受保护图片（${labels.join('、')}），已自动跳过，未执行删除`
+          : '当前所选图片已被保护条件排除，未执行删除',
+        '图库',
+      );
+      return;
+    }
+  }
+
+  const favSet = favoriteKeySet.value;
+  let favoriteCount = 0;
+  let bonusCount = 0;
+  let propCount = 0;
+  for (const img of targets) {
+    if (favSet.has(img.key)) favoriteCount++;
+    const kind = imageKindOf(img.key);
+    if (kind === 'bonus') bonusCount++;
+    else if (kind === 'prop') propCount++;
+  }
+
   const ok = await confirmDialog({
     title: `删除 ${targets.length} 张图片`,
-    text:
-      `将从磁盘删除这 ${targets.length} 张图片及其提示词侧写文件，无法恢复。\n\n` +
-      '聊天记录不会被改动：楼层卡片会显示「图片文件已删除」并退回可重新生成的状态。',
+    text: buildGalleryDeleteConfirmText({
+      count: targets.length,
+      favoriteCount,
+      bonusCount,
+      propCount,
+      protectedSkipped,
+    }),
     confirmText: '删除',
     tone: 'danger',
   });
@@ -762,6 +1159,15 @@ async function deleteSelected(): Promise<void> {
       const nextSizes = new Map(sizes.value);
       done.forEach(key => nextSizes.delete(key));
       sizes.value = nextSizes;
+      const nextKinds = new Map(kindCache.value);
+      let kindChanged = false;
+      done.forEach(key => {
+        if (nextKinds.delete(key)) kindChanged = true;
+      });
+      if (kindChanged) {
+        kindCache.value = nextKinds;
+        saveKindScanCache(nextKinds);
+      }
     }
 
     selected.value = new Set([...selected.value].filter(key => !done.has(key)));
@@ -933,12 +1339,17 @@ async function exportSelectedAsFiles(): Promise<void> {
  * 返回 true 让灯箱直接顺滑切到下一张，无需关闭重开。
  */
 async function deleteSingleFromLightbox(item: LightboxItem): Promise<boolean> {
-  const key = item.favoritePath || item.src;
+  const key = normalizeImagePath(item.favoritePath || item.src);
+  const kind = imageKindOf(key);
   const ok = await confirmDialog({
     title: '删除这张图片',
-    text:
-      '将从磁盘删除这张图片及其提示词侧写文件，无法恢复。\n\n' +
-      '聊天记录不会被改动：楼层卡片会显示「图片文件已删除」并退回可重新生成的状态。',
+    text: buildGalleryDeleteConfirmText({
+      count: 1,
+      favoriteCount: isFavoriteImage(key) ? 1 : 0,
+      bonusCount: kind === 'bonus' ? 1 : 0,
+      propCount: kind === 'prop' ? 1 : 0,
+      single: true,
+    }),
     confirmText: '删除',
     tone: 'danger',
   });
@@ -958,6 +1369,12 @@ async function deleteSingleFromLightbox(item: LightboxItem): Promise<boolean> {
       const nextSizes = new Map(sizes.value);
       nextSizes.delete(key);
       sizes.value = nextSizes;
+    }
+    if (kindCache.value.has(key)) {
+      const nextKinds = new Map(kindCache.value);
+      nextKinds.delete(key);
+      kindCache.value = nextKinds;
+      saveKindScanCache(nextKinds);
     }
     toastr.success('已删除这张图片', '图库');
     return true;
@@ -1108,7 +1525,7 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
         class="bbi-btn bbi-btn-sm gal-select-toggle"
         :class="{ 'is-on': selecting }"
         type="button"
-        :disabled="!tabGroups.length"
+        :disabled="!hasAnyInCurrentTab"
         :title="selecting ? '退出管理' : '管理图片（按分组或挑选下载 / 删除）'"
         @click="toggleSelecting"
       >
@@ -1122,23 +1539,92 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
       </span>
     </div>
 
+    <!-- 浏览态顶部单选分类栏（仅剧情主标签页显示，统一作用于下方全部角色分组） -->
+    <div
+      v-if="!selecting && subTab === 'all' && storyRawGroups.length"
+      class="gal-filterbar"
+      role="tablist"
+      aria-label="图库分类筛选"
+    >
+      <button
+        type="button"
+        class="gal-fchip"
+        :class="{ 'is-on': browseFilter === 'all' }"
+        role="tab"
+        :aria-selected="browseFilter === 'all'"
+        @click="selectBrowseFilter('all')"
+      >
+        全部
+        <span class="gal-fchip-num">{{ storyKindCounts.all }}</span>
+      </button>
+      <button
+        type="button"
+        class="gal-fchip"
+        :class="{ 'is-on': browseFilter === 'story' }"
+        role="tab"
+        :aria-selected="browseFilter === 'story'"
+        @click="selectBrowseFilter('story')"
+      >
+        剧情
+        <span class="gal-fchip-num">{{ storyKindCounts.story }}</span>
+      </button>
+      <button
+        type="button"
+        class="gal-fchip"
+        :class="{ 'is-on': browseFilter === 'bonus' }"
+        role="tab"
+        :aria-selected="browseFilter === 'bonus'"
+        @click="selectBrowseFilter('bonus')"
+      >
+        <Icon name="gift" :size="11" class="gal-fchip-ico is-bonus" />
+        特典
+        <span class="gal-fchip-num">{{ storyKindCounts.bonus }}</span>
+      </button>
+      <button
+        type="button"
+        class="gal-fchip"
+        :class="{ 'is-on': browseFilter === 'favorite' }"
+        role="tab"
+        :aria-selected="browseFilter === 'favorite'"
+        @click="selectBrowseFilter('favorite')"
+      >
+        <Icon name="star-fill" :size="11" class="gal-fchip-ico is-fav" />
+        收藏
+        <span class="gal-fchip-num">{{ storyKindCounts.favorite }}</span>
+      </button>
+      <button
+        type="button"
+        class="gal-fchip"
+        :class="{ 'is-on': browseFilter === 'prop' }"
+        role="tab"
+        :aria-selected="browseFilter === 'prop'"
+        @click="selectBrowseFilter('prop')"
+      >
+        <Icon name="card-shell" :size="11" class="gal-fchip-ico is-prop" />
+        道具卡
+        <span class="gal-fchip-num">{{ storyKindCounts.prop }}</span>
+      </button>
+      <span v-if="kindScanning > 0" class="gal-scan-hint">识别中…</span>
+    </div>
+
     <!-- 管理态操作条:紧跟工具条、sticky 吸顶。按角色整组勾选或逐张挑选后可一键导出或删除。 -->
     <div v-if="selecting" class="gal-actionbar">
       <div class="gal-actionbar-main">
         <span class="gal-actionbar-count">已选 {{ selectedCount }} 张</span>
         <button
-          class="bbi-btn bbi-btn-sm"
+          class="bbi-btn bbi-btn-sm gal-clear-sel-btn"
           type="button"
-          :disabled="!selectedCount || deleting || exporting"
+          title="取消当前已勾选的图片（不会删除图片）"
+          :disabled="!selectedCount || deleting || verifying || exporting"
           @click="selected = new Set(); exportMenuOpen = false"
         >
-          清空
+          取消
         </button>
         <button
           v-if="subTab === 'favorites'"
           class="bbi-btn bbi-btn-sm"
           type="button"
-          :disabled="!selectedCount || deleting || exporting"
+          :disabled="!selectedCount || deleting || verifying || exporting"
           @click="unfavoriteSelected"
         >
           <Icon name="star" />
@@ -1148,7 +1634,7 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
           class="bbi-btn bbi-btn-sm gal-download-btn"
           :class="{ 'is-on': exportMenuOpen }"
           type="button"
-          :disabled="!selectedCount || deleting || exporting"
+          :disabled="!selectedCount || deleting || verifying || exporting"
           :title="selectedCount === 1 ? '直接下载这张原图' : '导出所选图片（打包 ZIP 或逐张原图）'"
           @click="onDownloadButtonClick"
         >
@@ -1158,12 +1644,79 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
         <button
           class="bbi-btn bbi-btn-sm bbi-btn-danger"
           type="button"
-          :disabled="!selectedCount || deleting || exporting"
+          :disabled="!selectedCount || deleting || verifying || exporting"
           @click="deleteSelected"
         >
           <Icon name="trash" />
-          {{ deleting ? '删除中…' : '删除' }}
+          {{ verifying ? '核验中…' : deleting ? '删除中…' : '删除' }}
         </button>
+      </div>
+      <!-- 管理态多选排除栏（仅剧情页）：统一作用于下方所勾选角色卡，所见即所得防误删 -->
+      <div v-if="subTab === 'all'" class="gal-manage-filter" role="group" aria-label="管理态筛选与保护">
+        <button
+          type="button"
+          class="gal-mchip"
+          :class="{ 'is-on': manageFilter.story }"
+          :aria-pressed="manageFilter.story"
+          title="勾选以包含普通剧情图，取消勾选则隐藏保护"
+          @click="toggleManageKind('story')"
+        >
+          <span class="gal-mchip-box"><Icon v-if="manageFilter.story" name="check" :size="9" /></span>
+          剧情
+          <span class="gal-fchip-num">{{ storyKindCounts.story }}</span>
+        </button>
+        <button
+          type="button"
+          class="gal-mchip"
+          :class="{ 'is-on': manageFilter.bonus }"
+          :aria-pressed="manageFilter.bonus"
+          title="勾选以包含特典盲盒，取消勾选则隐藏保护"
+          @click="toggleManageKind('bonus')"
+        >
+          <span class="gal-mchip-box"><Icon v-if="manageFilter.bonus" name="check" :size="9" /></span>
+          <Icon name="gift" :size="11" class="gal-fchip-ico is-bonus" />
+          特典
+          <span class="gal-fchip-num">{{ storyKindCounts.bonus }}</span>
+        </button>
+        <button
+          type="button"
+          class="gal-mchip"
+          :class="{ 'is-on': manageFilter.prop }"
+          :aria-pressed="manageFilter.prop"
+          title="勾选以包含剧情道具卡，取消勾选则隐藏保护"
+          @click="toggleManageKind('prop')"
+        >
+          <span class="gal-mchip-box"><Icon v-if="manageFilter.prop" name="check" :size="9" /></span>
+          <Icon name="card-shell" :size="11" class="gal-fchip-ico is-prop" />
+          道具卡
+          <span class="gal-fchip-num">{{ storyKindCounts.prop }}</span>
+        </button>
+        <span class="gal-mchip-sep" aria-hidden="true" />
+        <button
+          type="button"
+          class="gal-mchip gal-mchip-fav"
+          :class="{
+            'is-protect': manageFilter.favoriteMode === 'exclude',
+            'is-only': manageFilter.favoriteMode === 'only',
+          }"
+          :aria-pressed="manageFilter.favoriteMode !== 'all'"
+          :title="
+            manageFilter.favoriteMode === 'only'
+              ? '当前仅显示已收藏图片，点击取消'
+              : manageFilter.favoriteMode === 'exclude'
+                ? '已隐藏保护所有带星标收藏的图片，点击取消保护'
+                : '勾选以隐藏并保护所有已收藏图片（含被收藏的特典与道具卡）'
+          "
+          @click="toggleManageExcludeFavorite"
+        >
+          <span v-if="manageFilter.favoriteMode !== 'only'" class="gal-mchip-box">
+            <Icon v-if="manageFilter.favoriteMode === 'exclude'" name="check" :size="9" />
+          </span>
+          <Icon name="star-fill" :size="11" class="gal-fchip-ico is-fav" />
+          {{ manageFilter.favoriteMode === 'only' ? '仅已收藏' : '排除已收藏' }}
+          <Icon v-if="manageFilter.favoriteMode === 'only'" name="close" :size="10" />
+        </button>
+        <span v-if="kindScanning > 0" class="gal-scan-hint">识别中…</span>
       </div>
       <div v-if="exportMenuOpen && selectedCount > 1" class="gal-export-strip">
         <button
@@ -1204,7 +1757,7 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
       <button class="bbi-btn bbi-btn-sm" type="button" @click="load"><Icon name="refresh" /> 重试</button>
     </div>
 
-    <div v-else-if="!tabGroups.length" class="gal-state">
+    <div v-else-if="!hasAnyInCurrentTab" class="gal-state">
       <Icon :name="subTab === 'favorites' ? 'star' : subTab === 'studio' ? 'studio' : 'gallery'" :size="34" />
       <p class="gal-state-title">
         {{ subTab === 'favorites' ? '还没有收藏的图片' : subTab === 'studio' ? '还没有存入绘台的图片' : '还没有图片' }}
@@ -1218,6 +1771,12 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
               : '在聊天里生成图片后，会按角色自动归类到这里。'
         }}
       </p>
+    </div>
+
+    <div v-else-if="!tabGroups.length && hasStoryFilterActive" class="gal-state gal-state-compact">
+      <p class="gal-state-title">当前筛选条件下没有图片</p>
+      <p class="gal-state-hint">可调整上方筛选或保护选项，也可点下方按钮立即恢复显示全部图片。</p>
+      <button class="bbi-btn bbi-btn-sm" type="button" @click="resetStoryFilter">恢复显示全部</button>
     </div>
 
     <p v-else-if="!filtered.length" class="gal-state-inline">没有匹配「{{ query }}」的角色。</p>
@@ -1251,9 +1810,86 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
             @click="toggleFold(group.folder)"
           >
             <Icon name="chevron" class="gal-caret" :class="{ 'is-collapsed': !expanded.has(group.folder) }" />
-            <span class="gal-name">{{ group.name }}</span>
-            <span class="gal-badge">{{ group.images.length }}</span>
-            <span v-if="groupSizeText(group)" class="gal-size">{{ groupSizeText(group) }}</span>
+            <div class="gal-fold-main">
+              <div class="gal-fold-title-row">
+                <span class="gal-name">{{ group.name }}</span>
+                <span class="gal-badge">{{
+                  group.totalCount !== undefined && group.totalCount !== group.images.length
+                    ? `${group.images.length} / ${group.totalCount}`
+                    : group.images.length
+                }}</span>
+                <span v-if="groupSizeText(group)" class="gal-size">{{ groupSizeText(group) }}</span>
+              </div>
+              <!-- 每张角色卡的分类型张数明细：折叠着也能一眼看出本卡剧情/特典/收藏/道具卡各有多少张 -->
+              <div v-if="subTab === 'all' && group.stats" class="gal-group-stats">
+                <template v-if="!selecting">
+                  <span
+                    v-if="group.stats.totalStory > 0"
+                    class="gal-gstat"
+                    :class="{ 'is-hit': browseFilter === 'story' }"
+                  >
+                    剧情 {{ group.stats.totalStory }}
+                  </span>
+                  <span
+                    v-if="group.stats.totalBonus > 0"
+                    class="gal-gstat"
+                    :class="{ 'is-hit': browseFilter === 'bonus' }"
+                  >
+                    <Icon name="gift" :size="10" class="gal-fchip-ico is-bonus" />
+                    特典 {{ group.stats.totalBonus }}
+                  </span>
+                  <span
+                    v-if="group.stats.totalFavorite > 0"
+                    class="gal-gstat"
+                    :class="{ 'is-hit': browseFilter === 'favorite' }"
+                  >
+                    <Icon name="star-fill" :size="10" class="gal-fchip-ico is-fav" />
+                    收藏 {{ group.stats.totalFavorite }}
+                  </span>
+                  <span
+                    v-if="group.stats.totalProp > 0"
+                    class="gal-gstat"
+                    :class="{ 'is-hit': browseFilter === 'prop' }"
+                  >
+                    <Icon name="card-shell" :size="10" class="gal-fchip-ico is-prop" />
+                    道具卡 {{ group.stats.totalProp }}
+                  </span>
+                </template>
+                <template v-else>
+                  <span v-if="group.stats.shownStory > 0" class="gal-gstat is-hit">
+                    剧情 {{ group.stats.shownStory }}
+                  </span>
+                  <span v-if="group.stats.shownBonus > 0" class="gal-gstat is-hit">
+                    <Icon name="gift" :size="10" class="gal-fchip-ico is-bonus" />
+                    特典 {{ group.stats.shownBonus }}
+                  </span>
+                  <span v-if="group.stats.shownProp > 0" class="gal-gstat is-hit">
+                    <Icon name="card-shell" :size="10" class="gal-fchip-ico is-prop" />
+                    道具卡 {{ group.stats.shownProp }}
+                  </span>
+                  <span
+                    v-if="manageFilter.favoriteMode === 'only' && group.stats.shownFavorite > 0"
+                    class="gal-gstat is-hit"
+                  >
+                    <Icon name="star-fill" :size="10" class="gal-fchip-ico is-fav" />
+                    仅收藏 {{ group.stats.shownFavorite }}
+                  </span>
+                  <span
+                    v-else-if="manageFilter.favoriteMode === 'all' && group.stats.shownFavorite > 0"
+                    class="gal-gstat"
+                  >
+                    <Icon name="star-fill" :size="10" class="gal-fchip-ico is-fav" />
+                    含收藏 {{ group.stats.shownFavorite }}
+                  </span>
+                  <span
+                    v-if="group.totalCount !== undefined && group.totalCount > group.images.length"
+                    class="gal-gstat is-protected"
+                  >
+                    已保 {{ group.totalCount - group.images.length }}
+                  </span>
+                </template>
+              </div>
+            </div>
           </button>
         </div>
 
@@ -1295,11 +1931,31 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
                       {{ cell.items.length }}
                     </span>
                     <span
-                      v-if="!selecting && subTab !== 'favorites' && isFavoriteImage(cell.cover.key)"
-                      class="gal-fav-mark"
+                      v-if="showFavMark(cell.cover.key) || showMediaKindMark(cell.cover.key)"
+                      class="gal-corner-marks"
                       aria-hidden="true"
                     >
-                      <Icon name="star-fill" :size="12" />
+                      <span
+                        v-if="showFavMark(cell.cover.key)"
+                        class="gal-corner-mark is-fav"
+                        title="已收藏"
+                      >
+                        <Icon name="star-fill" :size="9" />
+                      </span>
+                      <span
+                        v-if="showMediaKindMark(cell.cover.key) === 'bonus'"
+                        class="gal-corner-mark is-bonus"
+                        title="画集特典盲盒"
+                      >
+                        <Icon name="gift" :size="9" />
+                      </span>
+                      <span
+                        v-else-if="showMediaKindMark(cell.cover.key) === 'prop'"
+                        class="gal-corner-mark is-prop"
+                        title="剧情道具卡"
+                      >
+                        <Icon name="card-shell" :size="9" />
+                      </span>
                     </span>
                     <!-- 勾选角标:只在选择态出现,选中时填充主色 -->
                     <span v-if="selecting" class="gal-check" aria-hidden="true">
@@ -1320,60 +1976,7 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
             </div>
           </div>
         </div>
-        <StudioClusterModal
-      v-model:open="clusterModalOpen"
-      :category-name="activeCluster?.categoryName ?? '绘台'"
-      :items="activeClusterItems"
-      :prompt-text="clusterPromptText"
-      :busy="clusterDeleting"
-      @delete-keys="handleClusterDeleteKeys"
-    />
-
-    <ModalMask :open="studioCatManageOpen" @close="studioCatManageOpen = false">
-      <div class="bbi-modal gal-cat-modal" role="dialog" aria-modal="true" aria-label="绘台图库分类管理">
-        <div class="bbi-modal-head">
-          <h3 class="bbi-modal-title">绘台图库分类管理</h3>
-          <button class="bbi-icon-mini" type="button" aria-label="关闭" @click="studioCatManageOpen = false">
-            <Icon name="close" :size="14" />
-          </button>
-        </div>
-        <div class="gal-cat-add-row">
-          <input
-            v-model="studioNewCatDraft"
-            class="bbi-input gal-cat-input"
-            placeholder="输入新分类名（如：圣诞壁纸 / 立绘）"
-            maxlength="32"
-            @keydown.enter.prevent="handleGalleryAddStudioCat"
-          />
-          <button class="bbi-btn bbi-btn-sm bbi-btn-primary" type="button" @click="handleGalleryAddStudioCat">
-            <Icon name="plus" :size="12" /> 添加
-          </button>
-        </div>
-        <div class="gal-cat-list">
-          <div class="gal-cat-row">
-            <Icon name="tag" :size="13" />
-            <span class="gal-cat-name">{{ STUDIO_UNCLASSIFIED_LABEL }}</span>
-            <span class="gal-badge">默认</span>
-          </div>
-          <div v-for="cat in allStudioCategoryNames" :key="cat" class="gal-cat-row">
-            <Icon name="tag" :size="13" />
-            <span class="gal-cat-name">{{ cat }}</span>
-            <button
-              class="bbi-icon-mini"
-              type="button"
-              title="从分类列表移除"
-              @click="handleGalleryRemoveStudioCat(cat)"
-            >
-              <Icon name="trash" :size="12" />
-            </button>
-          </div>
-        </div>
-        <p class="gal-cat-tip">
-          绘台未选择分类时默认存入「未分类」；移除分类仅移出快捷列表，不会删除已存入图库的图片。
-        </p>
-      </div>
-    </ModalMask>
-  </section>
+      </section>
     </div>
 
     <StudioClusterModal
@@ -1478,19 +2081,176 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.gal-fav-mark {
+/* 左上角迷你身份角标（最多 2 枚：收藏星标 + 特典礼盒或道具小卡），极小不遮画面、不跨屏 */
+.gal-corner-marks {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: 4px;
+  left: 4px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 28px);
+  pointer-events: none;
+}
+.gal-corner-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
   border-radius: 50%;
-  background: oklch(0 0 0 / 0.5);
+  background: oklch(0 0 0 / 0.56);
+  line-height: 1;
+}
+.gal-corner-mark.is-fav {
   color: #f6c453;
-  pointer-events: none;
+}
+.gal-corner-mark.is-bonus {
+  color: #f4a8d8;
+}
+.gal-corner-mark.is-prop {
+  color: #7dd3fc;
+}
+
+/* —— 浏览态顶部单选分类条 & 管理态多选排除条 —— */
+.gal-filterbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 12px;
+}
+.gal-fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-surface);
+  color: var(--bbi-ink-muted);
+  font-family: var(--bbi-font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+  transition:
+    color var(--bbi-dur) var(--bbi-ease),
+    background var(--bbi-dur) var(--bbi-ease),
+    border-color var(--bbi-dur) var(--bbi-ease);
+}
+.gal-fchip:hover {
+  color: var(--bbi-ink);
+  border-color: var(--bbi-line-strong);
+  background: var(--bbi-surface-2);
+}
+.gal-fchip.is-on {
+  color: var(--bbi-accent);
+  border-color: var(--bbi-accent);
+  background: var(--bbi-accent-soft);
+  font-weight: 600;
+}
+.gal-fchip-num {
+  font-family: var(--bbi-font-mono);
+  font-size: 10.5px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+.gal-fchip-ico.is-fav {
+  color: #e6ad2b;
+}
+.gal-fchip-ico.is-bonus {
+  color: #d97cb8;
+}
+.gal-fchip-ico.is-prop {
+  color: #3898c8;
+}
+.gal-scan-hint {
+  font-size: 11px;
+  color: var(--bbi-ink-muted);
+  margin-left: 2px;
+}
+
+.gal-manage-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--bbi-line);
+}
+.gal-mchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--bbi-line);
+  border-radius: var(--bbi-radius-pill);
+  background: var(--bbi-surface-2);
+  color: var(--bbi-ink-muted);
+  font-family: var(--bbi-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  cursor: pointer;
+  transition:
+    color var(--bbi-dur) var(--bbi-ease),
+    background var(--bbi-dur) var(--bbi-ease),
+    border-color var(--bbi-dur) var(--bbi-ease);
+}
+.gal-mchip:hover {
+  border-color: var(--bbi-line-strong);
+  color: var(--bbi-ink);
+}
+.gal-mchip.is-on {
+  border-color: var(--bbi-accent);
+  background: var(--bbi-accent-soft);
+  color: var(--bbi-ink);
+  font-weight: 600;
+}
+.gal-mchip.is-protect {
+  border-color: #d8a229;
+  background: color-mix(in srgb, #f6c453 16%, var(--bbi-surface));
+  color: var(--bbi-ink);
+  font-weight: 600;
+}
+.gal-mchip.is-only {
+  border-color: #d8a229;
+  background: color-mix(in srgb, #f6c453 20%, var(--bbi-surface));
+  color: var(--bbi-ink);
+  font-weight: 600;
+}
+.gal-mchip-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--bbi-line-strong);
+  border-radius: 3px;
+  background: var(--bbi-surface);
+  color: #fff;
+  flex: 0 0 auto;
+}
+.gal-mchip.is-on .gal-mchip-box {
+  border-color: var(--bbi-accent);
+  background: var(--bbi-accent);
+}
+.gal-mchip.is-protect .gal-mchip-box {
+  border-color: #d8a229;
+  background: #d8a229;
+}
+.gal-mchip-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--bbi-line-strong);
+  margin: 0 1px;
+  flex: 0 0 auto;
+}
+.gal-state-compact {
+  padding: 46px 16px;
 }
 
 /* —— 题首右侧刷新 —— */
@@ -1652,7 +2412,7 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
   gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 11px 14px;
+  padding: 10px 14px;
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -1660,6 +2420,44 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
   font-family: var(--bbi-font-sans);
   text-align: left;
   cursor: pointer;
+}
+.gal-fold-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gal-fold-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.gal-group-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.gal-gstat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--bbi-ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gal-gstat.is-hit {
+  color: var(--bbi-ink);
+  font-weight: 600;
+}
+.gal-gstat.is-protected {
+  color: var(--bbi-ink-muted);
+  opacity: 0.78;
 }
 .gal-fold-trigger:focus-visible {
   outline: 2px solid var(--bbi-accent);
@@ -1941,6 +2739,15 @@ async function open(image: GalleryImage, group: GalleryGroup): Promise<void> {
   }
   .gal-name {
     font-size: 13px;
+  }
+  .gal-corner-mark {
+    width: 15px;
+    height: 15px;
+  }
+  .gal-fchip,
+  .gal-mchip {
+    font-size: 11px;
+    padding: 2.5px 7px;
   }
 }
 

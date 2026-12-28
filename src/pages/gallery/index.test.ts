@@ -5,10 +5,11 @@ import { createRenderer, nextTick, ssrContextKey } from 'vue';
 import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc';
 import Gallery from './index.vue';
 import { listUserImageFolders, listUserImages, probeUserImage } from '@/st/images';
-import { deleteImageFileOnly } from '@/floor/storage';
+import { deleteImageFileOnly, sidecarPathFor } from '@/floor/storage';
 import { isImageMissing, resetMissingImages } from '@/floor/missingImages';
 import { openLightbox } from '@/floor/lightbox';
 import { confirmDialog } from '@/components/confirm';
+import { settings } from '@/state/settings';
 
 declare const toastr: { success: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
 
@@ -144,11 +145,14 @@ async function mount(): Promise<TestNode> {
 beforeEach(() => {
   stored = new Map();
   resetMissingImages();
+  settings.favoriteImages = [];
+  settings.imageKinds = {};
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => stored.get(key) ?? null,
     setItem: (key: string, value: string) => { stored.set(key, value); },
   });
   vi.stubGlobal('toastr', { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() });
+  vi.mocked(sidecarPathFor).mockReturnValue('');
   vi.mocked(listUserImageFolders).mockResolvedValue([alpha, beta]);
   vi.mocked(listUserImages).mockImplementation(async folder =>
     Array.from({ length: folder === alpha ? 53 : 5 }, (_, i) => `image-${i}.png`),
@@ -504,5 +508,186 @@ describe('gallery multi-select delete', () => {
     expect(vi.mocked(listUserImages).mock.calls.length).toBe(listCallsBefore);
     expect(after[0]).toBeTruthy();
     expect(after[0]).not.toBe(before[0]);
+  });
+});
+
+describe('gallery category filters, corner badges, and protected delete', () => {
+  const kStory0 = keyOf(alpha, 'image-0.png');
+  const kStoryFav = keyOf(alpha, 'image-1.png');
+  const kBonus = keyOf(alpha, 'image-2.png');
+  const kProp = keyOf(alpha, 'image-3.png');
+  const kPropFav = keyOf(alpha, 'image-4.png');
+
+  beforeEach(() => {
+    vi.mocked(listUserImageFolders).mockResolvedValue([alpha]);
+    vi.mocked(listUserImages).mockResolvedValue([
+      'image-0.png',
+      'image-1.png',
+      'image-2.png',
+      'image-3.png',
+      'image-4.png',
+    ]);
+    settings.favoriteImages = [kStoryFav, kPropFav];
+    settings.imageKinds = {
+      [kBonus]: 'bonus',
+      [kProp]: 'prop',
+      [kPropFav]: 'prop',
+    };
+  });
+
+  it('shows 5 single-select filter chips while browsing, per-character breakdown counts, and mini corner marks for fav/bonus/prop', async () => {
+    const root = await mount();
+    const chips = find(root, '.gal-fchip');
+    expect(chips.map(c => text(c).replace(/\s+/g, ''))).toEqual([
+      '全部5',
+      '剧情2',
+      '特典1',
+      '收藏2',
+      '道具卡2',
+    ]);
+    // 角色卡折叠状态下就能直接看到本卡各类型张数
+    expect(find(root, '.gal-gstat').map(s => text(s).replace(/\s+/g, ''))).toEqual([
+      '剧情2',
+      '特典1',
+      '收藏2',
+      '道具卡2',
+    ]);
+
+    await click(find(root, '.gal-fold-trigger')[0]);
+    expect(find(root, '.gal-thumb')).toHaveLength(5);
+    const marksAll = find(root, '.gal-corner-mark');
+    expect(marksAll.filter(m => String(m.props.class).includes('is-fav'))).toHaveLength(2);
+    expect(marksAll.filter(m => String(m.props.class).includes('is-bonus'))).toHaveLength(1);
+    expect(marksAll.filter(m => String(m.props.class).includes('is-prop'))).toHaveLength(2);
+
+    // 切到「道具卡」仅展示 2 张道具卡，其中被收藏的仍保留双角标
+    await click(chips[4]);
+    expect(find(root, '.gal-thumb')).toHaveLength(2);
+    expect(find(root, '.gal-badge').map(text)).toEqual(['2 / 5']);
+    const marksProp = find(root, '.gal-corner-mark');
+    expect(marksProp.filter(m => String(m.props.class).includes('is-fav'))).toHaveLength(1);
+    expect(marksProp.filter(m => String(m.props.class).includes('is-prop'))).toHaveLength(2);
+  });
+
+  it('inherits browse filter into management multi-select exclusion, protects favorited props, and renames clear button to 取消', async () => {
+    const root = await mount();
+    // 浏览态切到「道具卡」再点「管理」
+    await click(find(root, '.gal-fchip')[4]);
+    await click(find(root, '.gal-select-toggle')[0]);
+    await click(find(root, '.gal-fold-trigger')[0]);
+
+    // 浏览筛选条隐藏，操作条内切为多选排除条；按钮文案为「取消」
+    expect(find(root, '.gal-filterbar')).toHaveLength(0);
+    expect(find(root, '.gal-manage-filter')).toHaveLength(1);
+    expect(text(find(root, '.gal-clear-sel-btn')[0]).trim()).toBe('取消');
+
+    // 默认开启「排除已收藏」→ 2 张道具卡中被收藏的 image-4.png 被隐藏保护，只剩未收藏的 image-3.png；角色卡副行同步显示待操作数与已保护数
+    expect(find(root, '.gal-thumb')).toHaveLength(1);
+    expect(find(root, '.gal-badge').map(text)).toEqual(['1 / 5']);
+    expect(find(root, '.gal-gstat').map(s => text(s).replace(/\s+/g, ''))).toEqual([
+      '道具卡1',
+      '已保4',
+    ]);
+
+    // 整组全选只选中未收藏的道具卡 image-3.png
+    await change(find(root, '.gal-group-check')[0].children[0]);
+    expect(text(find(root, '.gal-actionbar-count')[0])).toContain('1');
+
+    // 点「取消」仅取消勾选，绝不删图
+    await click(find(root, '.gal-clear-sel-btn')[0]);
+    expect(text(find(root, '.gal-actionbar-count')[0])).toContain('0');
+    expect(vi.mocked(deleteImageFileOnly)).not.toHaveBeenCalled();
+
+    // 重新全选并删除 → 只删除 image-3.png，不误删已收藏道具卡 image-4.png
+    await change(find(root, '.gal-group-check')[0].children[0]);
+    await click(find(root, '.bbi-btn-danger')[0]);
+    await flush();
+    expect(vi.mocked(deleteImageFileOnly).mock.calls.map(c => c[0])).toEqual([kProp]);
+    expect(vi.mocked(confirmDialog).mock.calls[0][0].text).toContain('剧情道具卡：1 张');
+  });
+
+  it('prunes hidden selections when filter changes and shows full breakdown when deleting protected items', async () => {
+    const root = await mount();
+    await click(find(root, '.gal-select-toggle')[0]);
+    await click(find(root, '.gal-fold-trigger')[0]);
+
+    // 取消「排除已收藏」让全部 5 张（含收藏/特典/道具卡）可见，折叠角色卡同步醒目提示「含收藏 2」
+    await click(find(root, '.gal-mchip-fav')[0]);
+    expect(find(root, '.gal-thumb')).toHaveLength(5);
+    expect(find(root, '.gal-gstat').map(s => text(s).replace(/\s+/g, ''))).toContain('含收藏2');
+    // 管理态缩略图角标依然常显
+    const marksSel = find(root, '.gal-corner-mark');
+    expect(marksSel.filter(m => String(m.props.class).includes('is-fav'))).toHaveLength(2);
+    expect(marksSel.filter(m => String(m.props.class).includes('is-bonus'))).toHaveLength(1);
+    expect(marksSel.filter(m => String(m.props.class).includes('is-prop'))).toHaveLength(2);
+
+    // 整组全选 5 张，然后重新开启「排除已收藏」→ 被隐藏的 2 张收藏图立刻从选中里踢掉（防幽灵删除）
+    await change(find(root, '.gal-group-check')[0].children[0]);
+    expect(text(find(root, '.gal-actionbar-count')[0])).toContain('5');
+    await click(find(root, '.gal-mchip-fav')[0]);
+    expect(text(find(root, '.gal-actionbar-count')[0])).toContain('3');
+
+    // 再关掉排除已收藏，全选 5 张并点删除，检查确认弹窗里的完整分类明细提示
+    await click(find(root, '.gal-mchip-fav')[0]);
+    await change(find(root, '.gal-group-check')[0].children[0]);
+    await click(find(root, '.bbi-btn-danger')[0]);
+    await flush();
+    const confirmText = vi.mocked(confirmDialog).mock.calls[0][0].text;
+    expect(confirmText).toContain('已收藏图片：2 张');
+    expect(confirmText).toContain('特典盲盒：1 张');
+    expect(confirmText).toContain('剧情道具卡：2 张');
+  });
+
+  it('verifies unresolved legacy sidecars before deletion and auto-protects hidden legacy bonus & prop images', async () => {
+    // 模拟 3 张从未被索引过的存量老图（未展开直接全选删除）
+    settings.favoriteImages = [];
+    settings.imageKinds = {};
+    vi.mocked(listUserImages).mockResolvedValue(['old-story.png', 'old-bonus.png', 'old-prop.png']);
+    vi.mocked(sidecarPathFor).mockImplementation(p => `/user/files/${p.split('/').pop()!.replace('.png', '.json')}`);
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('bonus_stamp_album_v1.json')) {
+        return { ok: false, status: 404, json: async () => ({}) } as Response;
+      }
+      if (url.includes('old-bonus.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            prompt: '<bbi_image>1girl<bonus>{"id":"b1","title":"雪夜特典","category":"daily"}</bonus></bbi_image>',
+          }),
+        } as Response;
+      }
+      if (url.includes('old-prop.json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            prompt: '<bbi_image>no humans<prop>{"layout":"excerpt","material":"parchment","title":"密信"}</prop></bbi_image>',
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ prompt: '<bbi_image>1girl, smiling</bbi_image>' }),
+      } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const root = await mount();
+    // 浏览态先切到「剧情」，不展开角色，直接进「管理」并勾选整组全选（此时只留剧情、排除特典和道具卡）
+    await click(find(root, '.gal-fchip')[1]);
+    await click(find(root, '.gal-select-toggle')[0]);
+    await change(find(root, '.gal-group-check')[0].children[0]);
+    await click(find(root, '.bbi-btn-danger')[0]);
+    await flush();
+
+    // 删前核验自动识别并护住存量老特典 + 老道具卡，只删普通剧情图！
+    expect(vi.mocked(deleteImageFileOnly).mock.calls.map(c => c[0])).toEqual([
+      keyOf(alpha, 'old-story.png'),
+    ]);
+    const confirmText = vi.mocked(confirmDialog).mock.calls[0][0].text;
+    expect(confirmText).toContain('1 张存量特典盲盒');
+    expect(confirmText).toContain('1 张存量剧情道具卡');
   });
 });

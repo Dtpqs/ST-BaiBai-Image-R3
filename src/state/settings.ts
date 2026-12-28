@@ -1299,6 +1299,8 @@ export interface ImageSettings {
   storage: StoragePrefs;
   /** 图库收藏夹索引（仅保存归一化图片路径，不额外复制存储图片文件）。 */
   favoriteImages: string[];
+  /** 图库轻量图片类型索引（仅记录特典 bonus 与剧情道具卡 prop 的归一化路径，普通剧情图不入表）。 */
+  imageKinds: Record<string, RecordedImageKind>;
   /** 角色公式照封面路径映射（key 为 global:<名> 或 chat:<chatId>:<名>，value 为缩略图路径）。 */
   charPortraits: Record<string, string>;
   /** 角色公式照按构图类型保存的试画历史（key 为 global:<名> 或 chat:<chatId>:<名>）。 */
@@ -1680,6 +1682,7 @@ function defaults(): ImageSettings {
     excludes: excludesDefaults(),
     storage: { saveAsJpeg: true, keepJpegExif: false },
     favoriteImages: [],
+    imageKinds: {},
     charPortraits: {},
     charPortraitHistory: {},
     studioChars: [],
@@ -3013,6 +3016,16 @@ function normalize(raw: unknown): ImageSettings {
       ),
     )
     : [];
+  const rawKinds = r.imageKinds;
+  const cleanKinds: Record<string, RecordedImageKind> = {};
+  if (rawKinds && typeof rawKinds === 'object' && !Array.isArray(rawKinds)) {
+    for (const [k, v] of Object.entries(rawKinds as Record<string, unknown>)) {
+      if (v !== 'bonus' && v !== 'prop') continue;
+      const norm = normalizeImagePath(k);
+      if (norm) cleanKinds[norm] = v;
+    }
+  }
+  merged.imageKinds = cleanKinds;
   const rawPortraits = r.charPortraits;
   const cleanPortraits: Record<string, string> = {};
   if (rawPortraits && typeof rawPortraits === 'object' && !Array.isArray(rawPortraits)) {
@@ -3131,6 +3144,7 @@ function applyInto(target: ImageSettings, src: ImageSettings): void {
   target.excludes = src.excludes;
   target.storage = src.storage;
   target.favoriteImages = src.favoriteImages;
+  target.imageKinds = src.imageKinds ?? {};
   target.charPortraits = src.charPortraits;
   target.charPortraitHistory = src.charPortraitHistory;
   target.studioChars = src.studioChars ?? [];
@@ -3893,6 +3907,8 @@ export function clearAllVibesInPlan(p: NaiPlan): void {
   p.vibeIds = [];
 }
 
+export type RecordedImageKind = 'bonus' | 'prop';
+
 /** 图库收藏索引：只记录归一化图片路径，零冗余复制。 */
 export function isFavoriteImage(path: string): boolean {
   if (!path) return false;
@@ -3929,6 +3945,65 @@ export function removeFavoriteImages(paths: Iterable<string>): number {
   const before = settings.favoriteImages.length;
   settings.favoriteImages = settings.favoriteImages.filter(p => !toRemove.has(p));
   return before - settings.favoriteImages.length;
+}
+
+/** 读取图库轻索引中记录的图片类型（仅特典 bonus 与道具卡 prop，其余返回 null）。 */
+export function getRecordedImageKind(path: string): RecordedImageKind | null {
+  if (!path) return null;
+  const norm = normalizeImagePath(path);
+  const val = norm ? settings.imageKinds?.[norm] : undefined;
+  return val === 'bonus' || val === 'prop' ? val : null;
+}
+
+/** 记录或清除单张图片的特典/道具卡轻索引。 */
+export function setRecordedImageKind(path: string, kind: RecordedImageKind | null): void {
+  const norm = normalizeImagePath(path);
+  if (!norm) return;
+  if (!settings.imageKinds || typeof settings.imageKinds !== 'object') {
+    settings.imageKinds = {};
+  }
+  if (!kind) {
+    if (norm in settings.imageKinds) delete settings.imageKinds[norm];
+    return;
+  }
+  if (settings.imageKinds[norm] !== kind) {
+    settings.imageKinds[norm] = kind;
+  }
+}
+
+/** 批量写入特典/道具卡轻索引（仅在确有新增或变化时改写，避免多余写盘）。 */
+export function recordImageKindsBatch(entries: Iterable<readonly [string, RecordedImageKind]>): number {
+  const updates: Array<[string, RecordedImageKind]> = [];
+  const cur = settings.imageKinds && typeof settings.imageKinds === 'object' ? settings.imageKinds : {};
+  for (const [rawPath, kind] of entries) {
+    if (kind !== 'bonus' && kind !== 'prop') continue;
+    const norm = normalizeImagePath(rawPath);
+    if (!norm || cur[norm] === kind) continue;
+    updates.push([norm, kind]);
+  }
+  if (!updates.length) return 0;
+  const next: Record<string, RecordedImageKind> = { ...cur };
+  for (const [norm, kind] of updates) {
+    next[norm] = kind;
+  }
+  settings.imageKinds = next;
+  return updates.length;
+}
+
+/** 删图时同步清理特典/道具卡轻索引，防止留存悬空路径。 */
+export function removeRecordedImageKinds(paths: Iterable<string>): number {
+  const cur = settings.imageKinds;
+  if (!cur || typeof cur !== 'object') return 0;
+  const toRemove = new Set<string>();
+  for (const p of paths) {
+    const norm = normalizeImagePath(p);
+    if (norm && norm in cur) toRemove.add(norm);
+  }
+  if (!toRemove.size) return 0;
+  const next: Record<string, RecordedImageKind> = { ...cur };
+  for (const norm of toRemove) delete next[norm];
+  settings.imageKinds = next;
+  return toRemove.size;
 }
 
 /** 角色定妆封面索引读写（仅记录轻量缩略图路径）。 */

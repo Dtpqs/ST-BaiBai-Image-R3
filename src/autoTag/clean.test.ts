@@ -367,7 +367,7 @@ second useful line \u27e6P2\u27e7`,
     );
   });
 
-  it('handles nested markup blocks, [chat]...[/chat], code fences, and preserves passthrough wrappers like <content> and unclosed stray tags', () => {
+  it('handles nested protected widgets ([chat]/<phone>/code fences/HTML containers) while leaving unknown or custom tags untouched', () => {
     const nested = [
       '<content>',
       '外层正文第一段。',
@@ -376,27 +376,111 @@ second useful line \u27e6P2\u27e7`,
       '消息一行',
       '</chat>',
       '</phone>',
-      '[diary]',
-      '日记正文',
-      '[/diary]',
-      '```txt',
-      'code block line',
+      '[chat]',
+      '聊天消息',
+      '[/chat]',
+      '```html',
+      '<div class="card">前端渲染卡</div>',
       '```',
       '尾声正文，提到一个落单的 <chat> 标签。',
       '最后一行。',
       '</content>',
     ].join('\n');
 
-    // <content> 透传白名单：外层正文留在原地，不推出 </content>
+    // <content>：默认放行，外层正文留在原地
     expect(resolveSafeInsertLine(nested, 1)).toBe(1);
     // 多层嵌套 <phone><chat>...</chat></phone>：直接逃逸到最外层 </phone>（行 6）
     expect(resolveSafeInsertLine(nested, 4)).toBe(6);
-    // 成对方括号 [diary]...[/diary]：逃逸到 [/diary]（行 9）
+    // 成对方括号 [chat]...[/chat]：逃逸到 [/chat]（行 9）
     expect(resolveSafeInsertLine(nested, 8)).toBe(9);
-    // 代码围栏 ```...```：逃逸到闭合围栏（行 12）
+    // 代码围栏 ```html...```：逃逸到闭合围栏（行 12）
     expect(resolveSafeInsertLine(nested, 11)).toBe(12);
     // 落单未闭合 <chat>：绝不误触发逃逸
     expect(resolveSafeInsertLine(nested, 13)).toBe(13);
     expect(resolveSafeInsertLine(nested, 14)).toBe(14);
+  });
+
+  it('never pushes story images out of <context>, multi-act custom tags, plain <div> wrappers, while still protecting tables/details/flex-divs and chat widgets', () => {
+    // 1. 复现真实用户预设结构：<context><title>...</title><bbs_start>...\n</bbs_start> + 正文 + <span> + <bbs_end> + 尾部人物状态 + </context>
+    const contextWrapped = [
+      '<context><title>',
+      'Chapter: 2',
+      'Title: 雪夜长灯',
+      '</title><bbs_start>冬月十五·亥时二刻',
+      '</bbs_start>',
+      '',
+      '第一段正文：红烛摇曳，他抬手按住了桌案边缘。',
+      '',
+      '第二段正文：窗外寒风掠过廊檐，茶盏里升起细微白雾。',
+      '',
+      '<span style="color: var(--SmartThemeQuoteColor, #C5A059);">*第三段斜体心理描写。*</span>',
+      '',
+      '<bbs_end>冬月十五·亥时三刻</bbs_end>',
+      '',
+      '【所处】书房案前',
+      '【衣饰】玄色暗纹长袍',
+      '</context>',
+    ].join('\n');
+
+    const prepared = prepareTargetText(contextWrapped, []);
+    const p1 = prepared.segments.find(s => s.text.includes('第一段正文'))!;
+    const p2 = prepared.segments.find(s => s.text.includes('第二段正文'))!;
+    expect(p1).toBeDefined();
+    expect(p2).toBeDefined();
+    expect(resolveSafeInsertLine(contextWrapped, p1.sourceLine)).toBe(p1.sourceLine);
+    expect(resolveSafeInsertLine(contextWrapped, p2.sourceLine)).toBe(p2.sourceLine);
+
+    const injected = injectImageTags(contextWrapped, [
+      {
+        position: p1.id,
+        sourceLine: p1.sourceLine,
+        tag: 'scene_first_para',
+        nl: '',
+        negative: '',
+        characters: [],
+        size: 'portrait',
+      },
+      {
+        position: p2.id,
+        sourceLine: p2.sourceLine,
+        tag: 'scene_second_para',
+        nl: '',
+        negative: '',
+        characters: [],
+        size: 'landscape',
+      },
+    ]);
+    expect(injected.indexOf('scene_first_para')).toBeGreaterThan(injected.indexOf('第一段正文'));
+    expect(injected.indexOf('scene_first_para')).toBeLessThan(injected.indexOf('第二段正文'));
+    expect(injected.indexOf('scene_second_para')).toBeGreaterThan(injected.indexOf('第二段正文'));
+    expect(injected.indexOf('scene_second_para')).toBeLessThan(injected.indexOf('<bbs_end>'));
+    expect(injected.indexOf('scene_second_para')).toBeLessThan(injected.indexOf('</context>'));
+
+    // 2. 分幕自定义标签（<第一幕>/<第二幕>/<回忆>/普通 <div class="story">）：一律默认放行，绝不误推
+    const splitActs = [
+      '<div class="story">',
+      '<第一幕>',
+      '第一幕正文。',
+      '<chat>',
+      '{角色A|a.png|手机消息|23:40}',
+      '</chat>',
+      '</第一幕>',
+      '<第二幕>',
+      '第二幕正文。',
+      '<div style="display: flex; gap: 8px">',
+      '左右分栏内联卡片',
+      '</div>',
+      '<table>',
+      '<tr><td>表格行</td></tr>',
+      '</table>',
+      '</第二幕>',
+      '</div>',
+    ].join('\n');
+
+    expect(resolveSafeInsertLine(splitActs, 2)).toBe(2); // <第一幕> + 普通 <div> 放行
+    expect(resolveSafeInsertLine(splitActs, 4)).toBe(5); // 内嵌 <chat> 严格逃逸至 </chat>
+    expect(resolveSafeInsertLine(splitActs, 8)).toBe(8); // <第二幕> 放行
+    expect(resolveSafeInsertLine(splitActs, 10)).toBe(11); // display:flex <div> 卡片严格逃逸
+    expect(resolveSafeInsertLine(splitActs, 13)).toBe(14); // <table> 严格逃逸
   });
 });

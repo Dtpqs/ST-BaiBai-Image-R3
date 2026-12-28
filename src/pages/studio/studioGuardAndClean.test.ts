@@ -1,4 +1,5 @@
 import { unzipSync } from 'fflate';
+import { reactive } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -16,6 +17,10 @@ import {
   packCleanedImagesToZip,
   writeStudioImageBackToFloor,
 } from '@/pages/studio/studioHelpers';
+import {
+  sanitizeStudioSnapshotForStorage,
+  type StudioSessionSnapshot,
+} from '@/pages/studio/studioSessionStore';
 import { PROP_CARD_STYLE_POOL_OPTIONS } from '@/state/settings';
 
 const mockGetContext = vi.fn();
@@ -258,5 +263,94 @@ describe('绘台跨对话 floorAnchor 串台防线与「清除数据」Alpha 隐
     for (const opt of PROP_CARD_STYLE_POOL_OPTIONS) {
       expect(opt.label).not.toMatch(/\d+\s*套/);
     }
+  });
+
+  it('sanitizeStudioSnapshotForStorage 剥离 Vue 响应式 Proxy，确保 IndexedDB structuredClone 持久化不抛 DataCloneError', () => {
+    const rawSnap = {
+      v: 1,
+      savedAt: 1798456000000,
+      mode: 'txt2img',
+      customModel: 'nai-diffusion-5-full',
+      activeSizeTier: 'normal',
+      widthVal: 832,
+      heightVal: 1216,
+      stepsVal: 28,
+      scaleVal: 5,
+      cfgRescaleVal: 0,
+      samplerVal: 'k_euler_ancestral',
+      noiseScheduleVal: 'karras',
+      seedLocked: false,
+      seedVal: 42,
+      batchCount: 1,
+      selectedArtistId: '',
+      selectedArtistName: '',
+      randomArtistMode: false,
+      promptSections: reactive([{ isMain: true, label: '主提示词', text: '1girl, snow', collapsed: false }]),
+      nlText: '',
+      negativeOverride: '',
+      showAdvancedText: false,
+      characters: reactive([{ name: '雪见', tag: '1girl', nl: '', uc: '', center: { x: 0.5, y: 0.5 } }]),
+      preciseRefs: reactive([]),
+      refsOpen: false,
+      paramsOpen: false,
+      baseImageSrc: 'data:image/png;base64,BASE_SAME',
+      baseImageWidth: 832,
+      baseImageHeight: 1216,
+      img2imgStrength: 0.65,
+      img2imgNoise: 0,
+      enhanceScale: 1.5,
+      infillStrength: 0.8,
+      infillAddOriginal: true,
+      maskDataUrl: '',
+      hasMaskStroke: false,
+      inpaintCropBox: null,
+      augmentType: 'lineart',
+      augmentPrompt: '',
+      augmentEmotion: 'neutral',
+      augmentDefry: 0,
+      floorAnchor: reactive({ chatId: 'chat_1', floor: 2, slot: 0, promptHash: 'abc123' }),
+      linkedCharName: '雪见',
+      results: [
+        {
+          id: 'res_1',
+          url: 'data:image/png;base64,HUGE_IMAGE_DATA',
+          seed: 778899,
+          mode: 'txt2img',
+          beforeSrc: 'data:image/png;base64,UNRELATED_BEFORE',
+          promptTag: '1girl, snow',
+          studioSections: reactive([{ label: '主提示词', text: '1girl, snow', collapsed: false }]),
+          savedCategory: '柏宝绘_雪见',
+          savedPath: 'user/images/柏宝绘_雪见/res_1.png',
+          favorited: true,
+          meta: reactive({
+            backend: 'nai',
+            model: 'nai-diffusion-5-full',
+            positive: '1girl, snow',
+            negative: 'lowres',
+            width: 832,
+            height: 1216,
+            steps: 28,
+            scale: 5,
+            sampler: 'k_euler_ancestral',
+            seed: 778899,
+            characters: [{ prompt: '1girl', negative: '' }],
+          }),
+          createdAt: 1798456000000,
+        },
+      ],
+      activeResultId: 'res_1',
+    } as unknown as StudioSessionSnapshot;
+
+    // 确认未脱壳时 Vue Proxy 会触发 DataCloneError
+    expect(() => structuredClone(rawSnap)).toThrow();
+
+    const sanitized = sanitizeStudioSnapshotForStorage(rawSnap);
+    expect(() => structuredClone(sanitized)).not.toThrow();
+    expect(sanitized.results).toHaveLength(1);
+    expect(sanitized.results[0].url).toBe('/user/images/柏宝绘_雪见/res_1.png');
+    expect(sanitized.results[0].beforeSrc).toBeUndefined();
+    expect(sanitized.results[0].meta?.positive).toBe('1girl, snow');
+    expect(sanitized.results[0].studioSections?.[0]?.text).toBe('1girl, snow');
+    expect(sanitized.floorAnchor?.chatId).toBe('chat_1');
   });
 });

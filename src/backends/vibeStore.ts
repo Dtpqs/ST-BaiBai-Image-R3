@@ -28,8 +28,9 @@ function openLocalDb(): Promise<IDBDatabase> {
 
 async function writeLocalData(key: string, data: NaiVibeData): Promise<string> {
   const db = await openLocalDb();
+  const plain = JSON.parse(JSON.stringify(data)) as NaiVibeData;
   await new Promise<void>((resolve, reject) => {
-    const request = db.transaction(LOCAL_STORE_NAME, 'readwrite').objectStore(LOCAL_STORE_NAME).put(data, key);
+    const request = db.transaction(LOCAL_STORE_NAME, 'readwrite').objectStore(LOCAL_STORE_NAME).put(plain, key);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error ?? new Error('写入 Vibe 本地存储失败'));
   });

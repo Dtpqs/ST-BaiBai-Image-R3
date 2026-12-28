@@ -119,8 +119,14 @@ export async function applyMessageText(
   if (extraList.length > 0) {
     const nextExtra = { ...(message.extra ?? {}) };
     for (const item of extraList) {
-      if (item.value === undefined) delete nextExtra[item.key];
-      else nextExtra[item.key] = item.value;
+      if (item.value === undefined) {
+        delete nextExtra[item.key];
+      } else if (item.value !== null && typeof item.value === 'object') {
+        // 统一脱壳防 Vue Proxy 混入 message.extra，避免酒馆 swipe/edit 调 structuredClone 抛 DataCloneError
+        nextExtra[item.key] = JSON.parse(JSON.stringify(item.value));
+      } else {
+        nextExtra[item.key] = item.value;
+      }
     }
     message.extra = nextExtra;
   }

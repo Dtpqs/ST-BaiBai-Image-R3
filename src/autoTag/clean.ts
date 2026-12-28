@@ -381,121 +381,41 @@ export function cleanTargetText(mes: string, tags: string[]): string {
 }
 
 /**
- * 透传白名单标签：属于整楼正文外框、时间锚点、本插件自有标签或普通行内排版标签，
- * 允许 `<bbi_image>` 安全插入其内部段落下方，不视为“不可打断的前端美化组件块”。
+ * 方案 1（白名单保护 · 所有未知/自定义标签默认 100% 放行）：
+ * 绝不猜测用户预设自定义的未知标签（如 `<context>`、`<第一幕>`、`<回忆>` 等），
+ * 仅对以下三类确定无疑会炸排版或吞图的硬块做安全逃逸：
+ * 1. Markdown 代码围栏 ```` ```...``` ````（防止插进 ```` ```html ```` 前端渲染卡或代码块）；
+ * 2. 明确会炸排版的 HTML 硬容器（`<table>`/`<details>`/`<style>`/`<script>`/`<svg>`/`<iframe>`/`<pre>`/`<code>`，
+ *    以及带 `display: flex/grid/inline-flex/table` 内联布局样式的 `<div>`）；
+ * 3. 极少数公认纯聊天/手机小组件标签（`<chat>`/`<phone>`/`<wechat>`/`<sms>` 及对应方括号写法）。
  */
-const PASSTHROUGH_ANGLE_TAGS: ReadonlySet<string> = new Set([
-  // 整楼正文外框常见命名
-  'content',
-  'story',
-  'main',
-  'body',
-  'text',
-  'prose',
-  'novel',
-  'chapter',
-  'scene',
-  'narration',
-  'narrative',
-  'response',
-  'output',
-  'reply',
-  'story_body',
-  'main_text',
-  'article',
-  'section',
-  '正文',
-  '剧情',
-  '故事',
-  '内容',
-  // 柏宝书与柏宝绘自身标签
-  'bbs_start',
-  'bbs_end',
-  'bbi_image',
-  'bbi_prop',
-  'nl',
-  'negative',
-  'characters',
-  'size',
-  'prop',
-  'bonus',
-  'comic',
-  'layout',
-  // HTML 常见行内与正文排版标签
-  'p',
-  'span',
-  'a',
-  'b',
-  'i',
-  'u',
-  's',
-  'em',
-  'strong',
-  'mark',
-  'small',
-  'sub',
-  'sup',
-  'font',
-  'ruby',
-  'rt',
-  'rp',
-  'q',
-  'cite',
-  'abbr',
-  'del',
-  'ins',
-  'blockquote',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'center',
-  'big',
-  'tt',
-  'var',
-  'kbd',
-  'samp',
+const PROTECTED_HTML_HARD_TAGS: ReadonlySet<string> = new Set([
+  'table',
+  'details',
+  'style',
+  'script',
+  'svg',
+  'iframe',
+  'pre',
+  'code',
 ]);
 
-const HTML_VOID_TAGS: ReadonlySet<string> = new Set([
-  'area',
-  'base',
-  'br',
-  'col',
-  'embed',
-  'hr',
-  'img',
-  'input',
-  'link',
-  'meta',
-  'param',
-  'source',
-  'track',
-  'wbr',
+const PROTECTED_CHAT_WIDGET_TAGS: ReadonlySet<string> = new Set([
+  'chat',
+  'chatbox',
+  'phone',
+  'sms',
+  'wechat',
+  'qq',
+  'im',
+  'messenger',
+  '小手机',
+  '聊天',
+  '微信',
+  '短信',
 ]);
 
-const PASSTHROUGH_BRACKET_TAGS: ReadonlySet<string> = new Set([
-  'content',
-  'story',
-  'main',
-  'body',
-  'text',
-  'prose',
-  '正文',
-  '剧情',
-  '故事',
-  '内容',
-  'b',
-  'i',
-  'u',
-  's',
-  'color',
-  'size',
-  'url',
-  'quote',
-]);
+const LAYOUT_DIV_STYLE_RE = /\bdisplay\s*:\s*(?:flex|grid|inline-flex|table)/i;
 
 interface ProtectedBlockSpan {
   openLine: number;
@@ -516,11 +436,9 @@ function lineIndexAtOffset(lines: SourceLineRange[], offset: number): number {
 }
 
 /**
- * 扫描正文中所有跨行闭合的「前端美化/功能组件块」区间：
- * - 成对非白名单尖括号标签（如 `<chat>...</chat>`、`<phone>...</phone>`、`<details>...</details>`、`<div>...</div>`、`<table>...</table>`）；
- * - 成对非白名单方括号块（如 `[chat]...[/chat]`、`[status]...[/status]`）；
- * - 成对 Markdown 代码围栏（```` ```...``` ````）。
- *
+ * 扫描正文中跨行闭合的受保护硬块区间：
+ * 仅处理代码围栏、白名单 HTML 硬容器（含 flex/grid 布局 `<div>`）以及白名单手机/聊天小组件；
+ * 其他一切未知标签与正文外框一律不介入，确保零额外预设不兼容性。
  * 严格使用就近开标签栈匹配，仅对真正闭合且跨行（`closeLine > openLine`）的块生效；
  * 落单开标签绝不误触发，`<think>` 与 HTML 注释内的伪标签先原地遮蔽不干扰配对。
  */
@@ -553,39 +471,44 @@ function collectProtectedMarkupBlocks(source: string): ProtectedBlockSpan[] {
     }
   }
 
-  // 2. 扫描成对尖括号美化块 <tag>...</tag>
-  const angleStacks = new Map<string, number[]>();
+  // 2. 扫描受保护尖括号硬块（白名单 HTML 硬容器、带 flex/grid 样式的 <div>、公认手机/聊天小组件）
+  const angleStacks = new Map<string, Array<{ line: number; shouldProtect: boolean }>>();
   const angleRe = /<(\/?)([a-zA-Z\u4e00-\u9fff_][\w\u4e00-\u9fff:-]*)(?=[\s/>])[^>]*?(\/?)>/g;
   for (let m = angleRe.exec(scanSource); m; m = angleRe.exec(scanSource)) {
     const isClose = m[1] === '/';
     const name = m[2].toLowerCase();
     const isSelfClose = !isClose && m[3] === '/';
-    if (isSelfClose || HTML_VOID_TAGS.has(name) || PASSTHROUGH_ANGLE_TAGS.has(name)) continue;
+    if (isSelfClose) continue;
+
+    const isDiv = name === 'div';
+    const isProtectedTag =
+      isDiv || PROTECTED_HTML_HARD_TAGS.has(name) || PROTECTED_CHAT_WIDGET_TAGS.has(name);
+    if (!isProtectedTag) continue;
 
     const lineIdx = lineIndexAtOffset(lines, m.index);
     const stack = angleStacks.get(name);
     if (isClose) {
       if (stack && stack.length > 0) {
-        const openLine = stack.pop()!;
-        if (lineIdx > openLine) {
-          blocks.push({ openLine, closeLine: lineIdx });
+        const open = stack.pop()!;
+        if (open.shouldProtect && lineIdx > open.line) {
+          blocks.push({ openLine: open.line, closeLine: lineIdx });
         }
       }
-    } else if (stack) {
-      stack.push(lineIdx);
     } else {
-      angleStacks.set(name, [lineIdx]);
+      const shouldProtect = !isDiv || LAYOUT_DIV_STYLE_RE.test(m[0]);
+      if (stack) stack.push({ line: lineIdx, shouldProtect });
+      else angleStacks.set(name, [{ line: lineIdx, shouldProtect }]);
     }
   }
 
-  // 3. 扫描成对方括号美化块 [tag]...[/tag]（仅当真正出现 [/tag] 闭合时才配对，绝不误伤普通 [标题] 行）
+  // 3. 扫描受保护方括号小组件 [chat]...[/chat]、[phone]...[/phone] 等（未知方括号标签一律默认放行）
   const bracketStacks = new Map<string, number[]>();
   const bracketRe = /\[(\/?)([a-zA-Z\u4e00-\u9fff_][\w\u4e00-\u9fff:-]*)(?=[\s/\]=])[^\]]*?(\/?)\]/g;
   for (let m = bracketRe.exec(scanSource); m; m = bracketRe.exec(scanSource)) {
     const isClose = m[1] === '/';
     const name = m[2].toLowerCase();
     const isSelfClose = !isClose && m[3] === '/';
-    if (isSelfClose || PASSTHROUGH_BRACKET_TAGS.has(name)) continue;
+    if (isSelfClose || !PROTECTED_CHAT_WIDGET_TAGS.has(name)) continue;
 
     const lineIdx = lineIndexAtOffset(lines, m.index);
     const stack = bracketStacks.get(name);
@@ -608,10 +531,9 @@ function collectProtectedMarkupBlocks(source: string): ProtectedBlockSpan[] {
 
 /**
  * 计算对给定原文 `source` 而言的安全插入物理行号：
- * 若目标行 `sourceLine` 落在成对前端美化标签块（如 `<chat>...</chat>`、`<div>...</div>`、
- * `[chat]...[/chat]` 或代码块）内部，自动向外逃逸至最外层闭合标签所在行的行尾，
- * 避免 `<bbi_image>` 被前端美化正则吞噬、包裹或破坏聊天界面/卡片布局，同时完整保留
- * 模型对美化块内部剧情对话的可见性。
+ * 仅当目标行 `sourceLine` 落在受保护硬块（代码围栏、白名单 HTML 布局/表格/折叠容器、
+ * `<chat>`/`<phone>` 等手机聊天小组件）内部时，向外逃逸至闭合标签所在行尾；
+ * 其余所有自定义/未知正文外框与分幕标签一律原位放行，避免误将正文图推至文末。
  */
 export function resolveSafeInsertLine(source: string, sourceLine: number): number {
   const lines = sourceLineRanges(source);

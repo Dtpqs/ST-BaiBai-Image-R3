@@ -6,9 +6,14 @@ import { normalizeImagePath } from '@/floor/missingImages';
 import { deleteUploadedFile, uploadBase64File } from '@/floor/upload';
 import type { GenerationMeta } from '@/generationMeta';
 import { getContext, type STContext, type STMessage } from '@/st/context';
-import { isBonusImageTag } from '@/st/imageTagRegex';
+import { isBonusImageTag, isPropImageTag } from '@/st/imageTagRegex';
 import { deleteUserImage, uploadUserImage } from '@/st/images';
-import { removeFavoriteImages, settings } from '@/state/settings';
+import {
+  removeFavoriteImages,
+  removeRecordedImageKinds,
+  setRecordedImageKind,
+  settings,
+} from '@/state/settings';
 
 type ImagesDeletedHook = (paths: string[]) => void;
 const imagesDeletedHooks = new Set<ImagesDeletedHook>();
@@ -575,6 +580,18 @@ export async function saveExternalImage(
 }
 
 /**
+ * 把可能带有 Vue 响应式 Proxy 包装的对象深拷贝脱壳为原生纯 JSON 对象。
+ *
+ * 酒馆原生 swipe / edit 路径会对 `message.extra` 调用 `structuredClone()`，
+ * 一旦混入 Vue Proxy 会当场抛 `DataCloneError` 并把酒馆全局 `swipeState` 永久锁死在 SWIPING；
+ * 落盘入口统一脱壳即可彻底免疫，不依赖每个调用方各自记住 `toRaw`。
+ */
+function toPlainJson<T>(value: T): T {
+  if (value === undefined || value === null || typeof value !== 'object') return value;
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
  * 完整保存流程（DESIGN-FLOOR-UI.md §7.6）：
  * 图片二进制落盘 → extra 写指针（先文件后指针，避免孤儿指针）；
  * 指针写失败则文件留作孤儿，由后续清理兜底。
@@ -593,6 +610,7 @@ export async function saveImageResult(
   const chatId = ctx.getCurrentChatId();
   if (!chatId) throw new Error('当前聊天不可用');
 
+  const plainMeta = meta ? toPlainJson(meta) : undefined;
   const hash = promptHash(tag);
   const characterName = ctx.chat[messageId]?.name?.trim() || ctx.name2?.trim() || '未命名角色';
   const { path, genId, createdAt } = await uploadImageWithSidecar(
@@ -602,7 +620,7 @@ export async function saveImageResult(
     tag,
     seed,
     result,
-    meta,
+    plainMeta,
   );
 
   const entry: BbiImageEntry = {
@@ -614,13 +632,18 @@ export async function saveImageResult(
     status: 'ready',
     createdAt,
     slotSeq: seq,
-    ...(meta ? { meta } : {}),
+    ...(plainMeta ? { meta: plainMeta } : {}),
   };
 
   const saved = await mutateStore(ctx, messageId, store => appendEntry(store, swipeId, hash, entry));
   if (!saved) {
     console.warn('[柏宝绘] 图片已上传但 extra 写入失败，文件留作孤儿', path);
     throw new Error('图片已上传，但聊天记录保存失败');
+  }
+  if (isBonusImageTag(tag)) {
+    setRecordedImageKind(path, 'bonus');
+  } else if (isPropImageTag(tag)) {
+    setRecordedImageKind(path, 'prop');
   }
   return entry;
 }
@@ -647,6 +670,7 @@ export async function deleteImageFileOnly(path: string): Promise<void> {
   const target = normalizeImagePath(path);
   await deleteUserImage(target);
   removeFavoriteImages([target]);
+  removeRecordedImageKinds([target]);
   emitImagesDeleted([target]);
   const sidecar = sidecarPathFor(target);
   if (!sidecar) return;
@@ -772,6 +796,7 @@ export async function deleteImageResults(
   const userImagePaths = pathsToDelete.filter(p => /^\/?user\/images\//.test(p));
   if (userImagePaths.length) {
     removeFavoriteImages(userImagePaths);
+    removeRecordedImageKinds(userImagePaths);
     for (const p of userImagePaths) {
       try {
         await deleteUserImage(p);
@@ -830,6 +855,7 @@ export async function deleteImageResult(
   }
   if (/^\/?user\/images\//.test(pathToDelete)) {
     removeFavoriteImages([pathToDelete]);
+    removeRecordedImageKinds([pathToDelete]);
     try {
       await deleteUserImage(pathToDelete);
     } catch (error) {

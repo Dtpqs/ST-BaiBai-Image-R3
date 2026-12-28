@@ -136,6 +136,32 @@ export function getStudioMemorySnapshot(): StudioSessionSnapshot | null {
   return memorySnapshot;
 }
 
+/** 脱壳剥离 Vue 响应式 Proxy，避免 IndexedDB 写入抛 DataCloneError 静默丢会话。 */
+export function sanitizeStudioSnapshotForStorage(snap: StudioSessionSnapshot): StudioSessionSnapshot {
+  const compactResults: PersistedStudioResult[] = snap.results.slice(0, 12).map(r => {
+    const staticUrl = r.savedPath
+      ? r.savedPath.startsWith('/')
+        ? r.savedPath
+        : `/${r.savedPath}`
+      : r.url;
+    const keepBefore =
+      r.beforeSrc && (!r.beforeSrc.startsWith('data:') || r.beforeSrc === snap.baseImageSrc)
+        ? r.beforeSrc
+        : undefined;
+    return {
+      ...r,
+      url: staticUrl,
+      beforeSrc: keepBefore,
+    };
+  });
+  return JSON.parse(
+    JSON.stringify({
+      ...snap,
+      results: compactResults,
+    }),
+  ) as StudioSessionSnapshot;
+}
+
 /** 更新内存快照并异步落入 IndexedDB（IndexedDB 侧对超大 base64 结果图优先保存已落盘的静态 `/user/images/...` URL，省空间且防爆）。 */
 export async function saveStudioWorkspaceSnapshot(snap: StudioSessionSnapshot): Promise<void> {
   memorySnapshot = snap;
@@ -143,27 +169,8 @@ export async function saveStudioWorkspaceSnapshot(snap: StudioSessionSnapshot): 
   if (!p) return;
   try {
     const db = await p;
-    // 落入 IDB 时：已自动归档落盘的成品直接存服务端静态路径（几十字而非几 MB base64），最多保留最近 12 张
-    const compactResults: PersistedStudioResult[] = snap.results.slice(0, 12).map(r => {
-      const staticUrl = r.savedPath
-        ? r.savedPath.startsWith('/')
-          ? r.savedPath
-          : `/${r.savedPath}`
-        : r.url;
-      const keepBefore =
-        r.beforeSrc && (!r.beforeSrc.startsWith('data:') || r.beforeSrc === snap.baseImageSrc)
-          ? r.beforeSrc
-          : undefined;
-      return {
-        ...r,
-        url: staticUrl,
-        beforeSrc: keepBefore,
-      };
-    });
-    const toStore: StudioSessionSnapshot = {
-      ...snap,
-      results: compactResults,
-    };
+    // 落入 IDB 时：已自动归档落盘的成品直接存服务端静态路径（几十字而非几 MB base64），并彻底剥离 Vue Proxy
+    const toStore = sanitizeStudioSnapshotForStorage(snap);
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).put(toStore, SESSION_KEY);
