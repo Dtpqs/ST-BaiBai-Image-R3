@@ -23,6 +23,7 @@ import {
   type AppearanceSettings,
   type AppearanceSlot,
   type CustomAppearancePack,
+  type QueueBarIdleMode,
   type QueueBarPosition,
 } from '@/state/appearanceThemes';
 import {
@@ -553,6 +554,8 @@ export interface UiPrefs {
   orbOpacity: number;
   /** 悬浮球基准尺寸(px,32–80,默认 48)。 */
   orbSize: number;
+  /** 是否允许主悬浮球拖近左右边缘自动贴边半隐(默认开;关 = 禁止贴边)。 */
+  orbAutoDock: boolean;
   /**
    * 楼层卡片主题(合法值同 theme,见 state/ui.ts 的 THEMES)。
    * 默认 'st' = 从宿主 --SmartTheme* 派生,卡片融进当前 ST 配色;
@@ -1643,6 +1646,7 @@ function defaults(): ImageSettings {
       orbShape: 'bookmark',
       orbOpacity: 62,
       orbSize: 48,
+      orbAutoDock: true,
       cardTheme: 'st',
       autoCollapseImages: false,
       imageDisplaySize: 'medium',
@@ -2849,6 +2853,7 @@ function normalize(raw: unknown): ImageSettings {
       typeof ru.orbSize === 'number' && Number.isFinite(ru.orbSize)
         ? Math.min(80, Math.max(32, Math.round(ru.orbSize)))
         : d.ui.orbSize,
+    orbAutoDock: typeof ru.orbAutoDock === 'boolean' ? ru.orbAutoDock : d.ui.orbAutoDock,
     cardTheme: typeof ru.cardTheme === 'string' ? ru.cardTheme : d.ui.cardTheme,
     autoCollapseImages:
       typeof ru.autoCollapseImages === 'boolean' ? ru.autoCollapseImages : d.ui.autoCollapseImages,
@@ -4180,6 +4185,12 @@ export function normalizeAppearanceSettings(
   }
 
   const queueBarEnabled = typeof r.queueBarEnabled === 'boolean' ? r.queueBarEnabled : base.queueBarEnabled;
+  const queueBarIdleMode: QueueBarIdleMode =
+    r.queueBarIdleMode === 'auto_hide' || r.queueBarIdleMode === 'quick'
+      ? r.queueBarIdleMode
+      : base.queueBarIdleMode;
+  const queueBarAutoDock =
+    typeof r.queueBarAutoDock === 'boolean' ? r.queueBarAutoDock : base.queueBarAutoDock;
   const queueBarPosition: QueueBarPosition =
     typeof r.queueBarPosition === 'string' && VALID_QUEUE_POSITIONS.has(r.queueBarPosition)
       ? (r.queueBarPosition as QueueBarPosition)
@@ -4227,6 +4238,8 @@ export function normalizeAppearanceSettings(
 
   return {
     queueBarEnabled,
+    queueBarIdleMode,
+    queueBarAutoDock,
     queueBarPosition,
     queueThemeId: validSlotTheme(r.queueThemeId, 'queue', base.queueThemeId),
     foldBarThemeId: validSlotTheme(r.foldBarThemeId, 'bar', base.foldBarThemeId),
@@ -4249,6 +4262,15 @@ export function ensureAppearanceSettings(): AppearanceSettings {
   }
   if (!settings.appearance.random.parts || typeof settings.appearance.random.parts !== 'object') {
     settings.appearance.random.parts = appearanceRandomDefaults().parts;
+  }
+  if (
+    settings.appearance.queueBarIdleMode !== 'quick' &&
+    settings.appearance.queueBarIdleMode !== 'auto_hide'
+  ) {
+    settings.appearance.queueBarIdleMode = 'auto_hide';
+  }
+  if (typeof settings.appearance.queueBarAutoDock !== 'boolean') {
+    settings.appearance.queueBarAutoDock = true;
   }
   return settings.appearance;
 }

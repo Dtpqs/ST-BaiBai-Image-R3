@@ -1,0 +1,1315 @@
+/* ============ 剧情道具卡 · 四大时代专属 40 套高定物理媒介 + 乐高配件与色系微变 ============ */
+
+.bbi-ps-wrap {
+  position: relative;
+  width: min(410px, 100%);
+  margin: 12px auto;
+  box-sizing: border-box;
+  pointer-events: auto;
+  container-type: inline-size;
+}
+
+.bbi-ps-wrap--landscape {
+  width: min(468px, 100%);
+}
+
+/* 竖向主导物理器物保持修长高定比例，遇到横图时自动舒展 */
+.bbi-ps-wrap--m_acrylic {
+  width: min(352px, 100%);
+  padding-top: 22px;
+}
+
+.bbi-ps-wrap--m_receipt,
+.bbi-ps-wrap--m_magazine,
+.bbi-ps-wrap--f_arch,
+.bbi-ps-wrap--f_tarot,
+.bbi-ps-wrap--f_bounty {
+  width: min(352px, 100%);
+}
+
+.bbi-ps-wrap--a_lantern {
+  width: min(368px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  filter: drop-shadow(0 12px 24px rgba(18, 10, 6, 0.42));
+}
+
+.bbi-ps-wrap--wide-override,
+.bbi-ps-wrap--a_lantern.bbi-ps-wrap--landscape {
+  width: min(442px, 100%);
+}
+
+.bbi-ps-wrap--m_vinyl {
+  width: min(426px, 100%);
+  padding-right: 48px;
+}
+
+.bbi-ps-wrap--a_jade {
+  width: min(428px, 100%);
+  padding-top: 18px;
+}
+
+.bbi-ps-wrap--a_fanstand {
+  width: min(446px, 100%);
+  filter: drop-shadow(0 12px 24px rgba(18, 11, 6, 0.4));
+}
+
+.bbi-ps-wrap--s_badge {
+  width: min(420px, 100%);
+}
+
+.bbi-ps {
+  --bbi-prop-accent: #0f766e;
+  --bbi-ps-fg: #1e293b;
+  --bbi-ps-muted: #5a687a;
+  --bbi-ps-line: rgba(100, 116, 139, 0.28);
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--bbi-ps-fg);
+}
+
+.bbi-ps--a_lantern,
+.bbi-ps--a_zouzhe,
+.bbi-ps--a_fanstand,
+.bbi-ps--a_jade,
+.bbi-ps--a_scroll,
+.bbi-ps--a_book,
+.bbi-ps--a_lacquer,
+.bbi-ps--a_letter,
+.bbi-ps--a_porcelain,
+.bbi-ps--a_bamboo,
+.bbi-ps--f_arch,
+.bbi-ps--f_envelope,
+.bbi-ps--f_tarot,
+.bbi-ps--f_stamp,
+.bbi-ps--f_velvet,
+.bbi-ps--f_specimen,
+.bbi-ps--f_brass,
+.bbi-ps--f_news,
+.bbi-ps--f_bounty,
+.bbi-ps--f_alchemy {
+  font-family: 'Songti SC', 'STSong', 'Noto Serif SC', Georgia, serif;
+}
+
+/* 舞台与图片完美贴合（覆盖 data-capped 封顶宽度） */
+.bbi-figure[data-capped='1'] .bbi-ps-media-inner .bbi-figure__stage,
+.bbi-ps-media-inner .bbi-figure__stage {
+  margin: 0;
+  width: 100%;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.bbi-ps-media-inner .bbi-figure__img {
+  width: 100%;
+  max-height: none;
+  display: block;
+}
+
+.bbi-ps-media-inner {
+  position: relative;
+  width: 100%;
+}
+
+.bbi-ps-main-col {
+  min-width: 0;
+  flex: 1;
+}
+
+/* ====== 乐高边角固定附件（仅基础纸品/相纸款，全 pointer-events: none） ====== */
+.bbi-ps-mount-tape {
+  position: absolute;
+  top: -9px;
+  width: 62px;
+  height: 17px;
+  background: color-mix(in srgb, var(--bbi-prop-accent) 26%, rgba(250, 228, 168, 0.84));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+  pointer-events: none;
+  z-index: 6;
+}
+.bbi-ps-mount-tape--l { left: 18px; transform: rotate(-11deg); }
+.bbi-ps-mount-tape--r { right: 18px; transform: rotate(9deg); }
+
+.bbi-ps-mount-pin {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 30%, #ff8a80, #c62828 62%, #7f1313 100%);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.42), inset 0 1px 2px rgba(255, 255, 255, 0.6);
+  pointer-events: none;
+  z-index: 7;
+}
+.bbi-ps-mount-pin::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.bbi-ps-mount-clip {
+  position: absolute;
+  top: -12px;
+  right: 22px;
+  width: 15px;
+  height: 36px;
+  border: 2.5px solid #94a3b8;
+  border-radius: 9px;
+  box-shadow: 1px 2px 4px rgba(0, 0, 0, 0.28), inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+  pointer-events: none;
+  z-index: 7;
+  transform: rotate(7deg);
+}
+.bbi-ps-mount-clip::after {
+  content: '';
+  position: absolute;
+  inset: 4px 2.5px 7px;
+  border: 1.8px solid #cbd5e1;
+  border-radius: 6px;
+}
+
+/* ====== 通用内部文本组件（标题 / 明细 / 正文 / 条码 / 底栏） ====== */
+.bbi-ps-std-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.bbi-ps-std-title { font-size: 13.5px; font-weight: 800; line-height: 1.3; word-break: break-word; }
+.bbi-ps-std-meta { font-size: 10.5px; color: var(--bbi-ps-muted); font-family: ui-monospace, Consolas, monospace; }
+
+.bbi-ps-details {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bbi-ps-details--center { text-align: center; align-items: center; }
+
+.bbi-ps-cap-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+.bbi-ps-details--center .bbi-ps-cap-row { justify-content: center; flex-direction: column; align-items: center; gap: 2px; }
+.bbi-ps-cap-row strong { font-size: 13.5px; font-weight: 800; letter-spacing: 0.03em; word-break: break-word; }
+.bbi-ps-cap-row span { font-size: 10.8px; color: var(--bbi-ps-muted); }
+
+.bbi-ps-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+}
+.bbi-ps-rows--grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 10px;
+}
+.bbi-ps-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  padding: 3px 0;
+  border-bottom: 1px dotted var(--bbi-ps-line);
+}
+.bbi-ps-row:last-child { border-bottom: none; }
+.bbi-ps-row-k { color: var(--bbi-ps-muted); flex-shrink: 0; font-weight: 600; }
+.bbi-ps-row-v { text-align: right; word-break: break-word; }
+.bbi-ps-row.is-hl .bbi-ps-row-v { color: var(--bbi-prop-accent); font-weight: 800; }
+
+.bbi-ps-body {
+  font-size: 11.8px;
+  line-height: 1.58;
+  color: var(--bbi-ps-fg);
+  opacity: 0.92;
+  white-space: pre-wrap;
+  word-break: break-word;
+  width: 100%;
+}
+
+.bbi-ps-footer {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--bbi-ps-line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+.bbi-ps-barcode { display: flex; flex-direction: column; gap: 2px; opacity: 0.82; }
+.bbi-ps-barcode-bars { display: flex; align-items: stretch; height: 17px; gap: 1.4px; }
+.bbi-ps-barcode-bars span { display: block; background: currentColor; height: 100%; }
+.bbi-ps-barcode-txt { font-size: 9px; font-family: ui-monospace, Consolas, monospace; letter-spacing: 0.12em; color: var(--bbi-ps-muted); }
+
+.bbi-ps-stage-wrap--split {
+  display: grid;
+  grid-template-columns: minmax(108px, 40%) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.bbi-ps-split-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.bbi-ps-split-title { font-size: 13.5px; font-weight: 800; line-height: 1.3; padding-bottom: 4px; border-bottom: 1px solid var(--bbi-ps-line); }
+
+/* =====================================================================
+   一、现代都市 · 10 套专属外壳
+   ===================================================================== */
+
+/* M1. 手机原生消息 / 朋友圈 */
+.bbi-ps--m_phone {
+  --bbi-ps-fg: #181c24;
+  --bbi-ps-muted: #64748b;
+  --bbi-ps-line: #e2e8f0;
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1px solid #d5dee9;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+  overflow: hidden;
+  padding-bottom: 10px;
+}
+.bbi-ps--m_phone[data-tone='obsidian'] {
+  --bbi-ps-fg: #f1f5f9;
+  --bbi-ps-muted: #94a3b8;
+  --bbi-ps-line: #334155;
+  background: #141923;
+  border-color: #2b3446;
+}
+.bbi-ps-phone-bar {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 6px 14px; font-size: 10px; font-weight: 700; color: var(--bbi-ps-muted);
+  background: rgba(148, 163, 184, 0.1); border-bottom: 1px solid var(--bbi-ps-line);
+  font-family: ui-monospace, Consolas, monospace;
+}
+.bbi-ps-phone-notch { width: 48px; height: 5px; border-radius: 99px; background: rgba(148, 163, 184, 0.45); }
+.bbi-ps-phone-user { display: flex; align-items: center; gap: 8px; padding: 10px 13px 6px; }
+.bbi-ps-phone-ava {
+  width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
+  background: linear-gradient(135deg, var(--bbi-prop-accent), #818cf8);
+  color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center;
+}
+.bbi-ps-phone-uname { font-size: 12.5px; font-weight: 700; line-height: 1.2; }
+.bbi-ps-phone-umeta { font-size: 10px; color: var(--bbi-ps-muted); }
+.bbi-ps-phone-bubble {
+  margin: 2px 13px 8px; padding: 8px 11px; border-radius: 4px 13px 13px 13px;
+  background: rgba(148, 163, 184, 0.14); font-size: 12px;
+}
+.bbi-ps--m_phone .bbi-ps-stage-wrap { padding: 0 13px; }
+.bbi-ps--m_phone .bbi-ps-media-inner .bbi-figure__stage { border-radius: 11px; border: 1px solid var(--bbi-ps-line); }
+.bbi-ps--m_phone .bbi-ps-details { padding: 0 13px; }
+.bbi-ps-phone-foot { display: flex; justify-content: space-between; font-size: 10.8px; color: var(--bbi-ps-muted); }
+
+/* M2. 黑胶唱片封套（半露立体唱盘） */
+.bbi-ps-vinyl-disc {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 164px;
+  height: 164px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background:
+    radial-gradient(circle at center, var(--bbi-prop-accent, #d9534f) 0 22%, #18181b 23% 24%, transparent 25%),
+    conic-gradient(from 40deg, rgba(255,255,255,0.09) 0 40deg, transparent 70deg 190deg, rgba(255,255,255,0.06) 220deg 260deg, transparent 300deg),
+    repeating-radial-gradient(circle at center, #141418 0 3px, #2c2c36 3px 5px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.bbi-ps-vinyl-disc::after { content: ''; position: absolute; inset: 46%; border-radius: 50%; background: #f8fafc; }
+.bbi-ps--m_vinyl {
+  --bbi-ps-fg: #f4f4f6;
+  --bbi-ps-muted: #a1a1aa;
+  --bbi-ps-line: rgba(255, 255, 255, 0.12);
+  position: relative; z-index: 2;
+  background: #1a1b20;
+  border-radius: 4px;
+  padding: 10px 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 6px 10px 24px rgba(0, 0, 0, 0.36);
+}
+.bbi-ps--m_vinyl[data-tone='cream'] {
+  --bbi-ps-fg: #1f1b16; --bbi-ps-muted: #6b6257; --bbi-ps-line: rgba(31, 27, 22, 0.14);
+  background: #f5efe2; border-color: #d6cbb8;
+}
+.bbi-ps--m_vinyl[data-tone='royal'] {
+  background: #131c33; border-color: rgba(147, 197, 253, 0.25);
+}
+.bbi-ps-accent-tag { font-size: 10px; font-weight: 800; color: var(--bbi-prop-accent) !important; font-family: ui-monospace, Consolas, monospace; }
+.bbi-ps-vinyl-track {
+  display: flex; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--bbi-ps-line);
+  font-size: 10px; color: var(--bbi-ps-muted); font-family: ui-monospace, Consolas, monospace;
+}
+.bbi-ps-vinyl-bar { flex: 1; height: 3px; border-radius: 99px; background: rgba(148, 163, 184, 0.26); overflow: hidden; }
+.bbi-ps-vinyl-bar i { display: block; width: 62%; height: 100%; background: var(--bbi-prop-accent); }
+
+/* M3. 高透镭射亚克力谷子挂件 / 晶透厚砖（银色扣环 + 外框极光折射边，100% 零遮挡画面） */
+.bbi-ps-acrylic-clasp {
+  position: absolute;
+  top: -2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 68px;
+  height: 30px;
+  pointer-events: none;
+  z-index: 4;
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.35));
+}
+.bbi-ps--m_acrylic {
+  --bbi-ps-fg: #1e293b;
+  --bbi-ps-muted: #475569;
+  --bbi-ps-line: rgba(148, 163, 184, 0.34);
+  padding: 28px 13px 13px;
+  border-radius: 18px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(232, 244, 255, 0.94) 28%, rgba(249, 232, 255, 0.94) 58%, rgba(230, 252, 245, 0.95) 84%, rgba(255, 245, 238, 0.96) 100%);
+  border: 2px solid rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 14px 30px rgba(79, 70, 229, 0.2),
+    0 4px 0 rgba(196, 208, 226, 0.85),
+    inset 0 2px 4px rgba(255, 255, 255, 0.98),
+    inset 0 -3px 6px rgba(148, 163, 184, 0.32),
+    inset 0 0 0 1px rgba(165, 180, 252, 0.42);
+  overflow: hidden;
+}
+.bbi-ps--m_acrylic[data-tone='rose'] {
+  background: linear-gradient(135deg, #fff8fb 0%, #fde6f2 34%, #f4e6ff 66%, #fff1e4 100%);
+  box-shadow:
+    0 14px 30px rgba(219, 39, 119, 0.18),
+    0 4px 0 rgba(236, 198, 218, 0.88),
+    inset 0 2px 4px rgba(255, 255, 255, 0.98),
+    inset 0 0 0 1px rgba(244, 114, 182, 0.34);
+}
+.bbi-ps--m_acrylic[data-tone='emerald'] {
+  background: linear-gradient(135deg, #f5fffa 0%, #d8f8ee 36%, #e0f2fe 70%, #eef2ff 100%);
+  box-shadow:
+    0 14px 30px rgba(13, 148, 136, 0.18),
+    0 4px 0 rgba(186, 226, 218, 0.88),
+    inset 0 2px 4px rgba(255, 255, 255, 0.98),
+    inset 0 0 0 1px rgba(45, 212, 191, 0.36);
+}
+.bbi-ps--m_acrylic[data-tone='amber'] {
+  background: linear-gradient(135deg, #fffdf5 0%, #fef1d4 38%, #fde8e8 72%, #fff8eb 100%);
+  box-shadow:
+    0 14px 30px rgba(217, 119, 6, 0.16),
+    0 4px 0 rgba(232, 212, 178, 0.88),
+    inset 0 2px 4px rgba(255, 255, 255, 0.98),
+    inset 0 0 0 1px rgba(251, 191, 36, 0.36);
+}
+/* 外框底层微虹彩折射带：严格压在 z-index: 0，绝不盖住图片！ */
+.bbi-ps--m_acrylic::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(118deg, transparent 18%, rgba(255, 255, 255, 0.72) 30%, rgba(196, 181, 253, 0.22) 36%, transparent 46%),
+    linear-gradient(300deg, transparent 58%, rgba(255, 255, 255, 0.65) 72%, rgba(125, 211, 252, 0.2) 78%, transparent 88%);
+  pointer-events: none;
+  z-index: 0;
+}
+.bbi-ps--m_acrylic .bbi-ps-stage-wrap,
+.bbi-ps--m_acrylic .bbi-ps-details {
+  position: relative;
+  z-index: 2;
+}
+.bbi-ps-acrylic-hole {
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.26);
+  border: 2px solid #cbd5e1;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 1px rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+  z-index: 2;
+}
+.bbi-ps-acrylic-spark {
+  position: absolute;
+  top: 6px;
+  font-size: 11px;
+  line-height: 1;
+  color: color-mix(in srgb, var(--bbi-prop-accent) 68%, #94a3b8);
+  opacity: 0.78;
+  pointer-events: none;
+  z-index: 2;
+}
+.bbi-ps-acrylic-spark--l { left: 16px; }
+.bbi-ps-acrylic-spark--r { right: 16px; }
+.bbi-ps--m_acrylic .bbi-ps-media-inner .bbi-figure__stage {
+  border-radius: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.96);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+}
+
+/* M4. 活页金属线圈手账页 */
+.bbi-ps--m_binder {
+  --bbi-ps-fg: #1f2937; --bbi-ps-muted: #526071; --bbi-ps-line: rgba(100, 116, 139, 0.24);
+  padding: 14px 14px 14px 34px;
+  border-radius: 4px 12px 12px 4px;
+  background-color: #fffef9;
+  background-image:
+    linear-gradient(to right, rgba(59,130,246,0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(59,130,246,0.09) 1px, transparent 1px);
+  background-size: 18px 18px;
+  border: 1px solid #d5dce6;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+}
+.bbi-ps--m_binder[data-tone='dot'] {
+  background-image: radial-gradient(rgba(100, 116, 139, 0.28) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.bbi-ps--m_binder[data-tone='lined'] {
+  background-image: repeating-linear-gradient(180deg, transparent 0 21px, rgba(59, 130, 246, 0.13) 21px 22px);
+}
+.bbi-ps--m_binder[data-tone='kraft'] {
+  background-color: #ebd9bc; border-color: #bfa074;
+  background-image: radial-gradient(rgba(90, 62, 32, 0.16) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.bbi-ps-binder-rings {
+  position: absolute; top: 18px; bottom: 18px; left: -6px; width: 24px;
+  display: flex; flex-direction: column; justify-content: space-between; pointer-events: none;
+}
+.bbi-ps-binder-rings span { position: relative; height: 12px; }
+.bbi-ps-binder-rings span::before {
+  content: ''; position: absolute; right: 0; top: 1px; width: 9px; height: 9px;
+  border-radius: 50%; background: #cbd5e1; box-shadow: inset 0 1px 2px rgba(0,0,0,0.35);
+}
+.bbi-ps-binder-rings span::after {
+  content: ''; position: absolute; left: 0; right: 4px; top: 3px; height: 5px;
+  border-radius: 99px; background: linear-gradient(180deg, #94a3b8, #475569, #e2e8f0);
+}
+.bbi-ps-binder-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+.bbi-ps-binder-hl {
+  display: inline-block; padding: 1px 6px; border-radius: 4px;
+  background: linear-gradient(transparent 45%, color-mix(in srgb, var(--bbi-prop-accent) 45%, #fde047) 45%);
+  font-size: 13px; font-weight: 800;
+}
+.bbi-ps-binder-meta { font-size: 10.5px; color: var(--bbi-ps-muted); }
+.bbi-ps-binder-note { font-size: 11.8px; border-left: 3px solid var(--bbi-prop-accent); padding-left: 8px; }
+
+/* M5. 拍立得相纸（深度乐高：白/奶油/酷黑相纸 × 胶带/图钉/回形针/平放） */
+.bbi-ps--m_polaroid {
+  --bbi-ps-fg: #27272a; --bbi-ps-muted: #71717a; --bbi-ps-line: #e4e4e7;
+  padding: 12px 12px 22px;
+  background: #ffffff;
+  border-radius: 3px;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.22);
+  transform: rotate(-0.8deg);
+}
+.bbi-ps--m_polaroid[data-tone='cream'] { background: #f8f2e4; }
+.bbi-ps--m_polaroid[data-tone='obsidian'] {
+  --bbi-ps-fg: #f4f4f5; --bbi-ps-muted: #a1a1aa; --bbi-ps-line: #3f3f46;
+  background: #18181b; border: 1px solid #2e2e36;
+}
+
+/* M6. 便利店锯齿热敏小票 */
+.bbi-ps--m_receipt {
+  --bbi-ps-fg: #18181b; --bbi-ps-muted: #71717a; --bbi-ps-line: #d4d4d8;
+  background: #fafafa;
+  padding: 16px 14px 17px;
+  filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.18));
+}
+.bbi-ps--m_receipt[data-tone='cream'] { background: #f8f4e8; }
+.bbi-ps--m_receipt::before,
+.bbi-ps--m_receipt::after {
+  content: ''; position: absolute; left: 0; right: 0; height: 7px;
+  background-size: 14px 7px; background-repeat: repeat-x; pointer-events: none;
+}
+.bbi-ps--m_receipt::before {
+  top: -7px;
+  background-image: linear-gradient(135deg, transparent 50%, #fafafa 50%), linear-gradient(225deg, transparent 50%, #fafafa 50%);
+}
+.bbi-ps--m_receipt::after {
+  bottom: -7px;
+  background-image: linear-gradient(45deg, transparent 50%, #fafafa 50%), linear-gradient(315deg, transparent 50%, #fafafa 50%);
+}
+.bbi-ps--m_receipt[data-tone='cream']::before {
+  background-image: linear-gradient(135deg, transparent 50%, #f8f4e8 50%), linear-gradient(225deg, transparent 50%, #f8f4e8 50%);
+}
+.bbi-ps--m_receipt[data-tone='cream']::after {
+  background-image: linear-gradient(45deg, transparent 50%, #f8f4e8 50%), linear-gradient(315deg, transparent 50%, #f8f4e8 50%);
+}
+.bbi-ps-rec-head { text-align: center; border-bottom: 1px dashed #a1a1aa; padding-bottom: 7px; margin-bottom: 9px; }
+.bbi-ps-rec-title { font-weight: 800; font-size: 13.5px; }
+.bbi-ps-rec-meta { font-size: 10px; color: var(--bbi-ps-muted); font-family: ui-monospace, Consolas, monospace; }
+
+/* M7. 双联检票虚线票根 */
+.bbi-ps--m_ticket {
+  --bbi-ps-fg: #1e293b; --bbi-ps-muted: #78716c; --bbi-ps-line: #d6cbb8;
+  background: #fdfbf5;
+  border-radius: 10px;
+  border: 1px solid #d6cbb8;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+}
+.bbi-ps--m_ticket[data-tone='cream'] { background: #f8f0df; }
+.bbi-ps--m_ticket[data-tone='rose'] { background: #fdf5f6; border-color: #e5c3ca; }
+.bbi-ps-stage-wrap--ticket { display: grid; grid-template-columns: 1fr 104px; }
+.bbi-ps--m_ticket .bbi-ps-main-col { padding: 11px 12px; border-right: 1.5px dashed #b6a68d; }
+.bbi-ps-ticket-title { font-size: 12.5px; font-weight: 800; margin-bottom: 6px; }
+.bbi-ps-ticket-meta { font-size: 10px; color: var(--bbi-ps-muted); margin-top: 6px; font-family: ui-monospace, Consolas, monospace; }
+.bbi-ps-ticket-stub {
+  padding: 11px 8px; background: rgba(182, 166, 141, 0.18);
+  display: flex; flex-direction: column; justify-content: space-between; align-items: center; text-align: center; gap: 6px;
+}
+.bbi-ps-ticket-admit { font-size: 9px; color: var(--bbi-ps-muted); font-family: ui-monospace, Consolas, monospace; letter-spacing: 0.08em; }
+.bbi-ps-ticket-seat { font-size: 16px; font-weight: 900; color: var(--bbi-prop-accent); line-height: 1.15; word-break: break-word; }
+.bbi-ps-ticket-seat-lbl { font-size: 10px; color: var(--bbi-ps-muted); margin-top: 2px; }
+.bbi-ps-ticket-stamp { font-size: 9.5px; padding: 2px 6px; border: 1px solid var(--bbi-prop-accent); color: var(--bbi-prop-accent); border-radius: 4px; font-weight: 700; }
+.bbi-ps--m_ticket .bbi-ps-details { padding: 0 12px 10px; margin-top: 0; border-top: 1px dashed var(--bbi-ps-line); padding-top: 8px; }
+
+/* M8. 35mm 电影胶片底片条 */
+.bbi-ps--m_film {
+  --bbi-ps-fg: #e5e7eb; --bbi-ps-muted: #f59e0b; --bbi-ps-line: rgba(255, 255, 255, 0.12);
+  background: #0d1016;
+  border-radius: 5px;
+  padding: 20px 12px;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.45);
+}
+.bbi-ps-film-perf {
+  position: absolute; left: 0; right: 0; height: 13px; pointer-events: none;
+  background: repeating-linear-gradient(90deg, transparent 0 7px, rgba(255,255,255,0.22) 7px 15px, transparent 15px 22px);
+  background-size: 22px 7px; background-repeat: repeat-x; background-position: 6px center;
+}
+.bbi-ps-film-perf--t { top: 3px; }
+.bbi-ps-film-perf--b { bottom: 3px; }
+
+/* M9. 都市潮流杂志封面 */
+.bbi-ps--m_magazine {
+  --bbi-ps-fg: #141414; --bbi-ps-muted: #52525b; --bbi-ps-line: #d6d3cb;
+  background: #fbfaf7;
+  padding: 12px 14px 13px;
+  border: 1px solid #d4d0c8;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.26);
+}
+.bbi-ps--m_magazine[data-tone='cream'] { background: #f6efe0; }
+.bbi-ps--m_magazine[data-tone='obsidian'] {
+  --bbi-ps-fg: #f8fafc; --bbi-ps-muted: #a1a1aa; --bbi-ps-line: #3f3f46;
+  background: #141417; border-color: #2c2c34;
+}
+.bbi-ps-mag-mast {
+  display: flex; justify-content: space-between; align-items: baseline;
+  border-bottom: 2px solid currentColor; padding-bottom: 4px; margin-bottom: 7px;
+}
+.bbi-ps-mag-brand { font-family: Georgia, 'Songti SC', serif; font-size: 20px; font-weight: 900; letter-spacing: 0.14em; line-height: 1; }
+.bbi-ps-mag-issue { font-size: 9.5px; font-family: ui-monospace, Consolas, monospace; color: var(--bbi-ps-muted); font-weight: 700; }
+.bbi-ps-mag-pills { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 10px; font-weight: 700; }
+.bbi-ps-mag-pill { padding: 1px 6px; background: var(--bbi-ps-fg); color: #fff; }
+.bbi-ps--m_magazine[data-tone='obsidian'] .bbi-ps-mag-pill { background: var(--bbi-prop-accent); color: #fff; }
+.bbi-ps-mag-subtag { color: var(--bbi-prop-accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* M10. 桌面毛玻璃相册窗口 */
+.bbi-ps--m_window {
+  --bbi-ps-fg: #1e293b; --bbi-ps-muted: #64748b; --bbi-ps-line: #cbd5e1;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.96), rgba(238, 243, 249, 0.95));
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  box-shadow: 0 16px 32px rgba(15, 23, 42, 0.24);
+  overflow: hidden;
+  padding-bottom: 9px;
+}
+.bbi-ps--m_window[data-tone='obsidian'] {
+  --bbi-ps-fg: #e2e8f0; --bbi-ps-muted: #94a3b8; --bbi-ps-line: #334155;
+  background: linear-gradient(180deg, #1e2430, #151a24); border-color: #334155;
+}
+.bbi-ps-win-bar {
+  display: grid; grid-template-columns: 52px 1fr 24px; align-items: center;
+  padding: 7px 11px; background: rgba(148, 163, 184, 0.16); border-bottom: 1px solid var(--bbi-ps-line);
+}
+.bbi-ps-win-dots { display: flex; gap: 6px; }
+.bbi-ps-win-dots i { width: 10px; height: 10px; border-radius: 50%; display: block; }
+.bbi-ps-win-dots i:nth-child(1) { background: #ff5f57; }
+.bbi-ps-win-dots i:nth-child(2) { background: #febc2e; }
+.bbi-ps-win-dots i:nth-child(3) { background: #28c840; }
+.bbi-ps-win-url {
+  justify-self: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 2px 10px; border-radius: 6px; background: rgba(255,255,255,0.65);
+  border: 1px solid var(--bbi-ps-line); font-size: 10px; font-family: ui-monospace, Consolas, monospace; color: var(--bbi-ps-muted);
+}
+.bbi-ps--m_window[data-tone='obsidian'] .bbi-ps-win-url { background: rgba(15, 23, 42, 0.65); }
+.bbi-ps-win-exp { text-align: right; font-size: 11px; color: var(--bbi-ps-muted); }
+.bbi-ps--m_window .bbi-ps-stage-wrap { padding: 9px 10px 0; }
+.bbi-ps--m_window .bbi-ps-details { padding: 0 11px; }
+.bbi-ps-win-foot { display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; color: var(--bbi-ps-muted); font-family: ui-monospace, Consolas, monospace; }
+.bbi-ps-win-heart { color: #e11d48; font-weight: 700; font-family: inherit; }
+
+/* =====================================================================
+   二、古代东方 · 10 套专属外壳
+   ===================================================================== */
+
+/* A1. 朱檐垂穗雕花宫灯 */
+.bbi-ps-lantern-roof { width: 100%; display: block; margin-bottom: -2px; position: relative; z-index: 2; pointer-events: none; }
+.bbi-ps-lantern-base { width: 100%; display: block; margin-top: -1px; pointer-events: none; }
+.bbi-ps--a_lantern {
+  --bbi-ps-fg: #f6e6c4; --bbi-ps-muted: #c9ae82; --bbi-ps-line: rgba(215, 173, 102, 0.28);
+  width: 90%;
+  padding: 10px 11px 11px;
+  background: linear-gradient(180deg, #3b2217 0%, #27150e 100%);
+  border-left: 3px solid #7d4e2d;
+  border-right: 3px solid #7d4e2d;
+  box-shadow: inset 0 0 0 1px rgba(226, 184, 106, 0.42), inset 0 0 22px rgba(255, 198, 108, 0.14);
+}
+.bbi-ps--a_lantern[data-tone='rose'] { background: linear-gradient(180deg, #4b1d1c 0%, #2d1111 100%); border-color: #96413b; }
+.bbi-ps-media-box--lantern {
+  padding: 5px;
+  background: linear-gradient(180deg, #f8ecd2 0%, #f1dfb9 100%);
+  border: 1.5px solid #c99b52;
+  border-radius: 3px;
+  box-shadow: 0 0 16px rgba(255, 210, 128, 0.32);
+}
+
+/* A2. 宫廷折页奏折 */
+.bbi-ps--a_zouzhe {
+  --bbi-ps-fg: #2c1f14; --bbi-ps-muted: #7a5b39; --bbi-ps-line: rgba(168, 50, 40, 0.24);
+  background: linear-gradient(90deg, #f6ebd2 0 32.5%, #e4d2ad 33%, #f8eed8 33.8% 66%, #e4d2ad 66.5%, #f6ebd2 67.3% 100%);
+  border: 1.5px solid #b58d4c;
+  padding: 13px 15px;
+  box-shadow: 0 12px 24px rgba(48, 32, 16, 0.22);
+}
+.bbi-ps--a_zouzhe[data-tone='amber'] {
+  background: linear-gradient(90deg, #f7e1a8 0 32.5%, #e4c67c 33%, #f9e6b4 33.8% 66%, #e4c67c 66.5%, #f7e1a8 67.3% 100%);
+}
+.bbi-ps-zouzhe-head {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  border-bottom: 1.5px solid #a83228; padding-bottom: 5px; margin-bottom: 9px;
+}
+.bbi-ps-zouzhe-head strong { font-size: 14px; letter-spacing: 0.08em; }
+.bbi-ps-zouzhe-head span { font-size: 11px; color: var(--bbi-ps-muted); }
+.bbi-ps-zhupi {
+  padding: 6px 10px; border: 1px solid rgba(168, 50, 40, 0.55);
+  background: rgba(168, 50, 40, 0.06); color: #a83228; font-size: 12px; font-weight: 700;
+}
+
+/* A3. 扇面紫檀博古插屏（拱弧折痕扇面 + 镂空紫檀博古托座 + 按钮安全避让） */
+.bbi-ps--a_fanstand {
+  --bbi-ps-fg: #f4dfa8; --bbi-ps-muted: #cbb084; --bbi-ps-line: rgba(215, 178, 114, 0.3);
+  display: flex; flex-direction: column; align-items: center;
+}
+.bbi-ps--a_fanstand .bbi-ps-stage-wrap { width: 100%; position: relative; z-index: 2; }
+.bbi-ps-media-box--fan {
+  width: 100%;
+  aspect-ratio: 16 / 9.2;
+  clip-path: polygon(
+    0% 35%, 5% 24.5%, 11% 16.2%, 18% 9.8%, 26% 5.0%, 34% 2.0%, 42% 0.5%, 50% 0%,
+    58% 0.5%, 66% 2.0%, 74% 5.0%, 82% 9.8%, 89% 16.2%, 95% 24.5%, 100% 35%,
+    84.5% 97%, 77% 90.5%, 69% 85.2%, 60% 81.6%, 50% 80.2%, 40% 81.6%, 31% 85.2%, 23% 90.5%, 15.5% 97%
+  );
+  background: linear-gradient(180deg, #754e2e 0%, #4d301a 100%);
+  padding: 5px;
+}
+.bbi-ps-media-box--fan .bbi-ps-media-inner {
+  width: 100%; height: 100%;
+  clip-path: inherit;
+  background: #f5ecd6;
+  padding: 4px;
+}
+.bbi-ps-media-box--fan .bbi-figure__stage {
+  width: 100% !important; height: 100%; border-radius: 0 !important;
+  clip-path: polygon(
+    0% 35%, 5% 24.5%, 11% 16.2%, 18% 9.8%, 26% 5.0%, 34% 2.0%, 42% 0.5%, 50% 0%,
+    58% 0.5%, 66% 2.0%, 74% 5.0%, 82% 9.8%, 89% 16.2%, 95% 24.5%, 100% 35%,
+    84.5% 97%, 77% 90.5%, 69% 85.2%, 60% 81.6%, 50% 80.2%, 40% 81.6%, 31% 85.2%, 23% 90.5%, 15.5% 97%
+  );
+}
+.bbi-ps-media-box--fan .bbi-figure__img { width: 100%; height: 100%; object-fit: cover; }
+/* 扇面避让顶部斜弧：将 ⋯ 按钮和翻页胶囊移入扇面下方安全平直带，零裁切 */
+.bbi-ps-media-box--fan .bbi-figure__actions { top: auto !important; bottom: 20%; right: 17%; z-index: 6; }
+.bbi-ps-media-box--fan .bbi-figure__pager { top: auto !important; bottom: 20%; left: 17%; right: auto !important; z-index: 6; }
+.bbi-ps-fan-pleats {
+  position: absolute; inset: 4px; pointer-events: none; z-index: 3;
+  background: repeating-conic-gradient(from -56deg at 50% 152%, rgba(255,250,236,0.05) 0deg 3.8deg, rgba(28,18,10,0.06) 3.8deg 7.6deg, rgba(156,118,62,0.1) 7.6deg 8.1deg);
+}
+.bbi-ps-fan-poem {
+  position: absolute; right: 13%; top: 20%; z-index: 4; pointer-events: none;
+  writing-mode: vertical-rl; padding: 4px 3px;
+  background: rgba(250, 243, 226, 0.9); border: 1px solid rgba(154, 114, 62, 0.45);
+  color: #2c2015; font-size: 10px; font-weight: 700; letter-spacing: 0.12em; border-radius: 2px;
+}
+.bbi-ps-fan-pedestal { position: relative; width: 100%; margin-top: -11%; z-index: 1; }
+.bbi-ps-fan-pedestal svg { width: 100%; display: block; pointer-events: none; }
+.bbi-ps-fan-plaque {
+  position: absolute; left: 50%; bottom: 11%; transform: translateX(-50%); width: 70%; text-align: center;
+}
+.bbi-ps-fan-title { font-size: 12px; font-weight: 700; color: #f4dfa8; letter-spacing: 0.08em; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bbi-ps-fan-sub { font-size: 9.8px; color: #cbb084; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* A4. 雕花温润古玉腰牌（羊脂青白玉 / 翡翠 / 墨玉 / 田黄四玉色乐高） */
+.bbi-ps-jade-cord {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: 34px; height: 24px; border: 3px solid #a82824; border-bottom: none;
+  border-radius: 18px 18px 0 0; pointer-events: none;
+}
+.bbi-ps-jade-cord::after {
+  content: ''; position: absolute; left: 50%; bottom: -4px; transform: translateX(-50%) rotate(45deg);
+  width: 9px; height: 9px; background: linear-gradient(135deg, #c93832, #7d1916); border: 1px solid #e6c278;
+}
+.bbi-ps--a_jade {
+  --bbi-ps-fg: #1f312d; --bbi-ps-muted: #516b63; --bbi-ps-line: rgba(150, 119, 66, 0.36);
+  padding: 22px 15px 15px;
+  border-radius: 18px 18px 10px 10px;
+  background:
+    radial-gradient(ellipse at 18% 15%, rgba(255,255,248,0.78), transparent 46%),
+    radial-gradient(ellipse at 82% 84%, rgba(86,134,122,0.22), transparent 52%),
+    linear-gradient(160deg, #e7efe9 0%, #d2e0d7 46%, #bfd2c7 100%);
+  border: 2px solid #8aa599;
+  box-shadow: 0 14px 28px rgba(16, 36, 32, 0.32), inset 0 2px 6px rgba(255,255,255,0.85);
+}
+.bbi-ps--a_jade[data-tone='emerald'] {
+  background: radial-gradient(ellipse at 18% 15%, rgba(235,255,245,0.72), transparent 48%), linear-gradient(160deg, #cfece0 0%, #9fd4be 52%, #7bbca3 100%);
+  border-color: #4d9177;
+}
+.bbi-ps--a_jade[data-tone='obsidian'] {
+  --bbi-ps-fg: #e7ece9; --bbi-ps-muted: #9eb3aa; --bbi-ps-line: rgba(212, 175, 95, 0.36);
+  background: radial-gradient(ellipse at 20% 15%, rgba(120,152,140,0.22), transparent 48%), linear-gradient(160deg, #222c2a 0%, #131a19 100%);
+  border-color: #5b736b; box-shadow: 0 14px 28px rgba(0, 0, 0, 0.48), inset 0 1px 4px rgba(255,255,255,0.16);
+}
+.bbi-ps--a_jade[data-tone='amber'] {
+  --bbi-ps-fg: #342412; --bbi-ps-muted: #7a5c2c;
+  background: radial-gradient(ellipse at 18% 15%, rgba(255,252,235,0.8), transparent 48%), linear-gradient(160deg, #f5e6bf 0%, #e4ca8a 52%, #d1af66 100%);
+  border-color: #b58d42;
+}
+.bbi-ps-jade-carve {
+  position: absolute; inset: 7px; border-radius: 12px 12px 6px 6px;
+  border: 1px solid rgba(176, 138, 72, 0.62); pointer-events: none;
+}
+.bbi-ps-jade-corner { position: absolute; width: 14px; height: 14px; border: 2px solid #b58d48; pointer-events: none; opacity: 0.82; }
+.bbi-ps-jade-corner--tl { top: 10px; left: 10px; border-right: none; border-bottom: none; border-radius: 4px 0 0 0; }
+.bbi-ps-jade-corner--tr { top: 10px; right: 10px; border-left: none; border-bottom: none; border-radius: 0 4px 0 0; }
+.bbi-ps-jade-corner--bl { bottom: 10px; left: 10px; border-right: none; border-top: none; border-radius: 0 0 0 4px; }
+.bbi-ps-jade-corner--br { bottom: 10px; right: 10px; border-left: none; border-top: none; border-radius: 0 0 4px 0; }
+.bbi-ps-jade-cloud { text-align: center; font-size: 11px; letter-spacing: 0.3em; color: #9c7536; margin-top: -8px; margin-bottom: 10px; font-weight: 700; }
+.bbi-ps-jade-seal {
+  align-self: flex-end; margin-top: 4px; padding: 2px 6px; border: 1.5px solid #a82824; color: #a82824;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.08em; border-radius: 2px; background: rgba(168, 40, 36, 0.08);
+}
+
+/* A5. 青绿素绢挂轴 */
+.bbi-ps--a_scroll {
+  --bbi-ps-fg: #213433; --bbi-ps-muted: #516d6b; --bbi-ps-line: rgba(46, 107, 110, 0.28);
+  padding: 20px 14px 18px;
+  background: linear-gradient(180deg, #edf3ef 0%, #e1ece7 100%);
+  border-left: 1px solid #8eb1ac; border-right: 1px solid #8eb1ac;
+  box-shadow: 0 12px 24px rgba(20, 44, 42, 0.2);
+}
+.bbi-ps--a_scroll[data-tone='cream'] { background: linear-gradient(180deg, #f6efe0, #ebe0c9); border-color: #c7b188; }
+.bbi-ps-scroll-rod {
+  position: absolute; left: -6px; right: -6px; height: 8px; border-radius: 4px;
+  background: linear-gradient(180deg, #8f6342, #543621); box-shadow: 0 2px 6px rgba(0,0,0,0.3); pointer-events: none;
+}
+.bbi-ps-scroll-rod--t { top: 0; }
+.bbi-ps-scroll-rod--b { bottom: 0; }
+.bbi-ps-scroll-rod::before, .bbi-ps-scroll-rod::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 14px;
+  background: linear-gradient(180deg, #e0c184, #8f6c36); border-radius: 2px;
+}
+.bbi-ps-scroll-rod::before { left: 0; } .bbi-ps-scroll-rod::after { right: 0; }
+
+/* A6. 古籍四目线装书册 */
+.bbi-ps--a_book {
+  --bbi-ps-fg: #2b2116; --bbi-ps-muted: #6f573d; --bbi-ps-line: rgba(124, 92, 56, 0.34);
+  padding: 13px 38px 13px 15px;
+  background: #f5ebd4;
+  border: 1px solid #bfa273;
+  box-shadow: 0 10px 24px rgba(48, 32, 16, 0.2);
+}
+.bbi-ps--a_book[data-tone='kraft'] { background: #e8d5b6; }
+.bbi-ps-book-rail {
+  position: absolute; top: 10px; bottom: 10px; right: 0; width: 26px;
+  border-left: 1px solid rgba(110, 82, 48, 0.45);
+  display: flex; flex-direction: column; justify-content: space-around; align-items: center; pointer-events: none;
+}
+.bbi-ps-book-rail span { width: 22px; height: 2px; background: #fffbf2; box-shadow: 0 1px 1px rgba(60,40,20,0.4); position: relative; }
+.bbi-ps-book-rail span::before { content: ''; position: absolute; left: 2px; top: -2px; width: 5px; height: 5px; border-radius: 50%; background: #6b5235; }
+
+/* A7. 玄黑大漆描金珍宝匣 */
+.bbi-ps--a_lacquer {
+  --bbi-ps-fg: #f3e5c8; --bbi-ps-muted: #b89c6a; --bbi-ps-line: rgba(212, 168, 83, 0.34);
+  padding: 16px;
+  background: radial-gradient(circle at 20% 10%, #2a201b, #140f0d 75%);
+  border: 1.5px solid #8a6a38;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.45), inset 0 0 0 5px #140f0d, inset 0 0 0 6.5px rgba(212, 168, 83, 0.55);
+}
+.bbi-ps--a_lacquer[data-tone='emerald'] { background: radial-gradient(circle at 20% 10%, #1b2c27, #0e1916 75%); }
+
+/* A8. 红栏乌丝格朱砂方印手札 */
+.bbi-ps--a_letter {
+  --bbi-ps-fg: #2b1f15; --bbi-ps-muted: #7c4a3a; --bbi-ps-line: rgba(168, 52, 42, 0.28);
+  padding: 15px 17px;
+  background: #f9f2e2;
+  border: 1px solid #c9af83;
+  background-image: repeating-linear-gradient(90deg, transparent 0 34px, rgba(168, 52, 42, 0.14) 34px 35px);
+  box-shadow: 0 10px 24px rgba(48, 32, 16, 0.18);
+}
+
+/* A9. 青花缠枝莲瓷板画 */
+.bbi-ps--a_porcelain {
+  --bbi-ps-fg: #163a72; --bbi-ps-muted: #3d6296; --bbi-ps-line: rgba(29, 74, 142, 0.28);
+  padding: 12px 14px 13px;
+  border-radius: 10px;
+  background:
+    radial-gradient(ellipse at 18% 12%, rgba(255,255,255,0.96), transparent 48%),
+    linear-gradient(155deg, #f9fcff 0%, #eef4fb 52%, #e1ecf7 100%);
+  border: 2.5px solid #1d4a8e;
+  box-shadow: 0 14px 28px rgba(14, 36, 72, 0.3), inset 0 0 0 5px #f5f9fe, inset 0 0 0 6.5px rgba(29, 74, 142, 0.72);
+  overflow: hidden;
+}
+.bbi-ps--a_porcelain[data-tone='emerald'] {
+  --bbi-ps-fg: #17524c; --bbi-ps-muted: #3a756e;
+  background: linear-gradient(155deg, #f7fdfb, #e7f4f0); border-color: #1f6860;
+}
+.bbi-ps-porcelain-crown, .bbi-ps-porcelain-foot { width: 100%; display: block; pointer-events: none; color: var(--bbi-ps-fg); }
+.bbi-ps-porcelain-crown { margin-bottom: 6px; }
+.bbi-ps-porcelain-foot { margin-top: 7px; }
+.bbi-ps-media-box--porcelain {
+  position: relative; padding: 7px; background: #fbfdff; border: 1.5px solid var(--bbi-ps-fg);
+  box-shadow: inset 0 0 0 2.5px #f4f8fd, inset 0 0 0 3.5px rgba(49, 98, 170, 0.45);
+}
+.bbi-ps-pc-corner { position: absolute; width: 22px; height: 22px; color: var(--bbi-ps-fg); pointer-events: none; z-index: 3; }
+.bbi-ps-pc-corner--tl { top: -1px; left: -1px; }
+.bbi-ps-pc-corner--tr { top: -1px; right: -1px; transform: scaleX(-1); }
+.bbi-ps-pc-corner--bl { bottom: -1px; left: -1px; transform: scaleY(-1); }
+.bbi-ps-pc-corner--br { bottom: -1px; right: -1px; transform: scale(-1, -1); }
+.bbi-ps--a_porcelain .bbi-prop__stamp { color: var(--bbi-ps-fg); border-color: var(--bbi-ps-fg); background: rgba(29, 74, 142, 0.06); }
+
+/* A10. 编绳青竹简牍画卷 */
+.bbi-ps--a_bamboo {
+  --bbi-ps-fg: #2b2013; --bbi-ps-muted: #78603c; --bbi-ps-line: rgba(125, 97, 48, 0.34);
+  filter: drop-shadow(0 12px 24px rgba(24, 18, 8, 0.34));
+}
+.bbi-ps-stage-wrap--bamboo { position: relative; display: grid; grid-template-columns: 28px 1fr 32px; align-items: stretch; }
+.bbi-ps-bamboo-wing { display: flex; gap: 2px; }
+.bbi-ps-bamboo-slat {
+  flex: 1; border-radius: 2px; border: 1px solid #7d6130; display: flex; align-items: center; justify-content: center;
+  background:
+    linear-gradient(180deg, transparent 22%, rgba(86,62,24,0.35) 22.5%, rgba(255,244,210,0.4) 23.5%, transparent 24%, transparent 74%, rgba(86,62,24,0.35) 74.5%, rgba(255,244,210,0.4) 75.5%, transparent 76%),
+    linear-gradient(90deg, #b8985c 0%, #dfc488 45%, #a88749 100%);
+}
+.bbi-ps--a_bamboo[data-tone='emerald'] .bbi-ps-bamboo-slat {
+  background: linear-gradient(90deg, #839a69 0%, #afc393 45%, #738a5a 100%); border-color: #4f633c;
+}
+.bbi-ps-bamboo-txt { writing-mode: vertical-rl; font-size: 9.5px; font-weight: 800; color: #362612; letter-spacing: 0.14em; }
+.bbi-ps-bamboo-cord {
+  position: absolute; left: -2px; right: -2px; height: 5px; z-index: 1; pointer-events: none;
+  background: repeating-linear-gradient(90deg, #efe2c4 0 5px, #b89d6c 5px 7px);
+  border-top: 1px solid #6f562b; border-bottom: 1px solid #6f562b;
+}
+.bbi-ps-bamboo-cord--t { top: 15%; }
+.bbi-ps-bamboo-cord--b { bottom: 15%; }
+.bbi-ps--a_bamboo .bbi-ps-main-col {
+  background: #f5ebd4; border-top: 2px solid #8a6c39; border-bottom: 2px solid #8a6c39;
+  padding: 10px 11px; position: relative; z-index: 2;
+  box-shadow: inset 6px 0 10px rgba(72, 50, 20, 0.12), inset -6px 0 10px rgba(72, 50, 20, 0.12);
+}
+.bbi-ps-bamboo-cap { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+
+/* =====================================================================
+   三、西幻 / 欧式复古 · 10 套专属外壳
+   ===================================================================== */
+
+/* F1. 巴洛克鎏金拱门圣像画框（竖图深拱 / 横图柔拱自适应，菜单避让拱顶落右下平直角） */
+.bbi-ps--f_arch {
+  --bbi-ps-fg: #f5e6c4; --bbi-ps-muted: #c9b28a; --bbi-ps-line: rgba(212, 175, 95, 0.34);
+  padding: 15px 15px 13px;
+  background: linear-gradient(160deg, #271e1a 0%, #16110f 100%);
+  border: 2px solid #c9a252;
+  border-radius: 170px 170px 10px 10px;
+  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.48), inset 0 0 0 5px #191310, inset 0 0 0 6.5px rgba(212, 175, 95, 0.55);
+}
+.bbi-ps--f_arch.bbi-ps--wide { border-radius: 190px 190px 10px 10px / 58px 58px 10px 10px; }
+.bbi-ps--f_arch[data-tone='royal'] { background: linear-gradient(160deg, #171e36 0%, #0d1224 100%); }
+.bbi-ps--f_arch[data-tone='emerald'] { background: linear-gradient(160deg, #152822 0%, #0b1613 100%); }
+.bbi-ps-media-box--arch .bbi-figure__stage {
+  border-radius: 150px 150px 6px 6px !important;
+  border: 1.5px solid rgba(212, 175, 95, 0.6);
+}
+.bbi-ps--f_arch.bbi-ps--wide .bbi-ps-media-box--arch .bbi-figure__stage {
+  border-radius: 170px 170px 6px 6px / 48px 48px 6px 6px !important;
+}
+/* 拱门交互安全区：把 ⋯ 菜单移至右下平直方角，翻页器移至左下平直方角，零裁切零重叠 */
+.bbi-ps-media-box--arch .bbi-figure__actions { top: auto !important; bottom: 8px; right: 8px; z-index: 6; }
+.bbi-ps-media-box--arch .bbi-figure__pager { right: auto !important; left: 8px; bottom: 8px; z-index: 6; }
+
+/* F2. 火漆封蜡三角信封 */
+.bbi-ps--f_envelope {
+  --bbi-ps-fg: #312316; --bbi-ps-muted: #6c5338; --bbi-ps-line: rgba(130, 96, 52, 0.3);
+  background: #f5ead3; border: 1px solid #c1a375; border-radius: 5px;
+  padding: 56px 15px 14px; box-shadow: 0 12px 26px rgba(42, 28, 12, 0.24); overflow: hidden;
+}
+.bbi-ps-env-flap {
+  position: absolute; top: 0; left: 0; right: 0; height: 42px; pointer-events: none;
+  background: linear-gradient(180deg, #e7d5b4, #efe0c3); clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.bbi-ps-env-wax {
+  position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+  width: 34px; height: 34px; border-radius: 50%; z-index: 3; pointer-events: none;
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--bbi-prop-accent) 85%, #ff8a80), var(--bbi-prop-accent) 70%, #3d0c0c);
+  color: #f9d99a; font-size: 13px; font-weight: 700; display: grid; place-items: center;
+  box-shadow: 0 3px 8px rgba(70, 12, 12, 0.45), inset 0 0 0 2px rgba(255, 224, 170, 0.35);
+}
+
+/* F3. 神秘学塔罗金箔圣牌 */
+.bbi-ps--f_tarot {
+  --bbi-ps-fg: #f4dfab; --bbi-ps-muted: #cbb47b; --bbi-ps-line: rgba(212, 175, 94, 0.38);
+  padding: 12px 13px 14px; border-radius: 12px;
+  background: linear-gradient(165deg, #161b33 0%, #0d1021 100%);
+  border: 2px solid #d4af5e;
+  box-shadow: 0 16px 32px rgba(6, 8, 22, 0.55), inset 0 0 0 4px #101428, inset 0 0 0 5px rgba(212, 175, 94, 0.45);
+  text-align: center;
+}
+.bbi-ps--f_tarot[data-tone='obsidian'] { background: linear-gradient(165deg, #1a181e, #0e0d12); }
+.bbi-ps-tarot-num { font-size: 12px; letter-spacing: 0.24em; font-weight: 700; margin-bottom: 7px; color: #e5c67a; }
+.bbi-ps-tarot-ribbon {
+  width: 100%; padding: 4px 10px; border-top: 1px solid rgba(212, 175, 94, 0.5); border-bottom: 1px solid rgba(212, 175, 94, 0.5);
+  font-size: 13px; font-weight: 700; letter-spacing: 0.14em;
+}
+
+/* F4. 真邮票锯齿花边纪念票 */
+.bbi-ps--f_stamp {
+  --bbi-ps-fg: #2c241b; --bbi-ps-muted: #76624b; --bbi-ps-line: rgba(138, 108, 73, 0.36);
+  padding: 13px;
+  background: #f7f1e3;
+  border: 2px dashed #b59a72;
+  outline: 3px solid #f7f1e3;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+.bbi-ps--f_stamp[data-tone='rose'] { background: #f8eff0; outline-color: #f8eff0; border-color: #bd8b92; }
+
+/* F5. 丝绒歌剧包厢请柬（勃艮第酒红 / 祖母绿 / 午夜皇室蓝三色乐高） */
+.bbi-ps--f_velvet {
+  --bbi-ps-fg: #fae8c8; --bbi-ps-muted: #d6ba88; --bbi-ps-line: rgba(215, 175, 98, 0.36);
+  padding: 15px; border-radius: 6px; text-align: center;
+  background: radial-gradient(circle at 30% 20%, #631927 0%, #3d0c16 70%, #2a070e 100%);
+  border: 1.5px solid #d7af62;
+  box-shadow: 0 16px 32px rgba(24, 4, 8, 0.52), inset 0 0 0 5px rgba(215, 175, 98, 0.22);
+}
+.bbi-ps--f_velvet[data-tone='emerald'] { background: radial-gradient(circle at 30% 20%, #144d3b 0%, #0b3024 72%, #071f17 100%); }
+.bbi-ps--f_velvet[data-tone='royal'] { background: radial-gradient(circle at 30% 20%, #1a3060 0%, #0f1e40 72%, #09132b 100%); }
+.bbi-ps-velvet-head { margin-bottom: 9px; }
+.bbi-ps-velvet-sub { font-size: 9.5px; letter-spacing: 0.22em; color: #e2c07a; }
+.bbi-ps-velvet-title { font-size: 14.5px; font-weight: 800; letter-spacing: 0.08em; margin-top: 2px; }
+
+/* F6. 维多利亚博物手绘标本页 */
+.bbi-ps--f_specimen {
+  --bbi-ps-fg: #2c2218; --bbi-ps-muted: #6e5940; --bbi-ps-line: rgba(124, 98, 68, 0.32);
+  padding: 14px 15px; background: #efe5cf; border: 1px solid #b59d78;
+  box-shadow: 0 10px 22px rgba(40, 28, 12, 0.2);
+}
+.bbi-ps--f_specimen[data-tone='kraft'] { background: #e6d2b1; }
+.bbi-ps-spec-label {
+  padding: 7px 10px; background: #fbf8ef; border: 2px double #7c6244;
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%;
+}
+.bbi-ps-spec-title { font-size: 13px; font-weight: 800; }
+.bbi-ps-spec-meta { font-size: 10.5px; font-style: italic; color: var(--bbi-ps-muted); }
+.bbi-ps-spec-tag { font-size: 10px; padding: 2px 6px; border: 1px solid #7c6244; color: #5d452a; font-weight: 700; flex-shrink: 0; }
+
+/* F7. 蒸汽列车 / 邮轮黄铜铆钉铭牌 */
+.bbi-ps--f_brass {
+  --bbi-ps-fg: #f3dfb6; --bbi-ps-muted: #cbb07a; --bbi-ps-line: rgba(198, 156, 82, 0.34);
+  padding: 14px 17px; border-radius: 8px;
+  background: linear-gradient(145deg, #4b3b29 0%, #2c2218 55%, #3d2e1f 100%);
+  border: 2px solid #c69c52;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.44), inset 0 0 0 2px rgba(255, 224, 150, 0.2);
+}
+.bbi-ps-rivet { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: radial-gradient(circle at 30% 30%, #fbe4a8, #8c6629); pointer-events: none; }
+.bbi-ps-rivet--tl { top: 7px; left: 7px; } .bbi-ps-rivet--tr { top: 7px; right: 7px; }
+.bbi-ps-rivet--bl { bottom: 7px; left: 7px; } .bbi-ps-rivet--br { bottom: 7px; right: 7px; }
+
+/* F8. 复古报头头版剪报 */
+.bbi-ps--f_news {
+  --bbi-ps-fg: #1f1b16; --bbi-ps-muted: #5c5347; --bbi-ps-line: rgba(92, 83, 71, 0.32);
+  padding: 13px 15px; background: #ede6d6; border: 1px solid #bdb29c;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.2);
+}
+.bbi-ps--f_news[data-tone='kraft'] { background: #e4d5ba; }
+.bbi-ps-news-mast {
+  text-align: center; border-top: 3px solid #1f1b16; border-bottom: 1.5px solid #1f1b16;
+  padding: 4px 0; margin-bottom: 9px; font-size: 14.5px; font-weight: 900; letter-spacing: 0.12em;
+}
+
+/* F9. 冒险公会焦边羊皮委托令 */
+.bbi-ps--f_bounty {
+  --bbi-ps-fg: #2e1d10; --bbi-ps-muted: #6e4a26; --bbi-ps-line: rgba(122, 82, 42, 0.38);
+  padding: 19px 17px 14px;
+  background: radial-gradient(ellipse at center, #f4e3bc 45%, #dfc28e 88%, #b9935b 100%);
+  border: 1px solid #8a6434;
+  box-shadow: 0 14px 28px rgba(32, 18, 6, 0.36), inset 0 0 24px rgba(96, 56, 18, 0.36);
+}
+.bbi-ps-nail {
+  position: absolute; top: 8px; width: 10px; height: 10px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle at 35% 30%, #8f6e59, #3b261b 70%, #1d120c); box-shadow: 0 2px 4px rgba(0,0,0,0.45);
+}
+.bbi-ps-nail--l { left: 12px; } .bbi-ps-nail--r { right: 12px; }
+.bbi-ps-bounty-head {
+  text-align: center; font-size: 16.5px; font-weight: 900; letter-spacing: 0.16em;
+  border-top: 2px solid #4a2e17; border-bottom: 2px solid #4a2e17; padding: 3px 0; margin-bottom: 9px;
+}
+
+/* F10. 炼金星象魔导手稿 */
+.bbi-ps--f_alchemy {
+  --bbi-ps-fg: #f3e2b7; --bbi-ps-muted: #c9b27c; --bbi-ps-line: rgba(212, 175, 95, 0.36);
+  padding: 12px 15px 14px; border-radius: 6px;
+  background: radial-gradient(circle at 50% 8%, rgba(232,192,102,0.16), transparent 52%), linear-gradient(168deg, #152824 0%, #0d1a18 55%, #091311 100%);
+  border: 1.5px solid #c9a252;
+  box-shadow: 0 16px 32px rgba(5, 14, 12, 0.56), inset 0 0 0 5px #0f1f1c, inset 0 0 0 6px rgba(212, 175, 95, 0.45);
+}
+.bbi-ps--f_alchemy[data-tone='royal'] { background: radial-gradient(circle at 50% 8%, rgba(232,192,102,0.16), transparent 52%), linear-gradient(168deg, #141c33 0%, #0a1020 100%); }
+.bbi-ps--f_alchemy[data-tone='obsidian'] { background: linear-gradient(168deg, #1c1917 0%, #0e0c0b 100%); }
+.bbi-ps-alchemy-astrolabe { width: 100%; display: block; margin-bottom: 6px; pointer-events: none; }
+.bbi-ps-media-box--alchemy { position: relative; padding: 9px 10px; border: 1px solid rgba(212, 175, 95, 0.45); background: rgba(10, 22, 19, 0.52); }
+.bbi-ps-al-elem {
+  position: absolute; width: 18px; height: 18px; display: grid; place-items: center;
+  background: #10201d; border: 1px solid #c9a252; border-radius: 50%; z-index: 3; pointer-events: none;
+}
+.bbi-ps-al-elem--tl { top: -9px; left: -9px; } .bbi-ps-al-elem--tr { top: -9px; right: -9px; }
+.bbi-ps-al-elem--bl { bottom: -9px; left: -9px; } .bbi-ps-al-elem--br { bottom: -9px; right: -9px; }
+.bbi-ps-alchemy-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; padding-top: 4px; border-top: 1px solid var(--bbi-ps-line); }
+.bbi-ps-al-title { font-size: 13.5px; font-weight: 800; color: #f5e4bc; }
+.bbi-ps-al-meta { font-size: 9.5px; font-family: ui-monospace, Consolas, monospace; color: var(--bbi-ps-muted); }
+
+/* =====================================================================
+   四、科幻 / 赛博 · 10 套专属外壳（零黑底换色重复）
+   ===================================================================== */
+
+/* S1. 战术光学 HUD 取景器 */
+.bbi-ps--s_hud {
+  --bbi-ps-fg: #d8f3ff; --bbi-ps-muted: #7dd3fc; --bbi-ps-line: rgba(34, 211, 238, 0.3);
+  padding: 13px 14px; font-family: ui-monospace, Consolas, monospace;
+  background: linear-gradient(160deg, #0d1522 0%, #090e17 100%);
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  border: 1px solid var(--bbi-prop-accent);
+  box-shadow: inset 0 0 20px color-mix(in srgb, var(--bbi-prop-accent) 18%, transparent);
+}
+.bbi-ps-hud-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 10.5px; color: var(--bbi-prop-accent); margin-bottom: 8px; }
+.bbi-ps-hud-rec { display: inline-flex; align-items: center; gap: 5px; color: #f43f5e; font-weight: 700; }
+.bbi-ps-hud-rec i { width: 6px; height: 6px; border-radius: 50%; background: #f43f5e; box-shadow: 0 0 6px #f43f5e; }
+.bbi-ps-media-box--hud { border: 1px solid color-mix(in srgb, var(--bbi-prop-accent) 50%, transparent); }
+.bbi-ps-hud-ret { position: absolute; width: 13px; height: 13px; border: 2px solid var(--bbi-prop-accent); pointer-events: none; z-index: 4; }
+.bbi-ps-hud-ret--tl { top: 6px; left: 6px; border-right: none; border-bottom: none; }
+.bbi-ps-hud-ret--tr { top: 6px; right: 6px; border-left: none; border-bottom: none; }
+.bbi-ps-hud-ret--bl { bottom: 6px; left: 6px; border-right: none; border-top: none; }
+.bbi-ps-hud-ret--br { bottom: 6px; right: 6px; border-left: none; border-top: none; }
+
+/* S2. 普鲁士蓝晒工程蓝图 */
+.bbi-ps--s_blueprint {
+  --bbi-ps-fg: #eaf4ff; --bbi-ps-muted: #bae0ff; --bbi-ps-line: rgba(186, 224, 255, 0.35);
+  padding: 13px 15px; font-family: ui-monospace, Consolas, monospace;
+  background-color: #0e3a6d;
+  background-image: linear-gradient(to right, rgba(255,255,255,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.12) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1.5px solid rgba(186, 224, 255, 0.55);
+  box-shadow: 0 12px 26px rgba(6, 22, 46, 0.42);
+}
+.bbi-ps--s_blueprint[data-tone='emerald'] { background-color: #0b4640; }
+.bbi-ps--s_blueprint[data-tone='obsidian'] { background-color: #172133; }
+
+/* S3. 金手指数据存储芯片卡 */
+.bbi-ps--s_chip {
+  --bbi-ps-fg: #f0e7ff; --bbi-ps-muted: #d8b4fe; --bbi-ps-line: rgba(168, 85, 247, 0.36);
+  padding: 13px 14px 28px; font-family: ui-monospace, Consolas, monospace;
+  background: linear-gradient(155deg, #1b172b 0%, #100e1c 100%);
+  border: 1.5px solid var(--bbi-prop-accent);
+  clip-path: polygon(0 0, calc(100% - 26px) 0, 100% 26px, 100% 100%, 0 100%);
+  box-shadow: 0 14px 28px rgba(88, 28, 135, 0.36);
+}
+.bbi-ps-chip-pins {
+  position: absolute; left: 18px; right: 18px; bottom: 0; height: 13px;
+  display: grid; grid-template-columns: repeat(9, 1fr); gap: 5px; pointer-events: none;
+}
+.bbi-ps-chip-pins span { background: linear-gradient(180deg, #fcd34d, #b45309); border-radius: 2px 2px 0 0; }
+
+/* S4. 复古厚壳 CRT 监视器终端 */
+.bbi-ps--s_crt {
+  --bbi-ps-fg: #86efac; --bbi-ps-muted: #4ade80; --bbi-ps-line: rgba(74, 222, 128, 0.32);
+  padding: 13px 14px 11px; border-radius: 14px;
+  background: linear-gradient(180deg, #cac6ba 0%, #a9a495 60%, #8f8a7c 100%);
+  border: 2px solid #757063;
+  box-shadow: 0 16px 32px rgba(0,0,0,0.44), inset 0 2px 2px rgba(255,255,255,0.65);
+}
+.bbi-ps--s_crt[data-tone='obsidian'] { background: linear-gradient(180deg, #3f434a, #26292f); border-color: #181a1f; }
+.bbi-ps--s_crt[data-tone='amber'] { --bbi-ps-fg: #fde68a; --bbi-ps-muted: #f59e0b; --bbi-ps-line: rgba(245, 158, 11, 0.34); }
+.bbi-ps-stage-wrap--crt {
+  padding: 9px; border-radius: 10px; background: #1d2120;
+  box-shadow: inset 0 4px 12px rgba(0,0,0,0.85), 0 1px 0 rgba(255,255,255,0.45);
+}
+.bbi-ps--s_crt .bbi-ps-main-col {
+  border-radius: 7px; padding: 8px; font-family: ui-monospace, Consolas, monospace;
+  background: repeating-linear-gradient(0deg, rgba(74,222,128,0.06) 0 2px, transparent 2px 4px), #06140c;
+  border: 1px solid var(--bbi-ps-line);
+}
+.bbi-ps-crt-head { display: flex; justify-content: space-between; font-size: 10px; border-bottom: 1px solid var(--bbi-ps-line); padding-bottom: 4px; margin-bottom: 7px; }
+.bbi-ps-crt-body { font-size: 10.5px; margin-top: 6px; white-space: pre-wrap; }
+.bbi-ps-crt-deck { margin-top: 9px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 4px; pointer-events: none; }
+.bbi-ps-crt-leds { display: flex; align-items: center; gap: 6px; font-size: 9px; font-weight: 800; color: #3f3d36; font-family: ui-monospace, Consolas, monospace; }
+.bbi-ps--s_crt[data-tone='obsidian'] .bbi-ps-crt-leds { color: #9ca3af; }
+.bbi-ps-crt-led { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 6px #22c55e; }
+.bbi-ps-crt-led.is-amber { background: #f59e0b; box-shadow: 0 0 5px #f59e0b; }
+.bbi-ps-crt-knobs { display: flex; gap: 6px; }
+.bbi-ps-crt-knobs span { width: 14px; height: 14px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #636058, #2b2925); border: 1px solid #181715; }
+.bbi-ps-crt-vents { width: 54px; height: 13px; background: repeating-linear-gradient(90deg, #4b4840 0 3px, transparent 3px 6px); border-radius: 2px; }
+
+/* S5. 白境科研舱高透玻璃 */
+.bbi-ps--s_lab {
+  --bbi-ps-fg: #0f172a; --bbi-ps-muted: #0284c7; --bbi-ps-line: #cbd5e1;
+  padding: 13px 15px; border-radius: 14px;
+  background: linear-gradient(145deg, #f8fbff 0%, #eaf2fa 100%);
+  border: 1px solid #bfdbfe; box-shadow: 0 12px 26px rgba(2, 132, 199, 0.14);
+}
+.bbi-ps-lab-strip { height: 4px; border-radius: 99px; margin-bottom: 9px; background: linear-gradient(90deg, var(--bbi-prop-accent) 0 65%, #38bdf8 65% 88%, #e2e8f0 88%); }
+
+/* S6. 挂绳特工权限 ID 卡 */
+.bbi-ps--s_badge {
+  --bbi-ps-fg: #f8fafc; --bbi-ps-muted: #94a3b8; --bbi-ps-line: rgba(148, 163, 184, 0.28);
+  padding: 23px 14px 13px; border-radius: 14px;
+  background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+  border: 1px solid #475569; box-shadow: 0 14px 28px rgba(0, 0, 0, 0.42);
+}
+.bbi-ps--s_badge[data-tone='royal'] { background: linear-gradient(135deg, #172554, #0f172a); }
+.bbi-ps-badge-slot {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+  width: 44px; height: 7px; border-radius: 99px; background: #020617; border: 1px solid #64748b; pointer-events: none;
+}
+.bbi-ps-badge-lvl {
+  display: inline-block; align-self: flex-start; padding: 2px 7px; border-radius: 4px;
+  background: color-mix(in srgb, var(--bbi-prop-accent) 22%, transparent);
+  border: 1px solid var(--bbi-prop-accent); color: #fda4af;
+  font-size: 9.5px; font-weight: 800; font-family: ui-monospace, Consolas, monospace;
+}
+
+/* S7. 黄黑工业警戒收容物证箱 */
+.bbi-ps--s_hazard {
+  --bbi-ps-fg: #18181b; --bbi-ps-muted: #52525b; --bbi-ps-line: #cbd5e1;
+  background: #eceae2; border: 2px solid #27272a; border-radius: 5px; overflow: hidden;
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.34);
+}
+.bbi-ps--s_hazard[data-tone='amber'] { background: #f6eed4; }
+.bbi-ps-hazard-stripe { height: 13px; background: repeating-linear-gradient(-45deg, #18181b 0 10px, #facc15 10px 20px); border-bottom: 1.5px solid #18181b; pointer-events: none; }
+.bbi-ps-hazard-stripe--bot { border-bottom: none; border-top: 1.5px solid #18181b; height: 9px; margin-top: 10px; }
+.bbi-ps-hazard-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 13px 8px; }
+.bbi-ps-hazard-code { font-size: 9.5px; font-weight: 800; color: var(--bbi-ps-muted); font-family: ui-monospace, Consolas, monospace; }
+.bbi-ps-hazard-title { font-size: 13.5px; font-weight: 900; }
+.bbi-ps-hazard-stamp { padding: 2px 7px; border: 2px solid #dc2626; color: #dc2626; font-size: 10px; font-weight: 900; letter-spacing: 0.08em; transform: rotate(-4deg); font-family: ui-monospace, Consolas, monospace; flex-shrink: 0; }
+.bbi-ps--s_hazard .bbi-ps-stage-wrap, .bbi-ps--s_hazard .bbi-ps-details { padding: 0 13px; }
+
+/* S8. 赛博街头霓虹灯箱 */
+.bbi-ps--s_neon {
+  --bbi-ps-fg: #ffffff; --bbi-ps-muted: #a5f3fc; --bbi-ps-line: rgba(0, 240, 255, 0.3);
+  padding: 13px 14px 14px; border-radius: 10px; font-family: ui-monospace, Consolas, monospace;
+  background: linear-gradient(155deg, #1c0f2e 0%, #101528 100%);
+  border: 2px solid #ff2e93;
+  box-shadow: 0 0 18px rgba(255,46,147,0.34), 0 0 26px rgba(0,240,255,0.2), inset 0 0 0 2px rgba(0,240,255,0.48);
+}
+.bbi-ps--s_neon[data-tone='emerald'] { border-color: #10b981; box-shadow: 0 0 18px rgba(16,185,129,0.35), inset 0 0 0 2px rgba(56,189,248,0.45); }
+.bbi-ps--s_neon[data-tone='amber'] { border-color: #f97316; box-shadow: 0 0 18px rgba(249,115,22,0.35), inset 0 0 0 2px rgba(250,204,21,0.45); }
+.bbi-ps-neon-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.bbi-ps-neon-logo { font-size: 13.5px; font-weight: 900; letter-spacing: 0.1em; color: #fff; text-shadow: -1.5px 0 #ff2e93, 1.5px 0 #00f0ff; }
+.bbi-ps-neon-tag { font-size: 9px; font-weight: 800; padding: 1px 6px; border-radius: 3px; background: #ff2e93; color: #fff; flex-shrink: 0; }
+.bbi-ps--s_neon .bbi-ps-media-inner .bbi-figure__stage { border: 1.5px solid #00f0ff; border-radius: 6px; }
+
+/* S9. 拉丝钛合金磁光碟卡带 */
+.bbi-ps--s_md {
+  --bbi-ps-fg: #1e293b; --bbi-ps-muted: #475569; --bbi-ps-line: #cbd5e1;
+  padding: 20px 13px 13px 25px; border-radius: 10px 10px 6px 6px;
+  background: repeating-linear-gradient(90deg, rgba(255,255,255,0.06) 0 1px, transparent 1px 3px), linear-gradient(145deg, #e2e8f0 0%, #cbd5e1 48%, #94a3b8 100%);
+  border: 1.5px solid #64748b;
+  box-shadow: 0 14px 26px rgba(0, 0, 0, 0.32), inset 0 1px 1px rgba(255, 255, 255, 0.9);
+}
+.bbi-ps--s_md[data-tone='obsidian'] {
+  --bbi-ps-fg: #f1f5f9; --bbi-ps-muted: #94a3b8; --bbi-ps-line: #334155;
+  background: linear-gradient(145deg, #334155, #1e293b); border-color: #475569;
+}
+.bbi-ps-md-shutter {
+  position: absolute; top: 0; right: 24px; width: 74px; height: 13px; pointer-events: none;
+  background: linear-gradient(180deg, #94a3b8, #475569); border-radius: 0 0 4px 4px;
+  border: 1px solid #334155; border-top: none; display: flex; align-items: center; justify-content: center;
+}
+.bbi-ps-md-shutter::after { content: ''; width: 30px; height: 3px; border-radius: 99px; background: #cbd5e1; }
+.bbi-ps-md-grip {
+  position: absolute; left: 7px; top: 26px; bottom: 26px; width: 9px; pointer-events: none;
+  background: repeating-linear-gradient(0deg, #64748b 0 3px, rgba(255,255,255,0.5) 3px 6px); border-radius: 3px;
+}
+.bbi-ps--s_md .bbi-ps-stage-wrap { background: #fff; padding: 7px; border-radius: 6px; border: 1px solid #94a3b8; }
+.bbi-ps--s_md[data-tone='obsidian'] .bbi-ps-stage-wrap { background: #0f172a; border-color: #334155; }
+
+/* S10. 生物培养舱样本观测卡 */
+.bbi-ps--s_bio {
+  --bbi-ps-fg: #0b3b34; --bbi-ps-muted: #0f766e; --bbi-ps-line: rgba(15, 118, 110, 0.28);
+  padding: 18px 13px 12px; border-radius: 12px;
+  background: linear-gradient(160deg, #e7faf3 0%, #c8efe2 55%, #b4e4d6 100%);
+  border: 2px solid #14967f;
+  box-shadow: 0 14px 28px rgba(10, 72, 62, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.bbi-ps--s_bio[data-tone='royal'] { --bbi-ps-fg: #0c2b4a; --bbi-ps-muted: #0369a1; background: linear-gradient(160deg, #e8f5ff, #c6e4fb); border-color: #0284c7; }
+.bbi-ps--s_bio[data-tone='amber'] { --bbi-ps-fg: #3b240b; --bbi-ps-muted: #b45309; background: linear-gradient(160deg, #fff7e6, #fae2b4); border-color: #d97706; }
+.bbi-ps-bio-cap {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%); pointer-events: none;
+  width: 108px; height: 9px; border-radius: 0 0 8px 8px;
+  background: linear-gradient(90deg, #64748b, #cbd5e1, #475569); border: 1px solid #334155; border-top: none;
+}
+.bbi-ps-stage-wrap--bio { display: grid; grid-template-columns: 26px 1fr; gap: 9px; align-items: stretch; }
+.bbi-ps-bio-scale {
+  display: flex; flex-direction: column; justify-content: space-between;
+  border-right: 1.5px solid var(--bbi-ps-muted); padding-right: 4px;
+  font-size: 8.5px; font-weight: 700; color: var(--bbi-ps-muted); text-align: right; font-family: ui-monospace, Consolas, monospace;
+}
+.bbi-ps-bio-ecg { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; color: var(--bbi-ps-muted); }
+.bbi-ps-bio-svg { flex: 1; height: 20px; max-width: 240px; }
+.bbi-ps-bio-bpm { font-size: 10px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; flex-shrink: 0; }
+
+/* ====== 容器宽度自适应 & 移动端 390px 零溢出适配 ====== */
+@container (max-width: 310px) {
+  .bbi-ps-stage-wrap--split { grid-template-columns: 1fr; gap: 9px; }
+  .bbi-ps-stage-wrap--ticket { grid-template-columns: 1fr; }
+  .bbi-ps--m_ticket .bbi-ps-main-col { border-right: none; border-bottom: 1.5px dashed #b6a68d; }
+}
+
+@media (max-width: 480px) {
+  .bbi-ps-wrap,
+  .bbi-ps-wrap--landscape,
+  .bbi-ps-wrap--m_acrylic,
+  .bbi-ps-wrap--m_receipt,
+  .bbi-ps-wrap--m_magazine,
+  .bbi-ps-wrap--f_arch,
+  .bbi-ps-wrap--f_tarot,
+  .bbi-ps-wrap--f_bounty,
+  .bbi-ps-wrap--a_lantern,
+  .bbi-ps-wrap--a_jade,
+  .bbi-ps-wrap--a_fanstand,
+  .bbi-ps-wrap--s_badge {
+    width: 100%;
+    max-width: 100%;
+  }
+  .bbi-ps-wrap--m_vinyl { padding-right: 34px; }
+  .bbi-ps-vinyl-disc { width: 132px; height: 132px; }
+  .bbi-ps-stage-wrap--bamboo { grid-template-columns: 22px 1fr 24px; }
+  .bbi-ps-fan-plaque { width: 78%; }
+  .bbi-ps-fan-title { font-size: 11px; }
+}

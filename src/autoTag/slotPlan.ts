@@ -68,10 +68,12 @@ export function buildSlotTaskNote(
 
   const origParsed = tags[seq] === undefined ? null : parseImageTagContent(tags[seq]);
   const bonusMeta = origParsed?.bonus ?? currentDraft?.bonus ?? null;
+  const propMeta = origParsed?.prop ?? currentDraft?.prop ?? null;
   // 优先采用弹窗当前的实时草稿（含用户刚新加的角色或刚修改的画面词），避免 AI 重写把用户刚加的人顶掉
   const draftSource = currentDraft ?? origParsed;
   const rawCurrent = draftSource ? formatPromptText(draftSource).trim() : '';
-  const switchedMode = directorModeLabel.trim();
+  // 画集特典盲盒与剧情道具卡禁止切换正文导演模式：强制忽略任何传入模式名，避免退化成普通正文插图
+  const switchedMode = bonusMeta || propMeta ? '' : directorModeLabel.trim();
   const current = switchedMode ? stripOldModeStyleTags(rawCurrent) : rawCurrent;
   const instruction = userInstruction.trim();
   const cleanBonusPrompt = bonusThemePrompt.trim();
@@ -86,9 +88,14 @@ export function buildSlotTaskNote(
 
   const lines = [
     `【本次只重写第 ${seq + 1} 张的提示词】`,
-    ...(bonusMeta && !switchedMode
+    ...(bonusMeta
       ? [
           `【重要：本张是画集特典盲盒「${bonusMeta.title}」】重写时必须保留该特典主题的核心视觉媒介、服饰/变身设定与氛围调性，不要退化成普通正文插图，也不要套用正文漫画分格（除非该特典主题本身明确要求多格连拍）。`,
+        ]
+      : []),
+    ...(propMeta && !bonusMeta
+      ? [
+          '【重要：本张是剧情道具卡（纯静物特写/实体媒介配图）】重写时必须保持该静物道具或实景媒介本身作为画面主角，不要退化成人物正文插图，也不要套用正文漫画分格。',
         ]
       : []),
     switchedMode
@@ -105,7 +112,7 @@ export function buildSlotTaskNote(
         : '你的任务是把这同一个画面的提示词重写一遍——把它写得更准确、更具体，补上漏掉的关键信息，修掉含糊或违和的部分。',
     'images 数组必须恰好返回 1 项。',
   ];
-  if (bonusMeta && !switchedMode && cleanBonusPrompt) {
+  if (bonusMeta && cleanBonusPrompt) {
     lines.push('', `【本张画集特典「${bonusMeta.title}」原始风格指引（重写时请继续遵守）】：`, cleanBonusPrompt);
   }
   if (draftCharsChanged && draftCharNames.length) {
@@ -130,6 +137,69 @@ export function buildSlotTaskNote(
   }
   if (occupied.length) {
     lines.push('', '本楼其余画面（它们各自的提示词已经确定，不要把它们的画面抢过来，也不要改动它们）：', ...occupied);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * 悬浮掉落模式专用：脱离楼层正文的画集特典 AI 重写任务备注（不依赖楼层 seq，严格守护特典主题且禁用正文导演模式）。
+ */
+export function buildDetachedBonusRewriteNote(params: {
+  origTag: string;
+  userInstruction?: string;
+  currentDraft?: ImageTagContent;
+  bonusThemePrompt?: string;
+}): string {
+  const origParsed = parseImageTagContent(params.origTag ?? '');
+  const bonusMeta = origParsed.bonus ?? params.currentDraft?.bonus ?? null;
+  const draftSource = params.currentDraft ?? origParsed;
+  const current = formatPromptText(draftSource).trim();
+  const instruction = (params.userInstruction ?? '').trim();
+  const cleanBonusPrompt = (params.bonusThemePrompt ?? '').trim();
+
+  const origCharNames = (origParsed.characters ?? []).map(c => c.name.trim()).filter(Boolean);
+  const draftCharNames = (params.currentDraft?.characters ?? []).map(c => c.name.trim()).filter(Boolean);
+  const draftCharsChanged =
+    Boolean(params.currentDraft) &&
+    (origCharNames.length !== draftCharNames.length ||
+      origCharNames.some((name, idx) => name !== draftCharNames[idx]));
+
+  const lines = [
+    '【本次只重写这张画集特典盲盒的提示词】',
+    ...(bonusMeta
+      ? [
+          `【重要：本张是画集特典盲盒「${bonusMeta.title}」】重写时必须保留该特典主题的核心视觉媒介、服饰/变身设定与氛围调性，不要退化成普通正文插图，也不要套用正文漫画分格（除非该特典主题本身明确要求多格连拍）。`,
+        ]
+      : []),
+    instruction
+      ? '请以这张特典原本对应的画面与设定为基础，**严格按照下方【用户的修改要求】调整并重写提示词**。'
+      : draftCharsChanged
+        ? '用户已在当前草稿中调整了本张特典的出镜角色，请基于原本设定与下方【当前草稿】里的角色名单重新编排画面与互动。'
+        : '请把这张特典的提示词重写得更准确、更细腻、更有画面氛围，同时保留它原有的特典主题设定。',
+    '除用户明确要求改动的构图、表情、动作或细节外，角色固定外貌与既有主题特征保持准确一致。',
+    'images 数组必须恰好返回 1 项。',
+  ];
+
+  if (bonusMeta && cleanBonusPrompt) {
+    lines.push('', `【本张画集特典「${bonusMeta.title}」原始风格指引（重写时请继续遵守）】：`, cleanBonusPrompt);
+  }
+  if (draftCharsChanged && draftCharNames.length) {
+    lines.push(
+      '',
+      `【用户已指定的出镜角色名单（必须全部保留在重写后的画面与 characters 中）】：${draftCharNames.join('、')}`,
+    );
+  }
+  if (instruction) {
+    lines.push('', '【用户的明确修改要求（最高优先级，必须落实到重写后的 tag 与 nl 中）】：', instruction);
+  }
+  if (current) {
+    lines.push(
+      '',
+      params.currentDraft
+        ? '这张特典当前的编辑草稿（请以此草稿的内容与角色名单为基准进行重写）：'
+        : '这张特典当前的提示词（要重写的就是它，画面以它为基准）：',
+      current,
+    );
   }
   return lines.join('\n');
 }

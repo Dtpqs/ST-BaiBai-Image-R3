@@ -3,10 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue';
 import {
   BONUS_BUILTIN_CATEGORIES,
   BONUS_CATEGORY_LABELS,
-  MAX_BONUS_CATEGORIES,
   batchDeleteCustomBonusPresets,
   batchSetBonusPresetsEnabled,
-  canAddCustomBonusCategory,
   createCustomBonusCategory,
   deleteCustomBonusCategory,
   isBuiltinBonusEdited,
@@ -69,7 +67,6 @@ const mergeTargetId = ref<BonusCategory>('daily');
 
 const categories = computed<BonusCategoryMeta[]>(() => listAllBonusCategories(props.bonusSettings));
 const allPresets = computed<BonusPreset[]>(() => listAllBonusPresets(props.bonusSettings));
-const canAddCategory = computed(() => canAddCustomBonusCategory(props.bonusSettings));
 
 const BASE_CAT_OPTIONS = BONUS_BUILTIN_CATEGORIES.map(id => ({
   value: id,
@@ -364,10 +361,6 @@ function setCategoryAllPresets(catId: BonusCategory, enabled: boolean): void {
 
 /* —— 分类增删改合并内联面板 —— */
 function openCreateCat(): void {
-  if (!canAddCategory.value) {
-    toastr.warning(`分类已达上限（${MAX_BONUS_CATEGORIES}/${MAX_BONUS_CATEGORIES}），可先合并或删除旧分类`, '画集特典');
-    return;
-  }
   openMenuCatId.value = null;
   catPanelMode.value = 'create';
   catFormId.value = '';
@@ -476,7 +469,7 @@ const mergingCatTotalCount = computed(() =>
           <Icon name="gift" :size="15" />
           <span class="bbi-modal-title">盲盒词库管理</span>
           <span class="blm-stat-pill">生效 {{ totalActiveCount }}/{{ allPresets.length }}</span>
-          <span class="blm-stat-pill">分类 {{ categories.length }}/{{ MAX_BONUS_CATEGORIES }}</span>
+          <span class="blm-stat-pill">分类 {{ categories.length }}</span>
         </div>
         <button class="bbi-icon-mini" type="button" title="关闭" @click="emit('close')">
           <Icon name="close" />
@@ -507,8 +500,7 @@ const mergingCatTotalCount = computed(() =>
         <button
           class="bbi-btn bbi-btn-sm"
           type="button"
-          :disabled="!canAddCategory"
-          :title="canAddCategory ? '新建自定义分类' : `已达 ${MAX_BONUS_CATEGORIES} 个分类上限`"
+          title="新建自定义分类"
           @click="openCreateCat"
         >
           <Icon name="plus" :size="12" /> 新建分类
@@ -544,7 +536,7 @@ const mergingCatTotalCount = computed(() =>
       <!-- 内联分类管理抽屉（新建 / 编辑 / 合并 / 删除） -->
       <div v-if="catPanelMode === 'create' || catPanelMode === 'edit'" class="blm-cat-drawer">
         <div class="blm-cat-drawer__head">
-          <span>{{ catPanelMode === 'create' ? `新建自定义分类（${categories.length}/${MAX_BONUS_CATEGORIES}）` : '编辑自定义分类' }}</span>
+          <span>{{ catPanelMode === 'create' ? '新建自定义分类' : '编辑自定义分类' }}</span>
           <button class="bbi-icon-mini" type="button" @click="closeCatPanel"><Icon name="close" :size="12" /></button>
         </div>
         <div class="blm-cat-drawer__grid">
@@ -803,7 +795,7 @@ const mergingCatTotalCount = computed(() =>
         <button class="bbi-btn bbi-btn-sm blm-reset-btn" type="button" @click="handleResetLibrary">
           <Icon name="refresh" :size="12" /> 还原初始
         </button>
-        <span class="blm-foot-tip">内置 4 类置顶 · 上限 {{ MAX_BONUS_CATEGORIES }} 类</span>
+        <span class="blm-foot-tip">内置 4 类置顶 · 自定义分类不限数量</span>
         <span class="bbi-modal-foot-spacer"></span>
         <button class="bbi-btn bbi-btn-primary" type="button" @click="emit('close')">完成</button>
       </footer>

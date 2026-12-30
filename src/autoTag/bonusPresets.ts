@@ -22,6 +22,7 @@ export type BonusBuiltinCategory = 'editorial' | 'daily' | 'au' | 'nsfw';
 export type BonusCategory = BonusBuiltinCategory | (string & {});
 export type BonusTriggerMode = 'off' | 'random' | 'always';
 export type BonusApiMode = 'same_round' | 'separate_round';
+export type BonusDisplayMode = 'floor' | 'drop';
 export type BonusDedupeMode = 'global' | 'character' | 'recent';
 /** 盲盒参演选人模式：auto=AI 智能选人（在勾选名单范围内按剧情与题材自由挑选） | manual=手动勾选（严格白名单 + 精确出镜方式） */
 export type BonusCastMode = 'auto' | 'manual';
@@ -71,9 +72,9 @@ export const CONCRETE_BONUS_BOX_THEMES: readonly ConcreteBonusBoxTheme[] = [
 ];
 
 export const BONUS_BUILTIN_CATEGORIES: readonly BonusBuiltinCategory[] = ['editorial', 'daily', 'au', 'nsfw'];
-/** 分类总数硬上限（含 4 个内置基础大类，最多再新建 26 个自定义细化分类，防分类失控） */
-export const MAX_BONUS_CATEGORIES = 30;
-export const MAX_CUSTOM_BONUS_CATEGORIES = MAX_BONUS_CATEGORIES - BONUS_BUILTIN_CATEGORIES.length;
+/** 保留兼容导出：自定义细化分类已彻底取消数量上限（本地可自由新建任意数量）。 */
+export const MAX_BONUS_CATEGORIES = Number.POSITIVE_INFINITY;
+export const MAX_CUSTOM_BONUS_CATEGORIES = Number.POSITIVE_INFINITY;
 
 export const BONUS_BOX_THEMES: { value: BonusBoxTheme; label: string }[] = [
   { value: 'random', label: '每楼随机' },
@@ -131,6 +132,11 @@ export const BONUS_API_MODES: { value: BonusApiMode; label: string }[] = [
   { value: 'separate_round', label: '单独再出一轮' },
 ];
 
+export const BONUS_DISPLAY_MODES: { value: BonusDisplayMode; label: string }[] = [
+  { value: 'floor', label: '文后（楼层底部展示）' },
+  { value: 'drop', label: '掉落（悬浮挂件掉落袋）' },
+];
+
 export const BONUS_DEDUPE_MODES: { value: BonusDedupeMode; label: string }[] = [
   { value: 'global', label: '全局库不重复' },
   { value: 'character', label: '角色库不重复' },
@@ -173,6 +179,8 @@ export interface BonusSettings {
   countPerFloor: number;
   /** 副 API 调度：同轮并出 / 单独再出一轮 */
   apiMode: BonusApiMode;
+  /** 特典盲盒展示形态：floor = 随楼层底部展示；drop = 画完直接落袋至悬浮挂件（正文零插入） */
+  displayMode: BonusDisplayMode;
   /** 单独一轮模式专用渠道 ID（空串 = 复用生图副 API） */
   channelId: string;
   /** 随机保底去重策略：全局库不重复 / 角色库不重复 / 近期轻量避重 */
@@ -593,6 +601,7 @@ export function bonusSettingsDefaults(): BonusSettings {
     probability: 35,
     countPerFloor: 1,
     apiMode: 'same_round',
+    displayMode: 'floor',
     channelId: '',
     dedupeMode: 'recent',
     castMode: 'auto',
@@ -643,7 +652,6 @@ function normalizeCategory(
 
 function normalizeCustomCategories(
   raw: unknown,
-  enforceCap = true,
 ): BonusCustomCategory[] {
   if (!Array.isArray(raw)) return [];
   const out: BonusCustomCategory[] = [];
@@ -651,10 +659,8 @@ function normalizeCustomCategories(
   const seenNames = new Set<string>(
     BONUS_BUILTIN_CATEGORIES.map(k => BONUS_CATEGORY_LABELS[k].trim().toLowerCase()),
   );
-  const cap = enforceCap ? MAX_CUSTOM_BONUS_CATEGORIES : 128;
 
   for (const item of raw) {
-    if (out.length >= cap) break;
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 24) : '';
@@ -730,6 +736,8 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
   const countPerFloor = normalizeCount(raw.countPerFloor);
   const apiMode: BonusApiMode =
     raw.apiMode === 'separate_round' || raw.apiMode === 'same_round' ? raw.apiMode : d.apiMode;
+  const displayMode: BonusDisplayMode =
+    raw.displayMode === 'drop' || raw.displayMode === 'floor' ? raw.displayMode : d.displayMode;
   const channelId = typeof raw.channelId === 'string' ? raw.channelId.trim() : '';
   const dedupeMode = normalizeBonusDedupeMode(raw.dedupeMode);
   const castMode: BonusCastMode = raw.castMode === 'manual' ? 'manual' : 'auto';
@@ -747,7 +755,7 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
   const boxTheme = normalizeBoxTheme(raw.boxTheme);
   const boxSfx = typeof raw.boxSfx === 'boolean' ? raw.boxSfx : d.boxSfx;
 
-  const customCategories = normalizeCustomCategories(raw.customCategories, true);
+  const customCategories = normalizeCustomCategories(raw.customCategories);
   const validCustomIds = new Set(customCategories.map(c => c.id));
   const validAllCatIds = new Set<string>([...BONUS_BUILTIN_CATEGORIES, ...validCustomIds]);
 
@@ -815,6 +823,7 @@ export function normalizeBonusSettings(raw?: Partial<BonusSettings> | null): Bon
     probability,
     countPerFloor,
     apiMode,
+    displayMode,
     channelId,
     dedupeMode,
     castMode,
@@ -893,9 +902,8 @@ export function isBonusCategoryEnabled(
   return !cfg.disabledCategories.includes(categoryId);
 }
 
-export function canAddCustomBonusCategory(cfg?: BonusSettings | null): boolean {
-  const norm = normalizeBonusSettings(cfg);
-  return norm.customCategories.length < MAX_CUSTOM_BONUS_CATEGORIES;
+export function canAddCustomBonusCategory(_cfg?: BonusSettings | null): boolean {
+  return true;
 }
 
 export function createCustomBonusCategory(
@@ -905,9 +913,6 @@ export function createCustomBonusCategory(
   const cleanName = input.name.trim().slice(0, 24);
   if (!cleanName) throw new Error('请填写分类名称');
   const norm = normalizeBonusSettings(cfg);
-  if (norm.customCategories.length >= MAX_CUSTOM_BONUS_CATEGORIES) {
-    throw new Error(`最多支持 ${MAX_BONUS_CATEGORIES} 个分类（含 4 个内置大类）`);
-  }
   const lower = cleanName.toLowerCase();
   const exists = listAllBonusCategories(norm).some(c => c.name.trim().toLowerCase() === lower);
   if (exists) throw new Error(`分类「${cleanName}」已存在`);
@@ -2580,8 +2585,8 @@ export function parseBonusBackupLibrary(jsonText: string): BonusBackupLibrary {
     throw new Error('未识别到有效的画集特典词库字段');
   }
 
-  // 解析阶段不截断原包自定义分类数量，留待 applyBonusBackupImport 按防爆策略统一收口
-  const customCategories = normalizeCustomCategories(source.customCategories, false);
+  // 解析阶段完整保留原包全部自定义分类
+  const customCategories = normalizeCustomCategories(source.customCategories);
   const validIncomingCats = new Set(customCategories.map(c => c.id));
   const builtinById = new Map(BUILTIN_BONUS_PRESETS.map(p => [p.id, p]));
 
@@ -2710,7 +2715,6 @@ export function applyBonusBackupImport(
     if (!cleanName) return null;
     const existing = findLocalCategoryByName(cleanName);
     if (existing) return existing;
-    if (nextCustomCategories.length >= MAX_CUSTOM_BONUS_CATEGORIES) return null;
     const usedIds = new Set<string>([
       ...BONUS_BUILTIN_CATEGORIES,
       ...nextCustomCategories.map(c => c.id),

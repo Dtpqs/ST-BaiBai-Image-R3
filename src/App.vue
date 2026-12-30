@@ -5,13 +5,9 @@ import FloatingOrb from '@/components/FloatingOrb.vue';
 import Icon from '@/components/Icon.vue';
 import NavBar from '@/components/NavBar.vue';
 import QueueFloatBar from '@/components/QueueFloatBar.vue';
-import SelectionPreviewOrb from '@/components/SelectionPreviewOrb.vue';
 import { getPage } from '@/pages/registry';
-import { ensureSelectDrawSettings } from '@/state/settings';
 import { closePanel, lastOpenedAt, modalHost, THEMES, ui, type ThemeName } from '@/state/ui';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-
-const showSelectionOrb = computed(() => ensureSelectDrawSettings().showOrb);
 
 const createDirectorModalOpen = ref(false);
 function openCreateDirectorModal() {
@@ -236,10 +232,9 @@ const windowStyle = computed(() => {
     <!-- 弹窗 Teleport 宿主:.bbi-root 直接子级,在 .bbi-body 滚动容器之外。
          各页弹窗 Teleport 到此,避开 iOS「可滚动祖先内 fixed 后代定位错乱」(详见 state/ui.ts)。 -->
     <div ref="modalHost"></div>
-    <SelectionPreviewOrb v-if="showSelectionOrb" />
-    <!-- 队列状态浮条:空闲零占位,有任务时柔和浮现,支持成套换皮与自定义皮肤 -->
+    <!-- 快捷行动与队列状态合体挂件（已收编划线草稿入口，支持成套换皮与空闲常驻/仅出图切换） -->
     <QueueFloatBar />
-    <!-- 悬浮球:留在 shadow 内才能用 --bbi-* 主题变量;自身 position:fixed 贴边,不受 host 影响 -->
+    <!-- 主悬浮球:保留单击 1 次直开柏宝绘主界面 -->
     <FloatingOrb v-if="ui.showOrb" />
     <Transition name="bbi-fade">
       <div

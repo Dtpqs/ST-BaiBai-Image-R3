@@ -4,6 +4,7 @@ import {
   type PropCardMaterial,
   type PropCardMeta,
 } from '@/autoTag/immersiveDirector';
+import { renderEraSkinPropCardPngBlob } from '@/floor/propCardEraExport';
 
 interface MaterialPalette {
   bg: string;
@@ -238,6 +239,9 @@ export async function renderPropCardPngBlob(
 ): Promise<Blob> {
   const img = await loadImage(imageSrc);
   const spec = resolvePropCardStyle(prop);
+  if (spec.skin) {
+    return await renderEraSkinPropCardPngBlob(img, prop, spec);
+  }
   const pal = PALETTES[spec.material];
 
   const isLandscapeImg =

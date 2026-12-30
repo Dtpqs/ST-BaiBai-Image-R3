@@ -657,6 +657,30 @@ function openSelectionDrawModal(params: {
 }
 
 /**
+ * 供「快捷与状态合体挂件」直接调用的划线生图入口：
+ * 1) 有未确认的划线草稿时直接一键恢复预览弹窗；
+ * 2) 当前正文正好有有效划选文字时立即发起划线生图；
+ * 3) 两者都没有时给出温和引导提示。
+ */
+export function triggerSelectionDrawFromQuickMenu(): 'resumed' | 'started' | 'empty' {
+  if (selectionPreviewPending()) {
+    resumeSelectionPreview();
+    return 'resumed';
+  }
+  const captured = readValidSelection();
+  if (captured) {
+    activeSnapshot = captured;
+    void onFloatButtonActivate();
+    return 'started';
+  }
+  toastr.info(
+    '在 AI 剧情正文里划选一段文字即可直接划线生图；有待确认的划线草稿时，点这里可一键恢复查看。',
+    '划线生图',
+  );
+  return 'empty';
+}
+
+/**
  * 绑定聊天楼层划线生图监听（幂等）。
  */
 export function bindSelectionDraw(): void {

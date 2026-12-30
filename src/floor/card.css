@@ -282,6 +282,7 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
   opacity: 0;
   transform: translateX(4px);
   pointer-events: none;
@@ -313,6 +314,7 @@
 }
 
 .bbi-fab {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;

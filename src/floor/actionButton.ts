@@ -35,12 +35,28 @@ const BONUS_ICON_CLASS = 'fa-gift';
 let bound = false;
 /** 正在后台生成盲盒的楼层集合（跨 ST 重渲染维持转圈状态并防止同楼重复连点） */
 const runningBonusFloors = new Set<number>();
+/** 正在执行「生成/重生成本楼 tag」的楼层集合（与悬浮快捷挂件同源共享状态） */
+const runningTagFloors = new Set<number>();
+
+export function isFloorBonusRunning(floor: number): boolean {
+  return runningBonusFloors.has(floor);
+}
+
+export function isFloorTagRunning(floor: number): boolean {
+  return runningTagFloors.has(floor);
+}
 
 function setRunning(button: HTMLElement, running: boolean): void {
   button.dataset.running = running ? '1' : '';
   button.classList.toggle(ICON_CLASS, !running);
   button.classList.toggle('fa-spinner', running);
   button.classList.toggle('fa-spin', running);
+}
+
+function syncTagFloorSpinner(floor: number): void {
+  const running = runningTagFloors.has(floor);
+  const btn = document.querySelector<HTMLElement>(`#chat .mes[mesid="${floor}"] .${BUTTON_CLASS}`);
+  if (btn) setRunning(btn, running);
 }
 
 function setBonusRunning(button: HTMLElement, running: boolean): void {
@@ -59,20 +75,32 @@ function syncBonusFloorSpinner(floor: number): void {
   if (btn) setBonusRunning(btn, running);
 }
 
-async function onActivate(button: HTMLElement): Promise<void> {
-  if (button.dataset.running === '1') return;
-  const floor = Number(button.closest('.mes')?.getAttribute('mesid'));
-  const context = getContext();
-  const message = Number.isInteger(floor) ? context?.chat?.[floor] : undefined;
-  // 点了必须有下文:静默 return 在用户那里就是「按钮点了没反应」,连日志都没有
-  if (!context || !message) {
-    console.warn('[柏宝绘] 楼层按钮找不到对应消息', { mesid: button.closest('.mes')?.getAttribute('mesid') });
+/**
+ * 楼层「生成 / 重新生成生图 tag」统一执行入口（楼层编辑栏与悬浮快捷挂件共用）。
+ */
+export async function triggerFloorTagAction(floor: number): Promise<boolean> {
+  if (!Number.isInteger(floor)) {
     toastr.warning('找不到这一楼的消息，请刷新页面后重试', '柏宝绘');
-    return;
+    return false;
+  }
+  if (runningTagFloors.has(floor)) {
+    toastr.info(`第 ${floor} 楼的生图 tag 正在生成中，请稍候…`, '柏宝绘');
+    return false;
+  }
+  const context = getContext();
+  const message = context?.chat?.[floor];
+  if (!context || !message) {
+    console.warn('[柏宝绘] 楼层按钮找不到对应消息', { floor });
+    toastr.warning('找不到这一楼的消息，请刷新页面后重试', '柏宝绘');
+    return false;
   }
   if (!settings.enabled) {
     toastr.warning('柏宝绘已停用，请先在插件设置里开启', '柏宝绘');
-    return;
+    return false;
+  }
+  if (isCurrentChatExcluded()) {
+    toastr.warning('当前角色已在排除名单中，未触发生成', '柏宝绘');
+    return false;
   }
 
   const hasTags = hasStoryImageTagTrace(message.mes ?? '');
@@ -82,16 +110,50 @@ async function onActivate(button: HTMLElement): Promise<void> {
       text: '本楼已有正文生图 tag。重新生成会先删除原正文 tag 再写入新的；已生成的图片保留在卡片历史里，已开启的画集特典盲盒也会完整保留，不会丢失。',
       confirmText: '重新生成',
     });
-    if (!ok) return;
+    if (!ok) return false;
   }
 
-  setRunning(button, true);
+  runningTagFloors.add(floor);
+  syncTagFloorSpinner(floor);
   try {
     await requestFloorTags(floor, { replace: hasTags });
+    return true;
   } finally {
-    // 运行期间 ST 可能已重渲染移除本按钮;对脱离 DOM 的元素改 class 是安全无操作
-    setRunning(button, false);
+    runningTagFloors.delete(floor);
+    syncTagFloorSpinner(floor);
   }
+}
+
+/**
+ * 楼层「手动开画集特典盲盒」统一执行入口（楼层编辑栏与悬浮快捷挂件共用）。
+ */
+export function triggerFloorBonusAction(floor: number): boolean {
+  if (!Number.isInteger(floor)) {
+    toastr.warning('找不到这一楼的消息，请刷新页面后重试', '画集特典');
+    return false;
+  }
+  if (!settings.enabled) {
+    toastr.warning('柏宝绘已停用，请先在插件设置里开启', '画集特典');
+    return false;
+  }
+  if (runningBonusFloors.has(floor)) {
+    toastr.info(`第 ${floor} 楼的画集特典正在后台生成中，请稍候…`, '画集特典');
+    return false;
+  }
+  openBonusDrawModal(floor, {
+    onRunningChange: running => {
+      if (running) runningBonusFloors.add(floor);
+      else runningBonusFloors.delete(floor);
+      syncBonusFloorSpinner(floor);
+    },
+  });
+  return true;
+}
+
+async function onActivate(button: HTMLElement): Promise<void> {
+  if (button.dataset.running === '1') return;
+  const floor = Number(button.closest('.mes')?.getAttribute('mesid'));
+  await triggerFloorTagAction(floor);
 }
 
 function createButton(): HTMLDivElement {
@@ -122,21 +184,7 @@ function createBonusButton(): HTMLDivElement {
 
   const activate = () => {
     const floor = Number(button.closest('.mes')?.getAttribute('mesid'));
-    if (!Number.isInteger(floor)) {
-      toastr.warning('找不到这一楼的消息，请刷新页面后重试', '画集特典');
-      return;
-    }
-    if (runningBonusFloors.has(floor)) {
-      toastr.info(`第 ${floor} 楼的画集特典正在后台生成中，请稍候…`, '画集特典');
-      return;
-    }
-    openBonusDrawModal(floor, {
-      onRunningChange: running => {
-        if (running) runningBonusFloors.add(floor);
-        else runningBonusFloors.delete(floor);
-        syncBonusFloorSpinner(floor);
-      },
-    });
+    triggerFloorBonusAction(floor);
   };
   button.addEventListener('click', activate);
   button.addEventListener('keydown', event => {
@@ -169,8 +217,15 @@ function syncButtons(): void {
     // 顺带的好处:/hide 只翻属性、不动 DOM 树,本来就触发不了 observer,现在也无需触发。
     const wanted = !excluded && Number.isInteger(floor) && isAiStoryMessage(chat[floor]);
     const existing = extra.querySelector<HTMLElement>(`.${BUTTON_CLASS}`);
-    if (wanted && !existing) extra.appendChild(createButton());
-    else if (!wanted && existing && existing.dataset.running !== '1') existing.remove();
+    if (wanted && !existing) {
+      const btn = createButton();
+      if (runningTagFloors.has(floor)) setRunning(btn, true);
+      extra.appendChild(btn);
+    } else if (wanted && existing) {
+      setRunning(existing, runningTagFloors.has(floor));
+    } else if (!wanted && existing && existing.dataset.running !== '1') {
+      existing.remove();
+    }
 
     const existingBonus = extra.querySelector<HTMLElement>(`.${BONUS_BUTTON_CLASS}`);
     if (wanted && !existingBonus) {

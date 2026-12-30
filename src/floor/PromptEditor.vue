@@ -7,17 +7,28 @@ import {
   PROP_CARD_EDGES,
   PROP_CARD_LAYOUTS,
   PROP_CARD_MATERIALS,
+  PROP_CARD_MOUNTS,
+  PROP_CARD_SKINS,
   PROP_CARD_STAMP_STYLES,
+  PROP_CARD_TONES,
   PROP_EDGE_LABELS,
   PROP_LAYOUT_LABELS,
   PROP_MATERIAL_LABELS,
+  PROP_MOUNT_CAPABLE_SKINS,
+  PROP_MOUNT_LABELS,
+  PROP_SKIN_LABELS,
   PROP_STAMP_LABELS,
+  PROP_TONE_LABELS,
   propCardSummaryTitle,
+  propSkinEra,
   type PropCardEdge,
   type PropCardLayout,
   type PropCardMaterial,
   type PropCardMeta,
+  type PropCardMount,
+  type PropCardSkin,
   type PropCardStampStyle,
+  type PropCardTone,
 } from '@/autoTag/immersiveDirector';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import {
@@ -116,9 +127,13 @@ function setCharTagWrap(uid: number, el: unknown) {
   else charTagWraps.delete(uid);
 }
 
+const isBonusSlot = computed(() => Boolean(props.content.bonus));
+const isPropSlot = computed(() => Boolean(props.content.prop));
+const isSpecialModeLockedSlot = computed(() => isBonusSlot.value || isPropSlot.value);
+
 const rewriteInstruction = ref('');
-/** 本次 AI 重写临时切换的导演模式 ID；空串 = 跟随当前全局模式。 */
-const rewriteDirectorModeId = ref(props.initialDirectorModeId ?? '');
+/** 本次 AI 重写临时切换的导演模式 ID；空串 = 跟随当前全局模式。盲盒与道具卡禁用导演模式切换。 */
+const rewriteDirectorModeId = ref(props.content.bonus || props.content.prop ? '' : (props.initialDirectorModeId ?? ''));
 
 /** 本次「应用并重新生成」临时挑选的画师串 ID；空串 = 跟随当前方案画师串。 */
 const tempArtistId = ref('');
@@ -142,7 +157,9 @@ const supportsDirectorModes = computed(
   () => isNaiBackend.value && naiSupportsCharacterPrompts(activeNaiPlan().model),
 );
 const directorModeOptions = computed(() =>
-  supportsDirectorModes.value ? listDirectorModeOptions(ensureDirectorPresets()) : [],
+  supportsDirectorModes.value && !isSpecialModeLockedSlot.value
+    ? listDirectorModeOptions(ensureDirectorPresets())
+    : [],
 );
 const activeDirectorModeLabel = computed(() => {
   const activeId = ensureDirectorPresets().activeModeId;
@@ -260,6 +277,9 @@ let propRowUidSeq = 1;
 
 const propEnabled = ref(Boolean(initialDraftSource.prop && !props.content.bonus));
 const propPanelOpen = ref(false);
+const propSkin = ref<PropCardSkin | ''>(initialDraftSource.prop?.skin ?? '');
+const propTone = ref<PropCardTone>(initialDraftSource.prop?.tone ?? 'default');
+const propMount = ref<PropCardMount>(initialDraftSource.prop?.mount ?? 'none');
 const propLayout = ref<PropCardLayout>(initialDraftSource.prop?.layout ?? 'record');
 const propMaterial = ref<PropCardMaterial>(initialDraftSource.prop?.material ?? 'clean');
 const propEdge = ref<PropCardEdge | ''>(initialDraftSource.prop?.edge ?? '');
@@ -280,6 +300,9 @@ const propRows = ref<EditablePropRow[]>(
 function syncPropFromContent(source: PropCardMeta | null | undefined): void {
   const valid = source && !props.content.bonus ? normalizePropCard(source) : null;
   propEnabled.value = Boolean(valid);
+  propSkin.value = valid?.skin ?? '';
+  propTone.value = valid?.tone ?? 'default';
+  propMount.value = valid?.mount ?? 'none';
   propLayout.value = valid?.layout ?? 'record';
   propMaterial.value = valid?.material ?? 'clean';
   propEdge.value = valid?.edge ?? '';
@@ -317,6 +340,15 @@ function removePropRow(idx: number): void {
   if (propHighlight.value === idx) propHighlight.value = null;
   else if (propHighlight.value !== null && propHighlight.value > idx) propHighlight.value -= 1;
 }
+
+const propSkinSelectOptions = [
+  { value: '', label: '自由乐高模式（自定义版式/材质/边饰）' },
+  ...PROP_CARD_SKINS.map(v => ({ value: v, label: PROP_SKIN_LABELS[v] })),
+];
+const propToneSelectOptions = PROP_CARD_TONES.map(v => ({ value: v, label: PROP_TONE_LABELS[v] }));
+const propMountSelectOptions = PROP_CARD_MOUNTS.map(v => ({ value: v, label: PROP_MOUNT_LABELS[v] }));
+const propCanChooseMount = computed(() => Boolean(propSkin.value && PROP_MOUNT_CAPABLE_SKINS.has(propSkin.value)));
+const propIsAncientSkin = computed(() => Boolean(propSkin.value && propSkinEra(propSkin.value) === 'ancient'));
 
 const propLayoutSelectOptions = PROP_CARD_LAYOUTS.map(v => ({ value: v, label: PROP_LAYOUT_LABELS[v] }));
 const propMaterialSelectOptions = PROP_CARD_MATERIALS.map(v => ({ value: v, label: PROP_MATERIAL_LABELS[v] }));
@@ -497,6 +529,9 @@ const builtPropDraft = computed<PropCardMeta | null>(() => {
     }
   });
   return normalizePropCard({
+    ...(propSkin.value ? { skin: propSkin.value } : {}),
+    ...(propTone.value !== 'default' ? { tone: propTone.value } : {}),
+    ...(propCanChooseMount.value && propMount.value !== 'none' ? { mount: propMount.value } : {}),
     layout: propLayout.value,
     material: propMaterial.value,
     ...(propEdge.value ? { edge: propEdge.value } : {}),
@@ -588,7 +623,7 @@ const drawBlocked = computed(
 
 const overrideNotice = computed(() => {
   const parts: string[] = [];
-  if (rewriteDirectorModeId.value) {
+  if (!isSpecialModeLockedSlot.value && rewriteDirectorModeId.value) {
     const label = directorModeOptions.value.find(opt => opt.id === rewriteDirectorModeId.value)?.label ?? rewriteDirectorModeId.value;
     parts.push(`临时模式「${label}」`);
   }
@@ -647,7 +682,10 @@ function apply(regenerate: boolean): void {
     toastr.info('临时模式 / 画师串 / 锁种子仅在点击「应用并重新生成」时生效', '柏宝绘');
   }
   const planOverride = regenerate ? buildEffectiveNaiPlanOverride() : undefined;
-  const modeOverride = regenerate && rewriteDirectorModeId.value.trim() ? rewriteDirectorModeId.value.trim() : undefined;
+  const modeOverride =
+    regenerate && !isSpecialModeLockedSlot.value && rewriteDirectorModeId.value.trim()
+      ? rewriteDirectorModeId.value.trim()
+      : undefined;
   const applyOpts: PromptEditorApplyOptions | undefined = regenerate
     ? {
         lockSeed: lockSeed.value && hasCurrentSeed.value,
@@ -662,7 +700,8 @@ function rewrite(): void {
   if (props.busy || props.rewriting || drawBlocked.value) return;
   // 只有当草稿相对正文原词有改动时才传入 currentDraft（避免把空白或未改草稿当改动基准）
   const liveDraft = dirty.value ? draft.value : undefined;
-  emit('rewrite', rewriteInstruction.value.trim(), rewriteDirectorModeId.value, liveDraft);
+  const nextDirectorModeId = isSpecialModeLockedSlot.value ? '' : rewriteDirectorModeId.value;
+  emit('rewrite', rewriteInstruction.value.trim(), nextDirectorModeId, liveDraft);
 }
 
 function restoreOriginalContent(): void {
@@ -772,7 +811,7 @@ onBeforeUnmount(() => {
                 <Icon name="sparkles" /> {{ rewriteInstruction.trim() ? '按要求重写' : 'AI 重写' }}
               </button>
             </div>
-            <p v-if="rewriteDirectorModeId" class="bbi-pe-inline-hint is-accent">
+            <p v-if="!isSpecialModeLockedSlot && rewriteDirectorModeId" class="bbi-pe-inline-hint is-accent">
               所选临时模式将同时用于「AI 重写」与本次「应用并重新生成」，不影响全局导演模式。
             </p>
           </template>
@@ -1248,7 +1287,49 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-if="propEnabled && propPanelOpen" class="bbi-pe-prop-body">
-            <div class="bbi-pe-prop-grid">
+            <div class="bbi-pe-prop-grid bbi-pe-prop-grid--2">
+              <div class="bbi-pe-prop-field">
+                <span>专属实体外壳（时代专属 / 自由乐高）</span>
+                <BbiSelect
+                  v-model="propSkin"
+                  :options="propSkinSelectOptions"
+                  aria-label="实体卡专属外壳"
+                  compact
+                />
+              </div>
+              <div class="bbi-pe-prop-field">
+                <span>乐高底色 / 材质色调</span>
+                <BbiSelect
+                  v-model="propTone"
+                  :options="propToneSelectOptions"
+                  aria-label="实体卡色调"
+                  compact
+                />
+              </div>
+            </div>
+
+            <div v-if="propSkin" class="bbi-pe-prop-grid bbi-pe-prop-grid--2">
+              <div v-if="propCanChooseMount" class="bbi-pe-prop-field">
+                <span>基础款边角附件</span>
+                <BbiSelect
+                  v-model="propMount"
+                  :options="propMountSelectOptions"
+                  aria-label="实体卡边角附件"
+                  compact
+                />
+              </div>
+              <div class="bbi-pe-prop-field">
+                <span>印章风格</span>
+                <BbiSelect
+                  v-model="propStampStyle"
+                  :options="propStampStyleSelectOptions"
+                  aria-label="实体卡印章风格"
+                  compact
+                />
+              </div>
+            </div>
+
+            <div v-else class="bbi-pe-prop-grid">
               <div class="bbi-pe-prop-field">
                 <span>版式</span>
                 <BbiSelect
@@ -1307,7 +1388,7 @@ onBeforeUnmount(() => {
                 <span>强调色（HEX，可选）</span>
                 <input v-model="propAccent" class="bbi-input" type="text" placeholder="#0f766e" />
               </label>
-              <label v-if="propMaterial !== 'parchment'" class="bbi-pe-prop-field">
+              <label v-if="propMaterial !== 'parchment' && !propIsAncientSkin" class="bbi-pe-prop-field">
                 <span>条码编号（现代/科幻）</span>
                 <input v-model="propBarcode" class="bbi-input" type="text" placeholder="EV-20260914-04" />
               </label>

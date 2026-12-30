@@ -5,9 +5,9 @@ import {
   BONUS_BUILTIN_CATEGORIES,
   BONUS_CATEGORY_LABELS,
   BONUS_DEDUPE_MODES,
+  BONUS_DISPLAY_MODES,
   BONUS_MANUAL_CAST_PICK_OPTIONS,
   BONUS_TRIGGER_MODES,
-  canAddCustomBonusCategory,
   CONCRETE_BONUS_BOX_OPTIONS,
   extractBonusCastFromEntries,
   getBonusCategoryLabel,
@@ -17,7 +17,6 @@ import {
   listAllBonusCategories,
   listAllBonusPresets,
   listBonusBackupEntries,
-  MAX_BONUS_CATEGORIES,
   mergeStampAlbumIntoBonusDrawn,
   parseBonusBackupLibrary,
   recordBonusDrawnIds,
@@ -36,6 +35,7 @@ import {
   type BonusCategory,
   type BonusCategoryMeta,
   type BonusDedupeMode,
+  type BonusDisplayMode,
   type BonusImportCategoryStrategy,
   type BonusManualCastPick,
   type BonusPreset,
@@ -101,10 +101,12 @@ import {
   findCustomBundlePeers,
   getBuiltinAppearanceTheme,
   isBuiltinAppearanceTheme,
+  QUEUE_BAR_IDLE_MODES,
   QUEUE_BAR_POSITIONS,
   type BuiltinAppearanceSuite,
   type BuiltinAppearanceThemeId,
   type CustomAppearancePack,
+  type QueueBarIdleMode,
   type QueueBarPosition,
 } from '@/state/appearanceThemes';
 import {
@@ -841,11 +843,20 @@ interface SettingsSuitePrompt {
 const settingsSuitePrompt = ref<SettingsSuitePrompt | null>(null);
 
 const QUEUE_POS_OPTIONS = QUEUE_BAR_POSITIONS.map(p => ({ value: p.value, label: p.label }));
+const QUEUE_IDLE_MODE_OPTIONS = QUEUE_BAR_IDLE_MODES.map(m => ({ value: m.value, label: m.label }));
 
 const queueBarPosSel = computed<string>({
   get: () => appearanceSettings.value.queueBarPosition || 'top-right',
   set: v => (appearanceSettings.value.queueBarPosition = v as QueueBarPosition),
 });
+
+const queueBarIdleModeSel = computed<string>({
+  get: () => appearanceSettings.value.queueBarIdleMode || 'auto_hide',
+  set: v => (appearanceSettings.value.queueBarIdleMode = v as QueueBarIdleMode),
+});
+
+/** 「悬浮球与划线功能」折叠栏内嵌三标签页：主悬浮球 / 快捷挂件 / 划线生图 */
+const floatFeatureTab = ref<'orb' | 'quick' | 'select'>('orb');
 
 const QUEUE_THEME_OPTIONS = computed(() => [
   ...BUILTIN_APPEARANCE_THEMES.map(t => ({
@@ -1046,7 +1057,17 @@ function resetQueueBarDragPos(): void {
     /* ignore */
   }
   window.dispatchEvent(new Event('bbi-queuebar-reset-pos'));
-  toastr.success('已重置队列挂件拖拽位置', '美化设置');
+  toastr.success('已恢复快捷挂件默认停靠位置', '悬浮球与划线');
+}
+
+function resetMainOrbDragPos(): void {
+  try {
+    localStorage.removeItem('bbi.orb.pos.v1');
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new Event('bbi-orb-reset-pos'));
+  toastr.success('已恢复主悬浮球默认位置', '悬浮球与划线');
 }
 
 function downloadAppearanceJson(filename: string, content: string): void {
@@ -1193,6 +1214,10 @@ const bonusModeSel = computed<string>({
 const bonusApiModeSel = computed<string>({
   get: () => bonusSettings.value.apiMode,
   set: v => (bonusSettings.value.apiMode = v as BonusApiMode),
+});
+const bonusDisplayModeSel = computed<string>({
+  get: () => bonusSettings.value.displayMode || 'floor',
+  set: v => (bonusSettings.value.displayMode = v as BonusDisplayMode),
 });
 const bonusChannelSel = computed<string>({
   get: () => bonusSettings.value.channelId,
@@ -1590,7 +1615,6 @@ const bonusImportNewCatName = ref('');
 const bonusImportNewCatBase = ref<BonusBuiltinCategory>('daily');
 const bonusImportNewCatNsfw = ref(false);
 
-const bonusCanCreateImportCat = computed(() => canAddCustomBonusCategory(bonusSettings.value));
 const bonusImportTargetOptions = computed(() =>
   bonusCategories.value.map(c => ({
     value: c.id,
@@ -1656,9 +1680,9 @@ async function onBonusImportChange(e: Event): Promise<void> {
     bonusBackupKind.value = 'import';
     bonusIncomingLibrary.value = lib;
     bonusImportHasCustomCats.value = hasCustom;
-    // 含自定义分类时默认「归入单一分类」防爆收口；纯基础类包默认按原大类直通（仍可一键切到归入单一分类）
+    // 含自定义分类时默认「归入单一分类」便于归整；纯基础类包默认按原大类直通（仍可一键切到归入单一分类或保留原分类）
     bonusImportCatStrategy.value = hasCustom ? 'single' : 'base';
-    bonusImportSingleMode.value = bonusCanCreateImportCat.value ? 'new' : 'existing';
+    bonusImportSingleMode.value = 'new';
     const incomingCats = lib.customCategories ?? [];
     const inferredBase: BonusBuiltinCategory =
       incomingCats.length > 0 && incomingCats.every(c => c.baseCategory === incomingCats[0].baseCategory)
@@ -1706,8 +1730,7 @@ function handleBonusBackupConfirm(payload: {
   if (!incoming) return;
   const useSingleNew =
     bonusImportCatStrategy.value === 'single' &&
-    bonusImportSingleMode.value === 'new' &&
-    bonusCanCreateImportCat.value;
+    bonusImportSingleMode.value === 'new';
   if (useSingleNew && !bonusImportNewCatName.value.trim()) {
     toastr.warning('请填写新建合集分类的名称，或改选归入已有分类', '画集特典');
     return;
@@ -1732,9 +1755,6 @@ function handleBonusBackupConfirm(payload: {
   if (summary.overwritten) parts.push(`覆盖 ${summary.overwritten} 套`);
   if (summary.skipped) parts.push(`跳过 ${summary.skipped} 套`);
   if (summary.createdCategories.length) parts.push(`新建分类「${summary.createdCategories.join('、')}」`);
-  if (summary.overflowToBaseCount) {
-    parts.push(`${summary.overflowToBaseCount} 个超出 ${MAX_BONUS_CATEGORIES} 上限的分类已归回基础大类`);
-  }
   toastr.success(parts.join('，') || '导入完成', '画集特典');
 }
 
@@ -1915,46 +1935,7 @@ async function confirmUpdate() {
           <span class="bbi-field-label">在 ST 顶栏显示按钮</span>
           <input v-model="ui.showTopBar" type="checkbox" class="bbi-checkbox" />
         </label>
-        <p class="bbi-field-hint">在酒馆顶部导航栏加一个快速打开柏宝绘的按钮。左下角魔杖入口照旧保留。</p>
-
-        <label class="bbi-switch-row">
-          <span class="bbi-field-label">显示屏幕悬浮球</span>
-          <input v-model="ui.showOrb" type="checkbox" class="bbi-checkbox" />
-        </label>
-        <p class="bbi-field-hint">在屏幕边缘挂一枚可拖动的悬浮球,点击即开柏宝绘。拖到中间可常驻悬浮,拖近左右边缘则吸附贴边。</p>
-
-        <!-- 悬浮球外观:配置项多,开启后才收进小分组 -->
-        <Collapsible v-if="ui.showOrb" title="悬浮球外观" :open="false">
-          <div class="bbi-select-row">
-            <span class="bbi-field-label">形状</span>
-            <BbiSelect v-model="orbShapeSel" :options="ORB_SHAPES" aria-label="悬浮球形状" />
-          </div>
-
-          <div class="bbi-field">
-            <div class="bbi-field-head">
-              <span class="bbi-field-label">大小</span>
-              <span class="bbi-field-value">{{ ui.orbSize }}px</span>
-            </div>
-            <input class="bbi-range" type="range" min="32" max="80" step="1" v-model.number="ui.orbSize" />
-          </div>
-
-          <div class="bbi-field">
-            <div class="bbi-field-head">
-              <span class="bbi-field-label">静止透明度</span>
-              <span class="bbi-field-value">{{ ui.orbOpacity }}%</span>
-            </div>
-            <input class="bbi-range" type="range" min="20" max="100" step="1" v-model.number="ui.orbOpacity" />
-            <p class="bbi-field-hint">悬浮球静止时的不透明度;唤起 / 拖动时一律全显。</p>
-          </div>
-
-          <div class="bbi-field">
-            <div class="bbi-field-head">
-              <span class="bbi-field-label">自定义图标</span>
-            </div>
-            <input class="bbi-input" type="text" v-model="ui.orbImage" placeholder="ST 服务器图片路径" spellcheck="false" />
-            <p class="bbi-field-hint">留空用默认画笔图标。</p>
-          </div>
-        </Collapsible>
+        <p class="bbi-field-hint">在酒馆顶部导航栏加一个快速打开柏宝绘的按钮。左下角魔杖入口照旧保留；屏幕悬浮球设置已归拢至下方「悬浮球与划线功能」。</p>
       </Collapsible>
 
       <!-- 美化设置:下拉切换 + 成套自动联动提醒 + 预览工坊 + 全局统一导入导出 -->
@@ -2094,26 +2075,7 @@ async function confirmUpdate() {
             }}
           </p>
         </div>
-
-        <label class="bbi-switch-row">
-          <span class="bbi-field-label">显示队列挂件</span>
-          <input v-model="appearanceSettings.queueBarEnabled" type="checkbox" class="bbi-checkbox" />
-        </label>
-
-        <div v-if="appearanceSettings.queueBarEnabled" class="bbi-select-row">
-          <span class="bbi-field-label">队列挂件停靠位</span>
-          <div class="bbi-appear-inline">
-            <BbiSelect v-model="queueBarPosSel" :options="QUEUE_POS_OPTIONS" aria-label="队列挂件停靠位" />
-            <button
-              type="button"
-              class="bbi-btn bbi-btn-sm"
-              title="清除本机拖拽坐标，回到预设停靠位"
-              @click="resetQueueBarDragPos"
-            >
-              复位
-            </button>
-          </div>
-        </div>
+        <p class="bbi-field-hint">快捷与状态挂件的开关、贴边吸附与停靠位已统一归入「悬浮球与划线功能」。</p>
       </Collapsible>
 
       <!-- 副 API:生成画图 tag 用的模型渠道(与柏宝书共享渠道列表) -->
@@ -2215,56 +2177,184 @@ async function confirmUpdate() {
         <p class="bbi-field-hint">副 API 请求失败或返回无法解析时自动重试；0 = 不重试，最多 5 次。</p>
       </Collapsible>
 
-      <!-- 划线精准生图与即时 AI 修改 -->
-      <Collapsible title="划线生图与修改" :open="false">
-        <label class="bbi-switch-row">
-          <span class="bbi-field-label">启用划线生图按钮</span>
-          <input v-model="selectDraw.enabled" type="checkbox" class="bbi-checkbox" />
-        </label>
-        <p class="bbi-field-hint">
-          在聊天楼层正文里划选一段文字时，自动浮出「生图」小按钮（已专门做避让兼容，不会遮挡书摘等划线插件）。
-        </p>
-
-        <label class="bbi-switch-row">
-          <span class="bbi-field-label">显示划线生图悬浮球</span>
-          <input v-model="selectDraw.showOrb" type="checkbox" class="bbi-checkbox" />
-        </label>
-        <p class="bbi-field-hint">常驻显示独立的 Tag 预览恢复入口，与本体悬浮球可分别开关或同时显示。关闭此入口后，仍可划选正文并点击「划线生图」返回尚未确认的草稿。</p>
-
-        <label class="bbi-num-row">
-          <span class="bbi-field-label">划线生图张数</span>
-          <input
-            v-model.number="selectDraw.imageCount"
-            class="bbi-input bbi-num"
-            type="number"
-            min="1"
-            max="4"
-            step="1"
-            @change="normalizeSelectDrawNumbers"
-          />
-        </label>
-        <p class="bbi-field-hint">针对划选片段一次生成的图片张数（1～4 张，多张会按当前导演模式自动错开分镜角度）。</p>
-
-        <div class="bbi-select-row">
-          <span class="bbi-field-label">携带上下文范围</span>
-          <BbiSelect
-            v-model="selectDrawScopeSel"
-            :options="SELECT_DRAW_CONTEXT_OPTIONS"
-            aria-label="划线生图携带上下文范围"
-          />
+      <!-- 悬浮球与划线功能：内嵌三标签页分别管理主悬浮球、快捷与状态合体挂件、划线生图 -->
+      <Collapsible title="悬浮球与划线功能" :open="false">
+        <div class="bbi-float-tabs" role="tablist" aria-label="悬浮球与划线功能分类">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="floatFeatureTab === 'orb'"
+            :class="{ 'is-on': floatFeatureTab === 'orb' }"
+            @click="floatFeatureTab = 'orb'"
+          >
+            主悬浮球
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="floatFeatureTab === 'quick'"
+            :class="{ 'is-on': floatFeatureTab === 'quick' }"
+            @click="floatFeatureTab = 'quick'"
+          >
+            快捷挂件
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="floatFeatureTab === 'select'"
+            :class="{ 'is-on': floatFeatureTab === 'select' }"
+            @click="floatFeatureTab = 'select'"
+          >
+            划线生图
+          </button>
         </div>
-        <p class="bbi-field-hint">
-          默认「跟随全局楼数携带设置」；可选「仅发送本楼正文」省去前序楼层开销，或「仅发送划选片段」极速省流。三种选项均完整携带人设、世界书、角色固定外貌库与当前导演模式。
-        </p>
 
-        <label class="bbi-switch-row">
-          <span class="bbi-field-label">生成 tag 后立即生图</span>
-          <input v-model="selectDraw.immediateGenerate" type="checkbox" class="bbi-checkbox" />
-        </label>
-        <p class="bbi-field-hint">
-          <strong>不勾选（推荐审阅）</strong>：先只请求 AI 生成 tag 并打开弹窗预览，不满意可零生图消耗取消，也可直接输入修改要求让 AI 重新调整提示词，确认后再插回并生图。<br />
-          <strong>勾选</strong>：不弹窗，生成 tag 后直接插入所选段落下方并走正常楼层自动生图流程。
-        </p>
+        <!-- 页签 1：主悬浮球 -->
+        <div v-if="floatFeatureTab === 'orb'" class="bbi-float-pane">
+          <label class="bbi-switch-row">
+            <span class="bbi-field-label">显示柏宝绘主悬浮球</span>
+            <input v-model="ui.showOrb" type="checkbox" class="bbi-checkbox" />
+          </label>
+          <p class="bbi-field-hint">单击 1 次直接弹出柏宝绘主界面（电脑端右键可快捷唤出楼层快捷菜单）。</p>
+
+          <template v-if="ui.showOrb">
+            <label class="bbi-switch-row">
+              <span class="bbi-field-label">主悬浮球允许贴边半隐</span>
+              <input v-model="ui.orbAutoDock" type="checkbox" class="bbi-checkbox" />
+            </label>
+            <p class="bbi-field-hint">开启后拖近左右边缘自动吸附并柔和半隐（按住仍可直接拖走）；关闭即禁止贴边，停在安全区内不缩边。</p>
+
+            <Collapsible title="主悬浮球外观与位置" :open="false">
+              <div class="bbi-select-row">
+                <span class="bbi-field-label">形状</span>
+                <BbiSelect v-model="orbShapeSel" :options="ORB_SHAPES" aria-label="悬浮球形状" />
+              </div>
+
+              <div class="bbi-field">
+                <div class="bbi-field-head">
+                  <span class="bbi-field-label">大小</span>
+                  <span class="bbi-field-value">{{ ui.orbSize }}px</span>
+                </div>
+                <input class="bbi-range" type="range" min="32" max="80" step="1" v-model.number="ui.orbSize" />
+              </div>
+
+              <div class="bbi-field">
+                <div class="bbi-field-head">
+                  <span class="bbi-field-label">静止透明度</span>
+                  <span class="bbi-field-value">{{ ui.orbOpacity }}%</span>
+                </div>
+                <input class="bbi-range" type="range" min="20" max="100" step="1" v-model.number="ui.orbOpacity" />
+                <p class="bbi-field-hint">主悬浮球静止时的不透明度；唤起 / 拖动时一律全显。</p>
+              </div>
+
+              <div class="bbi-field">
+                <div class="bbi-field-head">
+                  <span class="bbi-field-label">自定义图标</span>
+                </div>
+                <input class="bbi-input" type="text" v-model="ui.orbImage" placeholder="ST 服务器图片路径" spellcheck="false" />
+                <p class="bbi-field-hint">留空用默认画笔图标。</p>
+              </div>
+
+              <div class="bbi-select-row">
+                <span class="bbi-field-label">位置复位</span>
+                <button type="button" class="bbi-btn bbi-btn-sm" @click="resetMainOrbDragPos">
+                  恢复默认位置
+                </button>
+              </div>
+            </Collapsible>
+          </template>
+        </div>
+
+        <!-- 页签 2：快捷与状态合体挂件 -->
+        <div v-else-if="floatFeatureTab === 'quick'" class="bbi-float-pane">
+          <label class="bbi-switch-row">
+            <span class="bbi-field-label">显示快捷与状态挂件</span>
+            <input v-model="appearanceSettings.queueBarEnabled" type="checkbox" class="bbi-checkbox" />
+          </label>
+          <p class="bbi-field-hint">
+            合体承载实时队列进度、楼层快捷动作（划线 / 清除 / 生成 tag / 盲盒）与盲盒掉落提醒；挂件皮肤可在「美化设置」自由挑选。
+          </p>
+
+          <template v-if="appearanceSettings.queueBarEnabled">
+            <div class="bbi-select-row">
+              <span class="bbi-field-label">挂件内容与显示方式</span>
+              <BbiSelect
+                v-model="queueBarIdleModeSel"
+                :options="QUEUE_IDLE_MODE_OPTIONS"
+                aria-label="挂件内容与显示方式"
+              />
+            </div>
+
+            <label class="bbi-switch-row">
+              <span class="bbi-field-label">快捷挂件允许贴边半隐</span>
+              <input v-model="appearanceSettings.queueBarAutoDock" type="checkbox" class="bbi-checkbox" />
+            </label>
+            <p class="bbi-field-hint">
+              开启时拖近左右边缘自动吸附并空闲半隐（有生图任务、划线草稿或未拆盲盒掉落时自动完整滑出不遮挡，按住可直接拖出）；关闭即禁止贴边，始终停在安全可视区内。
+            </p>
+
+            <div class="bbi-select-row">
+              <span class="bbi-field-label">默认停靠位</span>
+              <div class="bbi-appear-inline">
+                <BbiSelect v-model="queueBarPosSel" :options="QUEUE_POS_OPTIONS" aria-label="挂件默认停靠位" />
+                <button
+                  type="button"
+                  class="bbi-btn bbi-btn-sm"
+                  title="清除本机拖拽坐标，回到预设停靠位"
+                  @click="resetQueueBarDragPos"
+                >
+                  复位
+                </button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 页签 3：划线生图与修改 -->
+        <div v-else class="bbi-float-pane">
+          <label class="bbi-switch-row">
+            <span class="bbi-field-label">启用划线生图按钮</span>
+            <input v-model="selectDraw.enabled" type="checkbox" class="bbi-checkbox" />
+          </label>
+          <p class="bbi-field-hint">
+            在聊天楼层正文里划选一段文字时，自动浮出「生图」小按钮（已专门做避让兼容，不会遮挡书摘等划线插件）。未确认的划线草稿恢复入口已整合进「快捷挂件」。
+          </p>
+
+          <label class="bbi-num-row">
+            <span class="bbi-field-label">划线生图张数</span>
+            <input
+              v-model.number="selectDraw.imageCount"
+              class="bbi-input bbi-num"
+              type="number"
+              min="1"
+              max="4"
+              step="1"
+              @change="normalizeSelectDrawNumbers"
+            />
+          </label>
+          <p class="bbi-field-hint">针对划选片段一次生成的图片张数（1～4 张，多张会按当前导演模式自动错开分镜角度）。</p>
+
+          <div class="bbi-select-row">
+            <span class="bbi-field-label">携带上下文范围</span>
+            <BbiSelect
+              v-model="selectDrawScopeSel"
+              :options="SELECT_DRAW_CONTEXT_OPTIONS"
+              aria-label="划线生图携带上下文范围"
+            />
+          </div>
+          <p class="bbi-field-hint">
+            默认「跟随全局楼数携带设置」；可选「仅发送本楼正文」省去前序楼层开销，或「仅发送划选片段」极速省流。三种选项均完整携带人设、世界书、角色固定外貌库与当前导演模式。
+          </p>
+
+          <label class="bbi-switch-row">
+            <span class="bbi-field-label">生成 tag 后立即生图</span>
+            <input v-model="selectDraw.immediateGenerate" type="checkbox" class="bbi-checkbox" />
+          </label>
+          <p class="bbi-field-hint">
+            <strong>不勾选（推荐审阅）</strong>：先只请求 AI 生成 tag 并打开弹窗预览，不满意可零生图消耗取消，也可直接输入修改要求让 AI 重新调整提示词，确认后再插回并生图。<br />
+            <strong>勾选</strong>：不弹窗，生成 tag 后直接插入所选段落下方并走正常楼层自动生图流程。
+          </p>
+        </div>
       </Collapsible>
 
       <!-- 画集特典盲盒:紧跟划线生图下方，关闭/随机/常驻、自定义张数、同轮或单独副API、自动进收藏池、32套内置+自定义词库 -->
@@ -2303,6 +2393,14 @@ async function confirmUpdate() {
           <span class="bbi-field-label">自动触发模式</span>
           <BbiSelect v-model="bonusModeSel" :options="BONUS_TRIGGER_MODES" aria-label="画集特典自动触发模式" />
         </div>
+
+        <div class="bbi-select-row">
+          <span class="bbi-field-label">盲盒生成位置</span>
+          <BbiSelect v-model="bonusDisplayModeSel" :options="BONUS_DISPLAY_MODES" aria-label="画集特典生成位置" />
+        </div>
+        <p class="bbi-field-hint">
+          <strong>文后</strong>：按原方式附在对应楼层底部；<strong>掉落</strong>：不在正文里插盲盒标签，后台画好直接入图库/集邮册并收进挂件掉落袋（挂件原地变晃动小礼盒，攒多张也只拆一次动画；长期回看走图库或集邮册），老楼已有盲盒仍照常显示。
+        </p>
 
         <div v-if="bonusSettings.mode === 'random'" class="bbi-select-row">
           <span class="bbi-field-label">随机掉落概率（%）</span>
@@ -2547,7 +2645,7 @@ async function confirmUpdate() {
 
         <div class="bbi-channel-bar bbi-bonus-headbar">
           <span class="bbi-field-label">
-            盲盒词库 · 生效 {{ enabledBonusCount }}/{{ allBonusPresets.length }}（分类 {{ bonusCategories.length }}/{{ MAX_BONUS_CATEGORIES }}）
+            盲盒词库 · 生效 {{ enabledBonusCount }}/{{ allBonusPresets.length }}（分类 {{ bonusCategories.length }}）
           </span>
           <button
             class="bbi-btn bbi-btn-primary bbi-btn-sm"
@@ -3368,26 +3466,22 @@ async function confirmUpdate() {
           <div v-if="bonusImportCatStrategy === 'single'" class="bbi-import-single-cfg">
             <div class="bbi-import-single-mode">
               <button
-                v-if="bonusCanCreateImportCat"
                 type="button"
                 :class="{ 'is-on': bonusImportSingleMode === 'new' }"
                 @click="bonusImportSingleMode = 'new'"
               >
-                新建合集 ({{ bonusCategories.length }}/{{ MAX_BONUS_CATEGORIES }})
+                新建合集
               </button>
               <button
                 type="button"
-                :class="{ 'is-on': !bonusCanCreateImportCat || bonusImportSingleMode === 'existing' }"
+                :class="{ 'is-on': bonusImportSingleMode === 'existing' }"
                 @click="bonusImportSingleMode = 'existing'"
               >
                 归入已有分类
               </button>
-              <span v-if="!bonusCanCreateImportCat" class="bbi-import-cap-hint">
-                已达 {{ MAX_BONUS_CATEGORIES }} 分类上限
-              </span>
             </div>
 
-            <div v-if="bonusCanCreateImportCat && bonusImportSingleMode === 'new'" class="bbi-import-new-row">
+            <div v-if="bonusImportSingleMode === 'new'" class="bbi-import-new-row">
               <input
                 v-model="bonusImportNewCatName"
                 class="bbi-input bbi-import-name-input"
@@ -3416,7 +3510,7 @@ async function confirmUpdate() {
           </div>
 
           <p v-else-if="bonusImportCatStrategy === 'keep'" class="bbi-import-cat-hint">
-            同名分类将自动合并；超出 {{ MAX_BONUS_CATEGORIES }} 个上限的分类会自动归回四大基础类。
+            同名分类将自动合并，所有自定义分类将完整保留。
           </p>
         </div>
       </template>
@@ -4709,6 +4803,48 @@ async function confirmUpdate() {
   padding: 0 2px;
   font-size: 13px;
   line-height: 1;
+}
+
+.bbi-float-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--bbi-surface-2);
+  border: 1px solid var(--bbi-line);
+}
+
+.bbi-float-tabs button {
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--bbi-ink-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  white-space: nowrap;
+}
+
+.bbi-float-tabs button:hover:not(.is-on) {
+  color: var(--bbi-ink);
+}
+
+.bbi-float-tabs button.is-on {
+  background: var(--bbi-surface);
+  color: var(--bbi-ink);
+  box-shadow: 0 1px 4px oklch(0 0 0 / 0.12);
+}
+
+.bbi-float-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 /* ============ 移动端:折叠区内部正文整体收一号,与窄屏标题节奏统一 ============ */

@@ -580,6 +580,34 @@ export async function saveExternalImage(
 }
 
 /**
+ * 悬浮掉落模式专用：将画集特典图片二进制 + sidecar 侧写直接落盘进图库，
+ * 同步登记图库「特典」类型索引，但不往任何楼层正文或 extra.bbiImage 写入标签。
+ */
+export async function saveBonusDropImage(
+  characterName: string,
+  swipeId: number,
+  tag: string,
+  seed: number,
+  result: ComfyImageResult,
+  meta?: GenerationMeta,
+): Promise<{ path: string; createdAt: number; meta?: GenerationMeta }> {
+  const name = characterName.trim() || '未命名角色';
+  const plainMeta = meta ? toPlainJson(meta) : undefined;
+  const safeSwipe = Number.isFinite(swipeId) && swipeId >= 0 ? Math.floor(swipeId) : 0;
+  const { path, createdAt } = await uploadImageWithSidecar(
+    name,
+    safeSwipe,
+    promptHash(tag),
+    tag,
+    seed,
+    result,
+    plainMeta,
+  );
+  setRecordedImageKind(path, 'bonus');
+  return { path, createdAt, ...(plainMeta ? { meta: plainMeta } : {}) };
+}
+
+/**
  * 把可能带有 Vue 响应式 Proxy 包装的对象深拷贝脱壳为原生纯 JSON 对象。
  *
  * 酒馆原生 swipe / edit 路径会对 `message.extra` 调用 `structuredClone()`，

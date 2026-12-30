@@ -2,6 +2,7 @@ import App from '@/App.vue';
 import { bindPropPromptInjector } from '@/autoTag/propPromptInjector';
 import { bindAutoTagging } from '@/autoTag/runner';
 import { bindTagActionButtons } from '@/floor/actionButton';
+import { bindBonusDropStore } from '@/floor/bonusDropStore';
 import { bindFloorHydration } from '@/floor/hydrate';
 import { bindSelectionDraw } from '@/floor/selectionDraw';
 import { injectMenuButton } from '@/menu';
@@ -107,6 +108,7 @@ async function hydrateWhenReady(attempt = 0) {
       ensureImageTagRegexRegistered();
       bindPropPromptInjector();
       bindAutoTagging();
+      bindBonusDropStore();
       bindFloorHydration();
       bindTagActionButtons();
       bindSelectionDraw();

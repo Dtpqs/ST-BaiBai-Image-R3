@@ -1,36 +1,43 @@
 <script setup lang="ts">
 import Icon from '@/components/Icon.vue';
 import { openPanel, ui } from '@/state/ui';
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 
 /**
- * 悬浮球 —— 柏宝绘伸进宿主页面的「书签坠」。
+ * 柏宝绘主悬浮球 —— 单击 1 次直接打开柏宝绘主界面。
  *
- * 形态:竖向缎带 + 底部燕尾缺口(clip-path),呼应品牌的 bookmark 图标;自定义图片也被
- * 切成同一书签轮廓,任意图都收进统一形状(这是与「又一个圆 fab」拉开差距的签名手法)。
- *
- * 行为(按用户要求):自由拖动 —— 拖到屏幕中间就停在中间;拖到接近左/右边缘才吸附贴边。
- * 贴边时半隐于边缘(只露一窄条),hover/聚焦/触摸才整条滑出;停在中间则常显。
- *
- * 位置存本机 localStorage(纯视觉态、各设备屏幕尺寸不同,同步反而会跑到屏幕外)。
- * 开关与自定义图标(ui.orbImage,服务器路径)跨设备同步,由设置承载。
+ * - 支持「允许贴边吸附与半隐」开关（ui.orbAutoDock）：
+ *   - 开启：拖近左右边缘自动吸附贴边并半隐防遮挡，按住可直接拖出不跳闪；
+ *   - 关闭（禁止贴边）：自由停靠在屏幕安全区内，不自动缩进边缘；
+ * - 垂直安全区自动避开酒馆顶栏与底部输入框；
+ * - 默认位于右侧偏下，与快捷与状态挂件（右上）上下错开不遮挡。
  */
 
-// 尺寸随形状 + 用户基准尺寸(ui.orbSize):书签按 0.78 宽高比(竖长方),圆/方等边正方。
-// 拖动/吸附计算与内联尺寸都读它。
 const orbW = computed(() => (ui.orbShape === 'bookmark' ? Math.round(ui.orbSize * 0.78) : ui.orbSize));
 const orbH = computed(() => ui.orbSize);
-const SNAP_ZONE = 56; // 松手时距左/右边缘 ≤ 此值即吸附贴边
-const CLICK_SLOP = 6; // 位移 < 此值视为点击而非拖动
+const SNAP_ZONE = 52;
+const CLICK_SLOP = 6;
+const SAFE_TOP = 48;
+const SAFE_BOTTOM = 68;
+const SAFE_SIDE = 10;
 const POS_KEY = 'bbi.orb.pos.v1';
+const RESET_EVENT = 'bbi-orb-reset-pos';
 
 type Dock = 'left' | 'right' | 'none';
 interface OrbPos {
   dock: Dock;
-  /** 贴边时无意义;free 时为左上角 x(px) */
   x: number;
-  /** 左上角 y(px),三种状态都用 */
   y: number;
+}
+
+function defaultPos(): OrbPos {
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const y = Math.round(Math.min(Math.max(SAFE_TOP, vh * 0.62), Math.max(SAFE_TOP, vh - orbH.value - SAFE_BOTTOM)));
+  if (!ui.orbAutoDock) {
+    return { dock: 'none', x: Math.max(SAFE_SIDE, vw - orbW.value - SAFE_SIDE), y };
+  }
+  return { dock: 'right', x: 0, y };
 }
 
 function loadPos(): OrbPos {
@@ -45,25 +52,42 @@ function loadPos(): OrbPos {
   } catch {
     /* ignore */
   }
-  // 默认:右侧贴边、纵向居中偏下
-  return { dock: 'right', x: 0, y: Math.round(window.innerHeight * 0.6) };
+  return defaultPos();
 }
 
 const pos = reactive<OrbPos>(loadPos());
 const dragging = ref(false);
-const awake = ref(false); // hover/聚焦/拖动 → 贴边态整条滑出
+const awake = ref(false);
 let activePointer: number | null = null;
 let startX = 0;
 let startY = 0;
-let moved = 0; // 累计位移,用于点击/拖动判定
+let moved = 0;
+let grabDX = 0;
+let grabDY = 0;
 
-// 进入视口后把坐标夹进可视范围(换了更小的屏幕/旋转后不至于跑出去)
+function currentLeft(): number {
+  const vw = window.innerWidth || 1280;
+  if (pos.dock === 'right') return vw - orbW.value;
+  if (pos.dock === 'left') return 0;
+  return pos.x;
+}
+
 function clampToViewport(): void {
-  const maxY = Math.max(0, window.innerHeight - orbH.value);
-  pos.y = Math.min(Math.max(0, pos.y), maxY);
+  const vh = window.innerHeight || 800;
+  const vw = window.innerWidth || 1280;
+  const minY = SAFE_TOP;
+  const maxY = Math.max(minY, vh - orbH.value - SAFE_BOTTOM);
+  pos.y = Math.min(Math.max(minY, pos.y), maxY);
+
+  if (!ui.orbAutoDock && pos.dock !== 'none') {
+    // 禁止贴边时，平滑迁出到安全可视区全显位置
+    pos.x = pos.dock === 'left' ? SAFE_SIDE : Math.max(SAFE_SIDE, vw - orbW.value - SAFE_SIDE);
+    pos.dock = 'none';
+  }
+
   if (pos.dock === 'none') {
-    const maxX = Math.max(0, window.innerWidth - orbW.value);
-    pos.x = Math.min(Math.max(0, pos.x), maxX);
+    const maxX = Math.max(SAFE_SIDE, vw - orbW.value - SAFE_SIDE);
+    pos.x = Math.min(Math.max(SAFE_SIDE, pos.x), maxX);
   }
 }
 
@@ -75,24 +99,37 @@ function savePos(): void {
   }
 }
 
-// —— 定位样式:贴边用 left/right 锚定 + translateX 控制隐/现;free 用绝对 x/y ——
+function handleResetPos(): void {
+  const next = defaultPos();
+  pos.dock = next.dock;
+  pos.x = next.x;
+  pos.y = next.y;
+  clampToViewport();
+  savePos();
+}
+
+watch(
+  () => ui.orbAutoDock,
+  () => {
+    clampToViewport();
+    savePos();
+  },
+);
+
 const orbStyle = computed(() => {
   const base: Record<string, string> = {
     top: `${pos.y}px`,
     width: `${orbW.value}px`,
     height: `${orbH.value}px`,
-    // 静止不透明度走 CSS 变量,唤起/拖动态由类覆盖回全显
     '--orb-rest-opacity': String(Math.min(100, Math.max(20, ui.orbOpacity)) / 100),
-    // 图标字号随基准尺寸缩放(原 48 球 ≈ 22px),保持图标与球体比例协调
     '--orb-icon-size': `${Math.round(ui.orbSize * 0.46)}px`,
   };
-  if (pos.dock === 'left') {
+  if (ui.orbAutoDock && pos.dock === 'left') {
     base.left = '0px';
-    // 静止半隐(露 ~40%);拖动/唤起时整条滑出
-    base.transform = dragging.value || awake.value ? 'translateX(0)' : 'translateX(-58%)';
-  } else if (pos.dock === 'right') {
+    base.transform = dragging.value || awake.value ? 'translateX(0)' : 'translateX(-62%)';
+  } else if (ui.orbAutoDock && pos.dock === 'right') {
     base.right = '0px';
-    base.transform = dragging.value || awake.value ? 'translateX(0)' : 'translateX(58%)';
+    base.transform = dragging.value || awake.value ? 'translateX(0)' : 'translateX(62%)';
   } else {
     base.left = `${pos.x}px`;
     base.transform = 'translateX(0)';
@@ -102,33 +139,25 @@ const orbStyle = computed(() => {
 
 const orbImage = computed(() => ui.orbImage.trim());
 
-// —— 拖动 ——
 function onDown(e: PointerEvent) {
+  if (e.button !== 0 && e.pointerType === 'mouse') return;
+  const el = e.currentTarget as HTMLElement;
+  const rect = el.getBoundingClientRect();
   activePointer = e.pointerId;
   dragging.value = true;
   moved = 0;
   startX = e.clientX;
   startY = e.clientY;
-  // 记录手指相对左上角的抓取点,拖动时保持
-  grabDX = e.clientX - currentLeft();
-  grabDY = e.clientY - pos.y;
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-}
-
-let grabDX = 0;
-let grabDY = 0;
-
-/** 当前左上角的实际 x(贴边态由 right/translate 折算成绝对像素,供拖动起步用) */
-function currentLeft(): number {
-  if (pos.dock === 'right') return window.innerWidth - orbW.value;
-  if (pos.dock === 'left') return 0;
-  return pos.x;
+  // 按视觉真实矩形计算抓取偏移：即使从贴边半隐态直接按住拖出也丝滑跟手不跳闪
+  grabDX = e.clientX - Math.min(Math.max(0, rect.left), Math.max(0, window.innerWidth - orbW.value));
+  grabDY = e.clientY - rect.top;
+  el.setPointerCapture(e.pointerId);
 }
 
 function onMove(e: PointerEvent) {
   if (!dragging.value || e.pointerId !== activePointer) return;
   moved = Math.max(moved, Math.abs(e.clientX - startX) + Math.abs(e.clientY - startY));
-  // 拖动中一律切 free 跟手(整条可见)
+  if (moved < CLICK_SLOP) return;
   pos.dock = 'none';
   pos.x = e.clientX - grabDX;
   pos.y = e.clientY - grabDY;
@@ -141,22 +170,28 @@ function onUp(e: PointerEvent) {
   activePointer = null;
 
   if (moved < CLICK_SLOP) {
-    // 视为点击 → 打开柏宝绘(贴边态保持)
     openPanel();
     return;
   }
 
-  // 松手吸附判定:靠近左/右边缘才贴边,否则停在原地(中间)
-  const left = pos.x;
-  const right = window.innerWidth - (pos.x + orbW.value);
-  if (left <= SNAP_ZONE) pos.dock = 'left';
-  else if (right <= SNAP_ZONE) pos.dock = 'right';
-  else pos.dock = 'none';
+  if (ui.orbAutoDock) {
+    const left = pos.x;
+    const right = window.innerWidth - (pos.x + orbW.value);
+    if (left <= SNAP_ZONE) pos.dock = 'left';
+    else if (right <= SNAP_ZONE) pos.dock = 'right';
+    else pos.dock = 'none';
+  } else {
+    pos.dock = 'none';
+  }
   clampToViewport();
   savePos();
 }
 
-// —— 键盘可达 ——
+function onContextMenu(e: MouseEvent) {
+  e.preventDefault();
+  window.dispatchEvent(new CustomEvent('bbi-quickbar-toggle'));
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
@@ -168,25 +203,39 @@ const onResize = () => {
   clampToViewport();
   savePos();
 };
+
 onMounted(() => {
   clampToViewport();
   window.addEventListener('resize', onResize);
+  window.addEventListener(RESET_EVENT, handleResetPos);
 });
-onUnmounted(() => window.removeEventListener('resize', onResize));
+onUnmounted(() => {
+  window.removeEventListener('resize', onResize);
+  window.removeEventListener(RESET_EVENT, handleResetPos);
+});
 </script>
 
 <template>
   <div
     class="bbi-orb"
-    :class="[`shape-${ui.orbShape}`, { 'is-dragging': dragging, 'has-image': !!orbImage }]"
+    :class="[
+      `shape-${ui.orbShape}`,
+      {
+        'is-dragging': dragging,
+        'has-image': !!orbImage,
+        'is-docked': ui.orbAutoDock && pos.dock !== 'none',
+      },
+    ]"
     :style="orbStyle"
     role="button"
     tabindex="0"
-    aria-label="打开柏宝绘"
+    aria-label="打开柏宝绘（右键可展开快捷菜单）"
+    title="点击打开柏宝绘（按住可拖动，右键展开快捷菜单）"
     @pointerdown="onDown"
     @pointermove="onMove"
     @pointerup="onUp"
     @pointercancel="onUp"
+    @contextmenu="onContextMenu"
     @pointerenter="awake = true"
     @pointerleave="awake = false"
     @focus="awake = true"
@@ -210,7 +259,6 @@ onUnmounted(() => window.removeEventListener('resize', onResize));
   cursor: grab;
   touch-action: none;
   user-select: none;
-  /* drop-shadow 对 clip-path(书签)与 border-radius(圆/方)都跟随轮廓,统一用它 */
   filter: drop-shadow(0 6px 14px oklch(0 0 0 / 0.28));
   opacity: var(--orb-rest-opacity, 0.62);
   transition:
@@ -218,12 +266,9 @@ onUnmounted(() => window.removeEventListener('resize', onResize));
     opacity var(--bbi-dur) var(--bbi-ease);
 }
 
-/* —— 形状 —— */
-/* 书签:缎带轮廓 + 底部燕尾缺口。clip-path 天然裁切自定义图。 */
 .bbi-orb.shape-bookmark {
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%);
 }
-/* 圆 / 方:border-radius + overflow 裁切自定义图 */
 .bbi-orb.shape-circle {
   border-radius: 999px;
   overflow: hidden;
@@ -233,11 +278,13 @@ onUnmounted(() => window.removeEventListener('resize', onResize));
   overflow: hidden;
 }
 
-/* 唤起(hover/聚焦/拖动)或停在中间(free) → 全显 */
 .bbi-orb:hover,
 .bbi-orb:focus-visible,
 .bbi-orb.is-dragging {
   opacity: 1;
+}
+.bbi-orb.is-dragging {
+  transition: none;
 }
 .bbi-orb:focus-visible {
   outline: none;
@@ -251,7 +298,6 @@ onUnmounted(() => window.removeEventListener('resize', onResize));
   font-size: var(--orb-icon-size, 22px);
   pointer-events: none;
 }
-/* 书签:图标上移,避开底部燕尾缺口(圆/方无缺口,居中即可) */
 .bbi-orb.shape-bookmark .bbi-orb-icon {
   margin-bottom: 6px;
 }

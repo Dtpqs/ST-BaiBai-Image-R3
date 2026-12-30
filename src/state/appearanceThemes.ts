@@ -18,6 +18,14 @@ export type AppearanceSlot = 'queue' | 'bar' | 'bonus';
 
 export type QueueBarPosition = 'top-right' | 'top-center' | 'bottom-right' | 'bottom-center';
 
+/** 挂件空闲时的表现：quick = 常驻快捷动作与队列状态合体；auto_hide = 仅在生图/写词时浮现（旧版习惯） */
+export type QueueBarIdleMode = 'quick' | 'auto_hide';
+
+export const QUEUE_BAR_IDLE_MODES: readonly { value: QueueBarIdleMode; label: string }[] = [
+  { value: 'auto_hide', label: '仅出图时显示' },
+  { value: 'quick', label: '常驻完整功能' },
+];
+
 export type BuiltinAppearanceThemeId =
   | 'default'
   | 'snow-frost'
@@ -58,7 +66,7 @@ export const QUEUE_BAR_POSITIONS: readonly { value: QueueBarPosition; label: str
 export const BUILTIN_APPEARANCE_THEMES: readonly BuiltinAppearanceThemeMeta[] = [
   {
     id: 'default',
-    name: '原版极简',
+    name: '极简',
     tagline: '跟随当前酒馆配色的简洁细条与轻胶囊',
     swatch: '#9aa4b2',
     dotColors: ['#5b8de0', '#ffffff'],
@@ -295,9 +303,13 @@ export interface CustomAppearancePack {
 }
 
 export interface AppearanceSettings {
-  /** 是否显示队列挂件（有在途任务时浮现，空闲自动隐身零占位） */
+  /** 是否显示快捷与状态挂件（默认开） */
   queueBarEnabled: boolean;
-  /** 队列挂件预设停靠位置（支持自由拖拽，拖拽坐标存本机 localStorage） */
+  /** 挂件空闲时的展示策略：quick = 常驻快捷与状态合体；auto_hide = 仅出图与有掉落时浮现 */
+  queueBarIdleMode: QueueBarIdleMode;
+  /** 是否允许挂件拖近左右边缘自动贴边并空闲半隐（false = 禁止贴边，停在任意安全位置不缩边） */
+  queueBarAutoDock: boolean;
+  /** 挂件预设停靠位置（支持自由拖拽，拖拽坐标存本机 localStorage） */
   queueBarPosition: QueueBarPosition;
   /** 当前队列挂件固定样式 ID：内置挂件 ID 或 customPacks[].id */
   queueThemeId: string;
@@ -320,6 +332,8 @@ export const APPEARANCE_SLOT_LABELS: Record<AppearanceSlot, string> = {
 export function appearanceDefaults(): AppearanceSettings {
   return {
     queueBarEnabled: true,
+    queueBarIdleMode: 'auto_hide',
+    queueBarAutoDock: true,
     queueBarPosition: 'top-right',
     queueThemeId: 'snow-frost',
     foldBarThemeId: 'snow-frost',

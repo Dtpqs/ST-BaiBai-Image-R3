@@ -8,6 +8,7 @@ import {
   type BonusTagMeta,
 } from '@/autoTag/bonusPresets';
 import { openBonusDrawModal } from '@/floor/bonusDraw';
+import { listCurrentChatDropEntries } from '@/floor/bonusDropStore';
 import { isImageMissing, markImagesMissing, normalizeImagePath } from '@/floor/missingImages';
 import { addImagesDeletedListener, deleteImageFileOnly, readStore } from '@/floor/storage';
 import type { GenerationMeta } from '@/generationMeta';
@@ -315,6 +316,25 @@ export function getCurrentChatBonusEntries(): PublicBonusChatEntry[] {
         }
       }
     }
+  }
+  // 同时并入悬浮挂件掉落模式的当前聊天盲盒掉落记录，确保集邮册一键同步零遗漏
+  for (const drop of listCurrentChatDropEntries()) {
+    const normPath = normalizeImagePath(drop.path);
+    if (!normPath || seenPath.has(normPath) || isImageMissing(normPath)) continue;
+    seenPath.add(normPath);
+    results.push({
+      path: normPath,
+      rawPath: drop.rawPath,
+      character: drop.character || fallbackChar,
+      chatId: drop.chatId || chatId,
+      floor: drop.floor,
+      swipeId: drop.swipeId,
+      bonus: clonePublic(drop.bonus),
+      prompt: drop.tag,
+      seed: drop.seed ?? null,
+      createdAt: drop.createdAt ?? 0,
+      ...(drop.meta ? { meta: clonePublic(drop.meta) } : {}),
+    });
   }
   return results;
 }

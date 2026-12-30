@@ -37,6 +37,8 @@ export interface SlotCompareOptions {
   at: SlotCompareAt;
   /** 当前楼层卡片正在展示的图片 generationId（用于默认高亮）。 */
   activeGenId?: string;
+  /** 弹窗关闭后通知调用方。 */
+  onClosed?: () => void;
 }
 
 export interface PromptTagDiff {
@@ -152,6 +154,7 @@ export function openSlotCompare(options: SlotCompareOptions): void {
     if (closeCurrent !== close) return;
     closeCurrent = null;
     closing = true;
+    options.onClosed?.();
     paint();
     setTimeout(() => {
       closed = true;
@@ -243,6 +246,124 @@ export function openSlotCompare(options: SlotCompareOptions): void {
         items,
         activeGenId: options.activeGenId ?? '',
         allowRestorePrompt: options.at.allowRestorePrompt !== false,
+        busy,
+        closing,
+        onDeleteItems: (targets: Array<{ hash: string; generationId: string }>) => {
+          void handleDelete(targets);
+        },
+        onRestorePrompt: (targetRawTag: string) => {
+          void handleRestorePrompt(targetRawTag);
+        },
+        onClose: close,
+      }),
+      container,
+    );
+  };
+
+  paint();
+}
+
+export interface DetachedSlotCompareOptions {
+  /** 动态读取当前全部可对比历史版本（删除或恢复提示词后重新拉取以刷新列表）。 */
+  readItems: () => SlotVersionEntry[];
+  /** 当前展示中的图片 generationId（用于默认高亮）。 */
+  activeGenId?: string;
+  /** 是否允许一键恢复旧版提示词（掉落特典默认 true）。 */
+  allowRestorePrompt?: boolean;
+  /** 删除指定版本并返回实际清理张数。 */
+  onDeleteItems: (targets: Array<{ hash: string; generationId: string }>) => Promise<number>;
+  /** 恢复指定旧版本提示词，返回是否成功。 */
+  onRestorePrompt?: (rawTag: string) => Promise<boolean>;
+  /** 弹窗关闭后通知调用方（用于恢复外层窗口 Esc 键等状态）。 */
+  onClosed?: () => void;
+}
+
+/**
+ * 脱离楼层 DOM 的通用版本对比入口（供悬浮掉落特典直接复用全站同一套 SlotCompareModal，零重复 UI）。
+ */
+export function openDetachedSlotCompare(options: DetachedSlotCompareOptions): void {
+  const root = document.getElementById(HOST_ID)?.shadowRoot;
+  if (!root) return;
+  closeCurrent?.();
+
+  const container = document.createElement('div');
+  root.appendChild(container);
+
+  let items = options.readItems();
+  if (!items.length) {
+    container.remove();
+    toastr.info('当前没有可对比的历史图片', '柏宝绘');
+    return;
+  }
+
+  let busy = false;
+  let closing = false;
+  let closed = false;
+
+  const close = () => {
+    if (closeCurrent !== close) return;
+    closeCurrent = null;
+    closing = true;
+    options.onClosed?.();
+    paint();
+    setTimeout(() => {
+      closed = true;
+      render(null, container);
+      container.remove();
+    }, LEAVE_MS);
+  };
+  closeCurrent = close;
+
+  const refreshItems = () => {
+    items = options.readItems();
+    if (!items.length) {
+      close();
+      return;
+    }
+    paint();
+  };
+
+  const handleDelete = async (targets: Array<{ hash: string; generationId: string }>) => {
+    if (busy || closing || !targets.length) return;
+    busy = true;
+    paint();
+    try {
+      const removedCount = await options.onDeleteItems(targets);
+      if (removedCount > 0) {
+        toastr.success(`已清理 ${removedCount} 张图片`, '柏宝绘');
+      }
+    } catch (error) {
+      toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
+    } finally {
+      busy = false;
+      refreshItems();
+    }
+  };
+
+  const handleRestorePrompt = async (targetRawTag: string) => {
+    if (busy || closing || !targetRawTag || !options.onRestorePrompt) return;
+    busy = true;
+    paint();
+    try {
+      const ok = await options.onRestorePrompt(targetRawTag);
+      if (ok) {
+        toastr.success('已恢复该版本的提示词，卡片已无缝切回对应版本', '柏宝绘');
+      }
+    } catch (error) {
+      toastr.error(error instanceof Error ? error.message : String(error), '柏宝绘');
+    } finally {
+      busy = false;
+      refreshItems();
+    }
+  };
+
+  const paint = () => {
+    if (closed) return;
+    render(
+      h(SlotCompareModal, {
+        items,
+        activeGenId: options.activeGenId ?? '',
+        allowRestorePrompt: options.allowRestorePrompt !== false && Boolean(options.onRestorePrompt),
         busy,
         closing,
         onDeleteItems: (targets: Array<{ hash: string; generationId: string }>) => {

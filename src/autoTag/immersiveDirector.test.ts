@@ -19,6 +19,9 @@ import {
   hasPositiveInSceneTextIntent,
   listPropStylePresetsByEra,
   normalizePropCard,
+  PROP_CARD_SKINS,
+  PROP_MOUNT_CAPABLE_SKINS,
+  propSkinEra,
   propCardSummaryTitle,
   resolvePropCardStyle,
   sanitizePropMediaPrompt,
@@ -774,5 +777,91 @@ describe('叠加剧情实体媒介 R4（主 API 原地搭框 + 副 API 物理隔
     const forcedAll = buildPropAntiRepeatPlan([], () => 0.4, '', { stylePool: 'all' });
     expect(forcedAll.era).toBe('all');
     expect(forcedAll.picks).toHaveLength(2);
+  });
+
+  it('R7 四大时代 40 套专属物理媒介零跨时代换皮 + 乐高配件防穿越 + 老乐高向后兼容', () => {
+    const all = listPropStylePresetsByEra('all');
+    expect(all).toHaveLength(40);
+    expect(PROP_CARD_SKINS).toHaveLength(40);
+
+    // 1. 40 套专属 skin ID 全局 100% 唯一，零跨时代复用
+    const skinSet = new Set(all.map(p => p.skin));
+    expect(skinSet.size).toBe(40);
+    for (const era of ['modern', 'ancient', 'fantasy', 'scifi'] as const) {
+      const group = listPropStylePresetsByEra(era);
+      expect(group).toHaveLength(10);
+      expect(group.every(p => propSkinEra(p.skin) === era)).toBe(true);
+    }
+
+    // 2. 轻量模型只写 skin 时自动补全兜底 layout/material/edge
+    const minimalLantern = normalizePropCard({ skin: 'a_lantern', title: '上元宫灯' });
+    expect(minimalLantern).not.toBeNull();
+    expect(minimalLantern?.skin).toBe('a_lantern');
+    expect(minimalLantern?.layout).toBe('frame');
+    expect(minimalLantern?.material).toBe('lacquer');
+
+    // 3. 古风皮肤严格屏蔽现代回形针/胶带/条形码防穿越
+    const ancientGuarded = normalizePropCard({
+      skin: 'a_porcelain',
+      mount: 'clip',
+      barcode: '20261230-99',
+      tone: 'emerald',
+      title: '青花瓷板画',
+    });
+    expect(ancientGuarded?.mount).toBeUndefined();
+    expect(ancientGuarded?.barcode).toBeUndefined();
+    expect(ancientGuarded?.tone).toBe('emerald');
+    expect(resolvePropCardStyle(ancientGuarded!).mount).toBe('none');
+
+    // 4. 基础纸品款（如拍立得/手账/剪报）支持完整乐高附件与底色微调，精雕器物（如 CRT）不强贴回形针
+    expect(PROP_MOUNT_CAPABLE_SKINS.has('m_polaroid')).toBe(true);
+    const polaroidLego = normalizePropCard({
+      skin: 'm_polaroid',
+      mount: 'pin',
+      tone: 'obsidian',
+      title: '深夜拉面',
+    });
+    expect(polaroidLego?.mount).toBe('pin');
+    expect(polaroidLego?.tone).toBe('obsidian');
+    expect(resolvePropCardStyle(polaroidLego!).mount).toBe('pin');
+
+    const crtNoMount = normalizePropCard({
+      skin: 's_crt',
+      mount: 'tape',
+      tone: 'amber',
+      title: 'CH-03',
+    });
+    expect(crtNoMount?.mount).toBeUndefined();
+    expect(crtNoMount?.tone).toBe('amber');
+
+    // 5. 存量老乐高卡片（无 skin）100% 原样保留兼容
+    const legacy = normalizePropCard({
+      layout: 'record',
+      material: 'clean',
+      edge: 'serrated',
+      title: '老版本小票',
+    });
+    expect(legacy?.skin).toBeUndefined();
+    expect(resolvePropCardStyle(legacy!).skin).toBeUndefined();
+
+    // 6. 连续 10 楼科幻抽签：前 8 楼专属 skin 0 重复，彻底消除「只有 5-6 款」体感
+    let s = 2026;
+    const rng = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    const msgs: string[] = [];
+    const seenFirst8 = new Set<string>();
+    for (let i = 0; i < 10; i++) {
+      const plan = buildPropAntiRepeatPlan(msgs, rng, '星舰轨道站光脑终端全息扫描');
+      expect(plan.era).toBe('scifi');
+      const pick = plan.picks[0];
+      if (i < 8) {
+        expect(seenFirst8.has(pick.skin)).toBe(false);
+        seenFirst8.add(pick.skin);
+      }
+      msgs.unshift(`<bbi_image>no humans<prop>${JSON.stringify({ ...pick.propTemplate, title: `科幻道具${i}` })}</prop></bbi_image>`);
+    }
+    expect(seenFirst8.size).toBe(8);
   });
 });

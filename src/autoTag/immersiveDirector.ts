@@ -15,6 +15,13 @@
 import type { ChatMsg } from '@/api/client';
 import type { ImageCharacterPrompt } from '@/autoTag/protocol';
 import type { Orientation } from '@/backends/size';
+import {
+  PROP_STYLE_PRESETS,
+  UNIVERSAL_PRESET_IDS,
+  type PropStylePresetDef,
+} from '@/autoTag/propCardPresets';
+
+export type { PropStylePresetDef };
 
 /** 防止卡片文案里混入内层协议标签破坏正文解析。 */
 const PROP_FORBIDDEN_TAG_RE =
@@ -43,6 +50,209 @@ export type PropCardEdge =
   | 'scroll'
   | 'film';
 export type PropCardStampStyle = 'round' | 'square' | 'rect' | 'postmark';
+
+/** 40 套四大时代专属实体外壳 ID（每时代 10 套，跨时代零换皮复用；缺省时自动走原版乐高引擎）。 */
+export type PropCardSkin =
+  // 现代都市 (10)
+  | 'm_phone'
+  | 'm_vinyl'
+  | 'm_acrylic'
+  | 'm_binder'
+  | 'm_polaroid'
+  | 'm_receipt'
+  | 'm_ticket'
+  | 'm_film'
+  | 'm_magazine'
+  | 'm_window'
+  // 古代东方 (10)
+  | 'a_lantern'
+  | 'a_zouzhe'
+  | 'a_fanstand'
+  | 'a_jade'
+  | 'a_scroll'
+  | 'a_book'
+  | 'a_lacquer'
+  | 'a_letter'
+  | 'a_porcelain'
+  | 'a_bamboo'
+  // 西幻复古 (10)
+  | 'f_arch'
+  | 'f_envelope'
+  | 'f_tarot'
+  | 'f_stamp'
+  | 'f_velvet'
+  | 'f_specimen'
+  | 'f_brass'
+  | 'f_news'
+  | 'f_bounty'
+  | 'f_alchemy'
+  // 科幻赛博 (10)
+  | 's_hud'
+  | 's_blueprint'
+  | 's_chip'
+  | 's_crt'
+  | 's_lab'
+  | 's_badge'
+  | 's_hazard'
+  | 's_neon'
+  | 's_md'
+  | 's_bio';
+
+/** 基础款纸品/相纸乐高边角固定附件（古风自动屏蔽防穿越）。 */
+export type PropCardMount = 'none' | 'tape' | 'pin' | 'clip';
+
+/** 乐高底色/材质微调色系（同款专属外壳反复抽到时自动错色防审美疲劳）。 */
+export type PropCardTone =
+  | 'default'
+  | 'cream'
+  | 'obsidian'
+  | 'emerald'
+  | 'royal'
+  | 'amber'
+  | 'rose'
+  | 'kraft'
+  | 'dot'
+  | 'lined';
+
+export const PROP_CARD_SKINS: readonly PropCardSkin[] = [
+  'm_phone',
+  'm_vinyl',
+  'm_acrylic',
+  'm_binder',
+  'm_polaroid',
+  'm_receipt',
+  'm_ticket',
+  'm_film',
+  'm_magazine',
+  'm_window',
+  'a_lantern',
+  'a_zouzhe',
+  'a_fanstand',
+  'a_jade',
+  'a_scroll',
+  'a_book',
+  'a_lacquer',
+  'a_letter',
+  'a_porcelain',
+  'a_bamboo',
+  'f_arch',
+  'f_envelope',
+  'f_tarot',
+  'f_stamp',
+  'f_velvet',
+  'f_specimen',
+  'f_brass',
+  'f_news',
+  'f_bounty',
+  'f_alchemy',
+  's_hud',
+  's_blueprint',
+  's_chip',
+  's_crt',
+  's_lab',
+  's_badge',
+  's_hazard',
+  's_neon',
+  's_md',
+  's_bio',
+];
+
+export const PROP_SKIN_LABELS: Record<PropCardSkin, string> = {
+  m_phone: '现代 · 手机原生消息卡',
+  m_vinyl: '现代 · 黑胶唱片封套',
+  m_acrylic: '现代 · 高透亚克力透卡',
+  m_binder: '现代 · 活页金属线圈手账',
+  m_polaroid: '现代 · 拍立得相纸留影',
+  m_receipt: '现代 · 锯齿热敏小票',
+  m_ticket: '现代 · 双联检票票根',
+  m_film: '现代 · 35mm 电影胶片',
+  m_magazine: '现代 · 潮流杂志画报封面',
+  m_window: '现代 · 桌面毛玻璃窗口',
+  a_lantern: '古代 · 朱檐垂穗雕花宫灯',
+  a_zouzhe: '古代 · 宫廷折页奏折',
+  a_fanstand: '古代 · 扇面紫檀博古插屏',
+  a_jade: '古代 · 雕花温润古玉腰牌',
+  a_scroll: '古代 · 青绿素绢檀木挂轴',
+  a_book: '古代 · 古籍四目线装书册',
+  a_lacquer: '古代 · 玄黑大漆描金匣',
+  a_letter: '古代 · 红栏朱砂方印手札',
+  a_porcelain: '古代 · 青花缠枝莲瓷板画',
+  a_bamboo: '古代 · 编绳青竹简牍画卷',
+  f_arch: '西幻 · 巴洛克鎏金拱门框',
+  f_envelope: '西幻 · 火漆封蜡三角信封',
+  f_tarot: '西幻 · 神秘学塔罗金箔牌',
+  f_stamp: '西幻 · 真锯齿花边纪念邮票',
+  f_velvet: '西幻 · 丝绒歌剧包厢请柬',
+  f_specimen: '西幻 · 维多利亚博物标本页',
+  f_brass: '西幻 · 黄铜铆钉蒸汽铭牌',
+  f_news: '西幻 · 复古报头头版剪报',
+  f_bounty: '西幻 · 冒险公会羊皮委托令',
+  f_alchemy: '西幻 · 炼金星象魔导手稿',
+  s_hud: '科幻 · 战术光学 HUD 取景器',
+  s_blueprint: '科幻 · 普鲁士蓝晒工程蓝图',
+  s_chip: '科幻 · 金手指数据芯片卡',
+  s_crt: '科幻 · 复古厚壳 CRT 监视器',
+  s_lab: '科幻 · 白境科研高透玻璃',
+  s_badge: '科幻 · 挂绳特工权限 ID 卡',
+  s_hazard: '科幻 · 黄黑警戒收容物证箱',
+  s_neon: '科幻 · 赛博街头霓虹灯箱',
+  s_md: '科幻 · 拉丝钛合金磁光碟',
+  s_bio: '科幻 · 生物培养舱观测卡',
+};
+
+export const PROP_CARD_MOUNTS: readonly PropCardMount[] = ['none', 'tape', 'pin', 'clip'];
+
+export const PROP_MOUNT_LABELS: Record<PropCardMount, string> = {
+  none: '无附件（平放）',
+  tape: '斜贴和纸胶带',
+  pin: '复古立体图钉',
+  clip: '金属回形针',
+};
+
+export const PROP_CARD_TONES: readonly PropCardTone[] = [
+  'default',
+  'cream',
+  'obsidian',
+  'emerald',
+  'royal',
+  'amber',
+  'rose',
+  'kraft',
+  'dot',
+  'lined',
+];
+
+export const PROP_TONE_LABELS: Record<PropCardTone, string> = {
+  default: '原色默认',
+  cream: '奶油暖纸',
+  obsidian: '酷黑 / 墨玉',
+  emerald: '翡翠 / 祖母绿',
+  royal: '皇室深蓝',
+  amber: '琥珀 / 田黄',
+  rose: '绯红 / 玫瑰',
+  kraft: '复古牛皮纸',
+  dot: '暖灰点阵纸',
+  lined: '横线笔记本',
+};
+
+export const PROP_MOUNT_CAPABLE_SKINS: ReadonlySet<PropCardSkin> = new Set([
+  'm_polaroid',
+  'm_binder',
+  'm_receipt',
+  'm_ticket',
+  'f_specimen',
+  'f_news',
+  'f_bounty',
+  'f_stamp',
+  's_blueprint',
+]);
+
+export function propSkinEra(skin: PropCardSkin): 'modern' | 'ancient' | 'fantasy' | 'scifi' {
+  if (skin.startsWith('a_')) return 'ancient';
+  if (skin.startsWith('f_')) return 'fantasy';
+  if (skin.startsWith('s_')) return 'scifi';
+  return 'modern';
+}
 
 export const PROP_CARD_LAYOUTS: readonly PropCardLayout[] = [
   'record',
@@ -128,6 +338,12 @@ export interface PropCardMeta {
   layout: PropCardLayout;
   material: PropCardMaterial;
   edge?: PropCardEdge;
+  /** 40 套四大时代专属实体外壳 ID；缺省时 100% 走原版乐高积木外壳（存量老卡完全向后兼容）。 */
+  skin?: PropCardSkin;
+  /** 基础款乐高边角固定附件（和纸胶带 / 立体图钉 / 金属回形针 / 无）。 */
+  mount?: PropCardMount;
+  /** 乐高底色 / 玉质 / 丝绒 / 纸纹微调变体。 */
+  tone?: PropCardTone;
   accent?: string;
   title?: string;
   meta?: string;
@@ -143,6 +359,9 @@ export interface ResolvedPropCardStyle {
   layout: PropCardLayout;
   material: PropCardMaterial;
   edge: PropCardEdge;
+  skin?: PropCardSkin;
+  mount: PropCardMount;
+  tone: PropCardTone;
   accent: string;
   stampStyle: PropCardStampStyle;
   barcode: string;
@@ -152,6 +371,55 @@ const LAYOUT_SET = new Set<string>(PROP_CARD_LAYOUTS);
 const MATERIAL_SET = new Set<string>(PROP_CARD_MATERIALS);
 const EDGE_SET = new Set<string>(PROP_CARD_EDGES);
 const STAMP_STYLE_SET = new Set<string>(PROP_CARD_STAMP_STYLES);
+const SKIN_SET = new Set<string>(PROP_CARD_SKINS);
+const MOUNT_SET = new Set<string>(PROP_CARD_MOUNTS);
+const TONE_SET = new Set<string>(PROP_CARD_TONES);
+
+const SKIN_FALLBACK_LM: Record<
+  PropCardSkin,
+  { layout: PropCardLayout; material: PropCardMaterial; edge: PropCardEdge; accent: string; stampStyle: PropCardStampStyle }
+> = {
+  m_phone: { layout: 'terminal', material: 'glass', edge: 'plain', accent: '#3b82f6', stampStyle: 'round' },
+  m_vinyl: { layout: 'frame', material: 'dark', edge: 'plain', accent: '#f59e0b', stampStyle: 'round' },
+  m_acrylic: { layout: 'frame', material: 'glass', edge: 'plain', accent: '#6366f1', stampStyle: 'round' },
+  m_binder: { layout: 'record', material: 'grid', edge: 'punched', accent: '#f59e0b', stampStyle: 'rect' },
+  m_polaroid: { layout: 'frame', material: 'clean', edge: 'taped', accent: '#0f766e', stampStyle: 'round' },
+  m_receipt: { layout: 'record', material: 'clean', edge: 'serrated', accent: '#0f766e', stampStyle: 'round' },
+  m_ticket: { layout: 'record', material: 'aged', edge: 'notched', accent: '#b45309', stampStyle: 'postmark' },
+  m_film: { layout: 'frame', material: 'dark', edge: 'film', accent: '#f59e0b', stampStyle: 'rect' },
+  m_magazine: { layout: 'excerpt', material: 'clean', edge: 'plain', accent: '#e11d48', stampStyle: 'rect' },
+  m_window: { layout: 'terminal', material: 'clean', edge: 'bezel', accent: '#2563eb', stampStyle: 'round' },
+  a_lantern: { layout: 'frame', material: 'lacquer', edge: 'plain', accent: '#d9a441', stampStyle: 'square' },
+  a_zouzhe: { layout: 'record', material: 'parchment', edge: 'double', accent: '#a83228', stampStyle: 'square' },
+  a_fanstand: { layout: 'frame', material: 'silk', edge: 'plain', accent: '#c59750', stampStyle: 'square' },
+  a_jade: { layout: 'split', material: 'silk', edge: 'plain', accent: '#2e6b6e', stampStyle: 'square' },
+  a_scroll: { layout: 'frame', material: 'silk', edge: 'scroll', accent: '#2e6b6e', stampStyle: 'square' },
+  a_book: { layout: 'record', material: 'aged', edge: 'stitched', accent: '#8b4513', stampStyle: 'square' },
+  a_lacquer: { layout: 'frame', material: 'lacquer', edge: 'double', accent: '#d4a853', stampStyle: 'square' },
+  a_letter: { layout: 'excerpt', material: 'parchment', edge: 'double', accent: '#b52b27', stampStyle: 'square' },
+  a_porcelain: { layout: 'frame', material: 'silk', edge: 'double', accent: '#1d4a8e', stampStyle: 'square' },
+  a_bamboo: { layout: 'excerpt', material: 'aged', edge: 'scroll', accent: '#7d6130', stampStyle: 'square' },
+  f_arch: { layout: 'frame', material: 'lacquer', edge: 'double', accent: '#c9a252', stampStyle: 'postmark' },
+  f_envelope: { layout: 'excerpt', material: 'parchment', edge: 'double', accent: '#9e2624', stampStyle: 'postmark' },
+  f_tarot: { layout: 'frame', material: 'dark', edge: 'double', accent: '#d4af5e', stampStyle: 'postmark' },
+  f_stamp: { layout: 'frame', material: 'aged', edge: 'serrated', accent: '#8b3a2b', stampStyle: 'postmark' },
+  f_velvet: { layout: 'frame', material: 'lacquer', edge: 'plain', accent: '#d7af62', stampStyle: 'postmark' },
+  f_specimen: { layout: 'record', material: 'aged', edge: 'plain', accent: '#4d6b47', stampStyle: 'postmark' },
+  f_brass: { layout: 'record', material: 'lacquer', edge: 'plain', accent: '#c69c52', stampStyle: 'rect' },
+  f_news: { layout: 'excerpt', material: 'aged', edge: 'taped', accent: '#57534e', stampStyle: 'postmark' },
+  f_bounty: { layout: 'record', material: 'kraft', edge: 'punched', accent: '#9e2220', stampStyle: 'rect' },
+  f_alchemy: { layout: 'frame', material: 'dark', edge: 'plain', accent: '#d9b466', stampStyle: 'postmark' },
+  s_hud: { layout: 'frame', material: 'dark', edge: 'bezel', accent: '#22d3ee', stampStyle: 'rect' },
+  s_blueprint: { layout: 'record', material: 'grid', edge: 'punched', accent: '#38bdf8', stampStyle: 'rect' },
+  s_chip: { layout: 'record', material: 'dark', edge: 'bezel', accent: '#a855f7', stampStyle: 'rect' },
+  s_crt: { layout: 'terminal', material: 'dark', edge: 'bezel', accent: '#4ade80', stampStyle: 'rect' },
+  s_lab: { layout: 'frame', material: 'glass', edge: 'plain', accent: '#0284c7', stampStyle: 'rect' },
+  s_badge: { layout: 'split', material: 'dark', edge: 'punched', accent: '#f43f5e', stampStyle: 'rect' },
+  s_hazard: { layout: 'record', material: 'kraft', edge: 'plain', accent: '#eab308', stampStyle: 'rect' },
+  s_neon: { layout: 'frame', material: 'dark', edge: 'film', accent: '#ff2e93', stampStyle: 'rect' },
+  s_md: { layout: 'frame', material: 'clean', edge: 'plain', accent: '#0284c7', stampStyle: 'rect' },
+  s_bio: { layout: 'frame', material: 'glass', edge: 'bezel', accent: '#14967f', stampStyle: 'rect' },
+};
 
 const SAFE_HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 
@@ -257,18 +525,47 @@ export function normalizePropCard(raw: unknown): PropCardMeta | null {
 
   if (!title && !meta && !rows.length && !body && !stamp) return null;
 
-  const layout = normalizeLayoutValue(o.layout ?? o.type, rows.length > 0, Boolean(body));
-  const material = normalizeMaterialValue(o.material ?? o.surface, layout);
+  const skinStr = typeof o.skin === 'string' ? o.skin.trim().toLowerCase() : '';
+  const skin: PropCardSkin | undefined = SKIN_SET.has(skinStr) ? (skinStr as PropCardSkin) : undefined;
+  const skinFallback = skin ? SKIN_FALLBACK_LM[skin] : null;
+  const isAncientSkin = skin ? propSkinEra(skin) === 'ancient' : false;
+
+  const hasRawLayout = typeof (o.layout ?? o.type) === 'string' && String(o.layout ?? o.type).trim().length > 0;
+  const hasRawMaterial = typeof (o.material ?? o.surface) === 'string' && String(o.material ?? o.surface).trim().length > 0;
+  const layout =
+    !hasRawLayout && skinFallback
+      ? skinFallback.layout
+      : normalizeLayoutValue(o.layout ?? o.type, rows.length > 0, Boolean(body));
+  const material =
+    !hasRawMaterial && skinFallback
+      ? skinFallback.material
+      : normalizeMaterialValue(o.material ?? o.surface, layout);
 
   const edgeStr = typeof o.edge === 'string' ? o.edge.trim().toLowerCase() : '';
-  let edge: PropCardEdge | undefined = EDGE_SET.has(edgeStr) ? (edgeStr as PropCardEdge) : undefined;
+  let edge: PropCardEdge | undefined = EDGE_SET.has(edgeStr)
+    ? (edgeStr as PropCardEdge)
+    : skinFallback?.edge;
   // 跨时代边饰防穿越护栏：古风宣纸/漆匣/素绢只允许古韵装帧边饰；纸质单据禁出监控准星 bezel
-  if (ANCIENT_ONLY_MATERIALS.has(material) && edge && !ANCIENT_SAFE_EDGES.has(edge)) {
+  if ((ANCIENT_ONLY_MATERIALS.has(material) || isAncientSkin) && edge && !ANCIENT_SAFE_EDGES.has(edge)) {
     edge = material === 'silk' ? 'scroll' : 'double';
   }
   if (layout === 'record' && material !== 'dark' && material !== 'glass' && edge === 'bezel') {
     edge = ANCIENT_ONLY_MATERIALS.has(material) ? 'double' : undefined;
   }
+
+  // 乐高边角附件解析与防穿越护栏（古风皮肤禁搭回形针/胶带/图钉，非基础纸品外壳不强贴附件）
+  const mountStr = typeof o.mount === 'string' ? o.mount.trim().toLowerCase() : '';
+  let mount: PropCardMount | undefined = MOUNT_SET.has(mountStr) ? (mountStr as PropCardMount) : undefined;
+  if (mount && (isAncientSkin || (skin && !PROP_MOUNT_CAPABLE_SKINS.has(skin)))) {
+    mount = undefined;
+  }
+  if (mount && skin && propSkinEra(skin) === 'fantasy' && mount === 'clip' && skin !== 'f_news') {
+    mount = 'pin';
+  }
+
+  const toneStr = typeof o.tone === 'string' ? o.tone.trim().toLowerCase() : '';
+  const tone: PropCardTone | undefined =
+    TONE_SET.has(toneStr) && toneStr !== 'default' ? (toneStr as PropCardTone) : undefined;
 
   const stampStyleStr = typeof o.stampStyle === 'string' ? o.stampStyle.trim().toLowerCase() : '';
   const stampStyle = STAMP_STYLE_SET.has(stampStyleStr)
@@ -284,11 +581,14 @@ export function normalizePropCard(raw: unknown): PropCardMeta | null {
     if (Number.isInteger(idx) && idx >= 0 && idx < rows.length) highlight = idx;
   }
 
-  // 古风宣纸/漆匣/素绢自动忽略条形码，防小模型意外串联穿越
-  const barcode = ANCIENT_ONLY_MATERIALS.has(material) ? '' : barcodeRaw;
+  // 古风宣纸/漆匣/素绢或古风专属外壳自动忽略条形码，防小模型意外串联穿越
+  const barcode = ANCIENT_ONLY_MATERIALS.has(material) || isAncientSkin ? '' : barcodeRaw;
 
   const out: PropCardMeta = { layout, material };
+  if (skin) out.skin = skin;
   if (edge) out.edge = edge;
+  if (mount) out.mount = mount;
+  if (tone) out.tone = tone;
   if (accent) out.accent = accent;
   if (title) out.title = title;
   if (meta) out.meta = meta;
@@ -301,13 +601,16 @@ export function normalizePropCard(raw: unknown): PropCardMeta | null {
   return out;
 }
 
-/** 按版式与材质补全缺省的边饰、强调色、印章风格，保证轻量模型少填字段照样呈现高定细节。 */
+/** 按版式与材质补全缺省的边饰、强调色、印章风格与乐高配件，保证轻量模型少填字段照样呈现高定细节。 */
 export function resolvePropCardStyle(prop: PropCardMeta): ResolvedPropCardStyle {
+  const skin = prop.skin && SKIN_SET.has(prop.skin) ? prop.skin : undefined;
+  const skinFallback = skin ? SKIN_FALLBACK_LM[skin] : null;
+  const isAncientSkin = skin ? propSkinEra(skin) === 'ancient' : false;
   const layout = prop.layout;
   const material = prop.material;
 
-  let edge: PropCardEdge = prop.edge ?? 'plain';
-  if (!prop.edge) {
+  let edge: PropCardEdge = prop.edge ?? skinFallback?.edge ?? 'plain';
+  if (!prop.edge && !skinFallback) {
     if (material === 'silk') edge = layout === 'split' ? 'plain' : 'scroll';
     else if (material === 'lacquer') edge = 'double';
     else if (material === 'parchment') edge = layout === 'record' ? 'stitched' : 'double';
@@ -317,21 +620,32 @@ export function resolvePropCardStyle(prop: PropCardMeta): ResolvedPropCardStyle 
     else edge = 'plain';
   }
 
-  let stampStyle: PropCardStampStyle = prop.stampStyle ?? 'round';
-  if (!prop.stampStyle) {
+  let stampStyle: PropCardStampStyle = prop.stampStyle ?? skinFallback?.stampStyle ?? 'round';
+  if (!prop.stampStyle && !skinFallback) {
     if (ANCIENT_ONLY_MATERIALS.has(material)) stampStyle = 'square';
     else if (material === 'kraft' || material === 'dark' || layout === 'split') stampStyle = 'rect';
     else if (material === 'aged' && layout === 'excerpt') stampStyle = 'postmark';
     else stampStyle = 'round';
   }
 
+  let mount: PropCardMount = prop.mount ?? 'none';
+  if (!prop.mount && skin) {
+    if (skin === 'm_polaroid') mount = 'tape';
+    else if (skin === 'f_bounty') mount = 'pin';
+  }
+  if (isAncientSkin || (skin && !PROP_MOUNT_CAPABLE_SKINS.has(skin))) {
+    mount = 'none';
+  }
+
+  const tone: PropCardTone = prop.tone && TONE_SET.has(prop.tone) ? prop.tone : 'default';
+
   const accent =
     prop.accent && SAFE_HEX_COLOR_RE.test(prop.accent)
       ? prop.accent
-      : DEFAULT_ACCENT_BY_MATERIAL[material];
+      : skinFallback?.accent ?? DEFAULT_ACCENT_BY_MATERIAL[material];
 
-  const barcode = ANCIENT_ONLY_MATERIALS.has(material) ? '' : (prop.barcode ?? '');
-  return { layout, material, edge, accent, stampStyle, barcode };
+  const barcode = ANCIENT_ONLY_MATERIALS.has(material) || isAncientSkin ? '' : (prop.barcode ?? '');
+  return { layout, material, edge, ...(skin ? { skin } : {}), mount, tone, accent, stampStyle, barcode };
 }
 
 /** 实体媒介卡摘要标题（用于折叠条与可读提示词头）。 */
@@ -753,6 +1067,7 @@ ${buildPropFramingDirection(opts)}
 
 export interface RecentPropSummary {
   title: string;
+  skin?: PropCardSkin;
   layout: PropCardLayout;
   material: PropCardMaterial;
   edge: PropCardEdge;
@@ -760,1188 +1075,6 @@ export interface RecentPropSummary {
 
 export type PropEraContext = 'ancient' | 'modern' | 'fantasy' | 'scifi' | 'universal';
 export type PropStylePoolChoice = 'auto' | 'modern' | 'ancient' | 'fantasy' | 'scifi' | 'all';
-
-export interface PropStylePresetDef {
-  id: string;
-  era: PropEraContext;
-  /** scenic = 风景/留影/器物主角画幅；artifact = 单据/书信/清册/分栏信物/光屏 */
-  role: 'scenic' | 'artifact';
-  label: string;
-  layout: PropCardLayout;
-  material: PropCardMaterial;
-  edge: PropCardEdge;
-  accent: string;
-  /** 前端 0-token 安全皮肤微调：同气质高级色板池（每次抽签随机微换，绝不撞色穿越）。 */
-  accentPool?: readonly string[];
-  stampStyle?: PropCardStampStyle;
-  /** 可选同年代安全印章形态池（有印章时在安全范围内微变化）。 */
-  stampStylePool?: readonly PropCardStampStyle[];
-  /** 建议是否盖章：false 时默认清爽留白不强塞印章 */
-  suggestStamp: boolean;
-  /** 为 true 时在保留印章与清爽留白间 50/50 微随机，减少视觉重复。 */
-  optionalStampToggle?: boolean;
-  /** 建议配图横竖构图 */
-  orientation: Orientation;
-  /** 简短贴合场景说明（给模型 1 秒决策用） */
-  fit: string;
-  /** 给模型直接照抄的外壳模板 */
-  propTemplate: Record<string, unknown>;
-  /** 写 tag 副 API 示例画面词 */
-  sampleTag: string;
-  sampleNl: string;
-}
-
-const PROP_STYLE_PRESETS: readonly PropStylePresetDef[] = [
-  /* ============ 一、现代都市高定签筒（10 套 · 10 组唯一指纹 + 安全雅色/印章微调） ============ */
-  {
-    id: 'modern_film_scenic',
-    era: 'modern',
-    role: 'scenic',
-    label: '宽银幕电影胶片风景卡',
-    layout: 'frame',
-    material: 'dark',
-    edge: 'film',
-    accent: '#e2b872',
-    accentPool: ['#e2b872', '#64c2b8', '#cbd5e1', '#e59a63'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '街景夜色、雨巷车窗、夕阳海边、校园林荫、氛围空镜或静态场景定格（图为主角，底边仅留简短时间地点与一句氛围短注，不盖章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'dark',
-      edge: 'film',
-      accent: '#e2b872',
-      title: '景致或瞬间短题',
-      meta: '日期 · 地点',
-      body: '一句克制的氛围题注',
-    },
-    sampleTag: 'no humans, scenery, wide shot, rain-slicked city street at dusk, warm streetlights reflecting on wet asphalt, cinematic lighting',
-    sampleNl: 'Cinematic wide horizontal still of a quiet rain-slicked street at dusk with warm glowing streetlamps.',
-  },
-  {
-    id: 'modern_polaroid_frame',
-    era: 'modern',
-    role: 'scenic',
-    label: '胶带拍立得生活留影',
-    layout: 'frame',
-    material: 'clean',
-    edge: 'taped',
-    accent: '#0f766e',
-    accentPool: ['#0f766e', '#3b6e8c', '#b45348', '#5c6f52'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '夜宵美食、桌面小物、窗台花景、咖啡甜点或日常留影（厚白拍立得留白，仅留短题与一句轻注，不盖公章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'clean',
-      edge: 'taped',
-      accent: '#0f766e',
-      title: '日常留影短题',
-      meta: '日期 · 场所',
-      body: '一句轻盈的生活短注',
-    },
-    sampleTag: 'no humans, still life, close-up, warm ramen bowl and glass of milk on wooden kitchen table, soft evening lamp light',
-    sampleNl: 'Horizontal close-up of a steaming bowl of noodles and a glass of warm milk on a cozy wooden table.',
-  },
-  {
-    id: 'modern_postcard_frame',
-    era: 'modern',
-    role: 'scenic',
-    label: '复古邮戳风景明信片',
-    layout: 'frame',
-    material: 'aged',
-    edge: 'plain',
-    accent: '#8b4513',
-    accentPool: ['#8b4513', '#2f5d50', '#2c4c6e', '#9e3b33'],
-    stampStyle: 'postmark',
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '旅行远景、老街旧巷、车站月台、公园落叶或怀旧一瞥（暖纸画幅 + 极淡邮戳）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'aged',
-      edge: 'plain',
-      accent: '#8b4513',
-      title: '风物明信片标题',
-      meta: '日期 · 城市/地标',
-      body: '一句简短风物寄语',
-      stamp: '地名邮戳',
-      stampStyle: 'postmark',
-    },
-    sampleTag: 'no humans, scenery, sunlit autumn avenue lined with plane trees, golden leaves scattered on stone walkway',
-    sampleNl: 'Warm horizontal postcard view of a sunlit autumn avenue lined with golden plane trees.',
-  },
-  {
-    id: 'modern_cctv_frame',
-    era: 'modern',
-    role: 'scenic',
-    label: '暗黑监控 / 镜头取景帧',
-    layout: 'frame',
-    material: 'dark',
-    edge: 'bezel',
-    accent: '#38bdf8',
-    accentPool: ['#38bdf8', '#22d3ee', '#f59e0b', '#34d399'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '走廊监控、街角夜拍、行车记录、悬疑现场或相机取景器定格（左上带 REC 时间码，不盖章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'dark',
-      edge: 'bezel',
-      accent: '#38bdf8',
-      title: '机位名称',
-      meta: 'CAM-01 · 时刻',
-      body: '一句冷峻的现场记录',
-    },
-    sampleTag: 'no humans, scenery, dim underground parking corridor, fluorescent overhead lights, wet concrete floor, cctv angle',
-    sampleNl: 'Wide horizontal surveillance-style view of a dim underground corridor under cool fluorescent lights.',
-  },
-  {
-    id: 'modern_thermal_receipt',
-    era: 'modern',
-    role: 'artifact',
-    label: '锯齿热敏小票 / 凭条',
-    layout: 'record',
-    material: 'clean',
-    edge: 'serrated',
-    accent: '#0f766e',
-    accentPool: ['#0f766e', '#1d4ed8', '#334155', '#b45309'],
-    stampStyle: 'round',
-    stampStylePool: ['round', 'rect'],
-    suggestStamp: false,
-    optionalStampToggle: true,
-    orientation: 'portrait',
-    fit: '便利店/餐厅小票、校园刷卡回执、挂号缴费单（优先拍实物商品/器物与凭条同框，可配真实单号条码）',
-    propTemplate: {
-      layout: 'record',
-      material: 'clean',
-      edge: 'serrated',
-      accent: '#0f766e',
-      title: '商户或机构抬头',
-      meta: '单号 · 时间',
-      rows: [
-        ['项目一', '明细'],
-        ['合计/关键项', '数值'],
-      ],
-      highlight: 1,
-      barcode: '20260418-01',
-    },
-    sampleTag: 'no humans, still life, close-up, bottled cold drink and pastry beside printed thermal receipt on counter',
-    sampleNl: 'Vertical close-up of a bottled drink and pastry resting beside a printed paper receipt on a shop counter.',
-  },
-  {
-    id: 'modern_punched_sheet',
-    era: 'modern',
-    role: 'artifact',
-    label: '活页打孔试卷 / 手稿卡',
-    layout: 'record',
-    material: 'grid',
-    edge: 'punched',
-    accent: '#2563eb',
-    accentPool: ['#2563eb', '#0f766e', '#be123c', '#4338ca'],
-    stampStyle: 'rect',
-    stampStylePool: ['rect', 'round'],
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '试卷、素描手稿、课堂笔记、实验报告或学习清单（顶部打孔耳标 + 方格纸，现代斜章或无章）',
-    propTemplate: {
-      layout: 'record',
-      material: 'grid',
-      edge: 'punched',
-      accent: '#2563eb',
-      title: '试卷或手稿标题',
-      meta: '科目/页码',
-      rows: [
-        ['项一', '内容'],
-        ['项二', '内容'],
-      ],
-      highlight: 0,
-      stamp: '已阅',
-      stampStyle: 'rect',
-    },
-    sampleTag: 'no humans, still life, close-up, open sketchbook and graphite pencils beside graded test paper on wooden desk',
-    sampleNl: 'Horizontal close-up of an open sketchbook with pencil drawings and graphite pencils on a warm desk.',
-  },
-  {
-    id: 'modern_ticket_stub',
-    era: 'modern',
-    role: 'artifact',
-    label: '检票缺口票根',
-    layout: 'record',
-    material: 'aged',
-    edge: 'notched',
-    accent: '#b45309',
-    accentPool: ['#b45309', '#9f1239', '#1e40af', '#166534'],
-    stampStyle: 'postmark',
-    stampStylePool: ['postmark', 'rect'],
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '车票、电影票、演出入场券、展览门票或登机牌（左右半圆检票缺口 + 票号条码）',
-    propTemplate: {
-      layout: 'record',
-      material: 'aged',
-      edge: 'notched',
-      accent: '#b45309',
-      title: '票券名称',
-      meta: '场次/班次 · 日期',
-      rows: [
-        ['座次/区间', '信息'],
-        ['票面备注', '内容'],
-      ],
-      highlight: 0,
-      stamp: '已检票',
-      stampStyle: 'postmark',
-      barcode: 'TK-0418-09',
-    },
-    sampleTag: 'no humans, still life, close-up, two printed cinema tickets beside warm coffee cup on wooden table',
-    sampleNl: 'Horizontal close-up of two printed admission tickets resting beside a warm cup on a wooden table.',
-  },
-  {
-    id: 'modern_kraft_split',
-    era: 'modern',
-    role: 'artifact',
-    label: '牛皮纸竖图分栏物证 / 证件卡',
-    layout: 'split',
-    material: 'kraft',
-    edge: 'punched',
-    accent: '#991b1b',
-    accentPool: ['#991b1b', '#7c2d12', '#1e3a5f', '#365314'],
-    stampStyle: 'rect',
-    stampStylePool: ['rect', 'round'],
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'portrait',
-    fit: '随身小物特写、工作证/学生证、钥匙扣/饰品、物证登记（左列**必配竖图**，右列仅 2～4 条简明短目）',
-    propTemplate: {
-      layout: 'split',
-      material: 'kraft',
-      edge: 'punched',
-      accent: '#991b1b',
-      title: '物证或证件抬头',
-      meta: '编号',
-      rows: [
-        ['物件', '简述'],
-        ['特征', '细节'],
-        ['状态', '说明'],
-      ],
-      highlight: 0,
-      stamp: '登记归档',
-      stampStyle: 'rect',
-    },
-    sampleTag: 'no humans, still life, vertical close-up, student id badge and silver keychain resting on kraft folder, daylight',
-    sampleNl: 'Vertical close-up of a lanyard badge and small metallic keychain resting on a brown kraft dossier.',
-  },
-  {
-    id: 'modern_clipping_excerpt',
-    era: 'modern',
-    role: 'artifact',
-    label: '胶带剪报 / 便签摘录',
-    layout: 'excerpt',
-    material: 'aged',
-    edge: 'taped',
-    accent: '#7c2d12',
-    accentPool: ['#7c2d12', '#334155', '#1d4ed8', '#0f766e'],
-    stampStyle: 'postmark',
-    suggestStamp: false,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '手写便签、报刊报道、书页摘录、日记片段或公告张贴（双线报头 + 左侧细竖引线）',
-    propTemplate: {
-      layout: 'excerpt',
-      material: 'aged',
-      edge: 'taped',
-      accent: '#7c2d12',
-      title: '便签或报道标题',
-      body: '一至三句精炼摘录文字',
-      meta: '出处 · 日期',
-    },
-    sampleTag: 'no humans, still life, close-up, handwritten sticky note and fountain pen beside folded newspaper on desk',
-    sampleNl: 'Horizontal close-up of a handwritten note beside a pen and folded newspaper on a desk.',
-  },
-  {
-    id: 'modern_glass_terminal',
-    era: 'modern',
-    role: 'artifact',
-    label: '清爽现代光屏 / 通讯便签',
-    layout: 'terminal',
-    material: 'glass',
-    edge: 'plain',
-    accent: '#0284c7',
-    accentPool: ['#0284c7', '#4f46e5', '#0d9488', '#e11d48'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '手机聊天附图、备忘录、电子订单、天气/日程或通知截屏（清爽毛玻璃光屏，无印章）',
-    propTemplate: {
-      layout: 'terminal',
-      material: 'glass',
-      edge: 'plain',
-      accent: '#0284c7',
-      title: '发件人或应用名',
-      meta: '时刻',
-      body: '一两句屏幕消息或备忘内容',
-    },
-    sampleTag: 'no humans, still life, close-up, smartphone resting on café table beside glass of iced water, soft window light',
-    sampleNl: 'Horizontal close-up of a modern smartphone resting on a clean table by sunlit window.',
-  },
-
-  /* ============ 二、古代东方高定签筒（10 套 = 5 风景器物画幅 + 5 文书清册分栏 · 10 组唯一指纹） ============ */
-  {
-    id: 'ancient_silk_scroll',
-    era: 'ancient',
-    role: 'scenic',
-    label: '月白天青素绢卷轴画幅',
-    layout: 'frame',
-    material: 'silk',
-    edge: 'scroll',
-    accent: '#2e6b6e',
-    accentPool: ['#2e6b6e', '#365573', '#497255', '#6e5a78'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '山河风雪、城楼暮色、庭院花木、茶盏香囊或雅致空镜留影（上下细檀木卷轴，画面为主角，仅留一行雅致题跋，不盖大章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'silk',
-      edge: 'scroll',
-      accent: '#2e6b6e',
-      title: '风物画题',
-      meta: '节气/时辰 · 地名',
-      body: '一句简净清雅的景致题跋',
-    },
-    sampleTag: 'no humans, scenery, wide shot, ancient chinese courtyard pavilion in light snow, warm paper lanterns glowing at dusk, ink wash atmosphere',
-    sampleNl: 'Wide horizontal atmospheric view of an ancient Chinese courtyard pavilion at twilight with glowing warm lanterns.',
-  },
-  {
-    id: 'ancient_lacquer_frame',
-    era: 'ancient',
-    role: 'scenic',
-    label: '玄黑鎏金漆匣器物卡',
-    layout: 'frame',
-    material: 'lacquer',
-    edge: 'double',
-    accent: '#d4a853',
-    accentPool: ['#d4a853', '#c88d55', '#d9b978', '#b8864b'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '金丝楠木匣、玉佩金钗、古剑兵器、药盒食盒、奇珍密器或烛下器物特写（深檀墨底鎏金细线，高级贵气，不盖红章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'lacquer',
-      edge: 'double',
-      accent: '#d4a853',
-      title: '器物珍匣名目',
-      meta: '纪年/出处',
-      body: '一两句简明器物形制或来历题注',
-    },
-    sampleTag: 'no humans, still life, close-up, carved chinese wooden lacquer box holding jade pendant and silk tassel on dark antique table, warm candlelight',
-    sampleNl: 'Horizontal close-up of a finely carved dark wooden lacquer box holding a jade pendant under warm candlelight.',
-  },
-  {
-    id: 'ancient_xuan_poem_frame',
-    era: 'ancient',
-    role: 'scenic',
-    label: '留白宣纸题画诗笺',
-    layout: 'frame',
-    material: 'parchment',
-    edge: 'plain',
-    accent: '#8c3b2b',
-    accentPool: ['#8c3b2b', '#4d5d53', '#6b4c35', '#2d4d6e'],
-    stampStyle: 'square',
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '塞外孤烟、长街灯市、案头茶果、雨夜轩窗或风物小景（素净留白宣纸无双框，清爽透气）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'parchment',
-      edge: 'plain',
-      accent: '#8c3b2b',
-      title: '景物小题',
-      meta: '时令 · 地点',
-      body: '一句留白风物小注',
-    },
-    sampleTag: 'no humans, scenery, wide shot, chinese stone bridge over misty river at dawn, willow branches, soft golden sunrise',
-    sampleNl: 'Serene horizontal view of a misty ancient stone bridge and weeping willows at golden dawn.',
-  },
-  {
-    id: 'ancient_aged_scroll',
-    era: 'ancient',
-    role: 'scenic',
-    label: '泛黄旧绢古画立轴',
-    layout: 'frame',
-    material: 'aged',
-    edge: 'scroll',
-    accent: '#8b4513',
-    accentPool: ['#8b4513', '#6d4c2f', '#9e352a', '#556147'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '古刹残阳、边塞大漠、古道驿站、传世古玩、旧舆图或沧桑风物留影（暖古旧绢本配檀木轴杆，温润厚重）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'aged',
-      edge: 'scroll',
-      accent: '#8b4513',
-      title: '古画风物题名',
-      meta: '纪年 · 处所',
-      body: '一句简净沉郁的风物题注',
-    },
-    sampleTag: 'no humans, scenery, wide shot, ancient chinese frontier watchtower at sunset, desert wind and warm golden clouds',
-    sampleNl: 'Wide horizontal atmospheric view of an ancient stone frontier watchtower under warm sunset clouds.',
-  },
-  {
-    id: 'ancient_silk_double_frame',
-    era: 'ancient',
-    role: 'scenic',
-    label: '月白锦边雅集画框',
-    layout: 'frame',
-    material: 'silk',
-    edge: 'double',
-    accent: '#365573',
-    accentPool: ['#365573', '#2e6b6e', '#8c5664', '#4b7355'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '茶席点心、瓶插花枝、铜炉熏香、绣屏折扇、宫廷食盒或窗畔风雅留影（天青素绢配细双线角纹，雅致清透）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'silk',
-      edge: 'double',
-      accent: '#365573',
-      title: '风雅小物题名',
-      meta: '节令 · 堂轩',
-      body: '一句淡雅清丽的器物或花影短注',
-    },
-    sampleTag: 'no humans, still life, close-up, celadon porcelain teapot and plum blossom branch in ceramic vase on sunlit wooden table',
-    sampleNl: 'Horizontal close-up of a pale celadon porcelain teapot beside a blooming plum branch on a sunlit table.',
-  },
-  {
-    id: 'ancient_stitched_record',
-    era: 'ancient',
-    role: 'artifact',
-    label: '古籍线装清册',
-    layout: 'record',
-    material: 'aged',
-    edge: 'stitched',
-    accent: '#8b4513',
-    accentPool: ['#8b4513', '#a63429', '#2d4d6e', '#45524e'],
-    stampStyle: 'square',
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '医案药方、关牒账册、名录清册或礼单（右侧古籍四孔线装针脚 + 泛黄旧麻纸，区别于普通宣纸）',
-    propTemplate: {
-      layout: 'record',
-      material: 'aged',
-      edge: 'stitched',
-      accent: '#8b4513',
-      title: '清册名目',
-      meta: '纪年/卷次',
-      rows: [
-        ['款目一', '详记'],
-        ['款目二', '详记'],
-      ],
-      highlight: 0,
-      stamp: '已勘',
-      stampStyle: 'square',
-    },
-    sampleTag: 'no humans, still life, close-up, thread-bound antique chinese herbal book beside ceramic medicine bowl and dried herbs on wooden table',
-    sampleNl: 'Horizontal close-up of an open thread-bound ancient Chinese ledger beside dried herbs and a ceramic bowl.',
-  },
-  {
-    id: 'ancient_parchment_excerpt',
-    era: 'ancient',
-    role: 'artifact',
-    label: '宣纸双线书信 / 战报摘录',
-    layout: 'excerpt',
-    material: 'parchment',
-    edge: 'double',
-    accent: '#a63429',
-    accentPool: ['#a63429', '#8c4a27', '#2c4c6e', '#3d5a4c'],
-    stampStyle: 'square',
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '家书密信、诏书捷报、榜文告示或诗词手札（双线报头 + 左侧朱丝细竖线 + 底栏同行朱砂方印）',
-    propTemplate: {
-      layout: 'excerpt',
-      material: 'parchment',
-      edge: 'double',
-      accent: '#a63429',
-      title: '文书或书信标题',
-      body: '一至三句信笺或告示正文摘录',
-      meta: '纪年 · 落款',
-      stamp: '朱砂方印',
-      stampStyle: 'square',
-    },
-    sampleTag: 'no humans, still life, close-up, unfolded chinese calligraphy letter with wax seal and inkstone on antique wood desk',
-    sampleNl: 'Horizontal close-up of a folded Chinese calligraphy letter beside an inkstone on an antique desk.',
-  },
-  {
-    id: 'ancient_stitched_excerpt',
-    era: 'ancient',
-    role: 'artifact',
-    label: '线装手札 / 游记诗文摘录',
-    layout: 'excerpt',
-    material: 'parchment',
-    edge: 'stitched',
-    accent: '#2d4d6e',
-    accentPool: ['#2d4d6e', '#a63429', '#4f5d52', '#7c4a27'],
-    stampStyle: 'square',
-    suggestStamp: false,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '私人日记、游记抄本、古籍医书段落、诗词手记或秘闻残页（左侧细竖引线 + 右侧古籍线装针脚）',
-    propTemplate: {
-      layout: 'excerpt',
-      material: 'parchment',
-      edge: 'stitched',
-      accent: '#2d4d6e',
-      title: '手札卷目',
-      body: '一至三句古籍抄本或私记摘录',
-      meta: '卷次 · 抄录时日',
-    },
-    sampleTag: 'no humans, still life, close-up, open chinese woodblock-printed antique book beside brass paperweight and brush on desk',
-    sampleNl: 'Horizontal close-up of an open antique Chinese bound journal beside a brush and brass paperweight.',
-  },
-  {
-    id: 'ancient_silk_split',
-    era: 'ancient',
-    role: 'artifact',
-    label: '天青素绢竖图信物分栏笺',
-    layout: 'split',
-    material: 'silk',
-    edge: 'plain',
-    accent: '#2e6b6e',
-    accentPool: ['#2e6b6e', '#3a5a78', '#7d4f5f', '#4e6f56'],
-    stampStyle: 'square',
-    suggestStamp: false,
-    orientation: 'portrait',
-    fit: '随身腰牌、发簪香囊、手捧茶盏、竖幅门贴告示或人物信物特写（左列**必配竖图**，右列仅 2～4 条简明短目）',
-    propTemplate: {
-      layout: 'split',
-      material: 'silk',
-      edge: 'plain',
-      accent: '#2e6b6e',
-      title: '信物名录',
-      meta: '出处',
-      rows: [
-        ['形制', '简述'],
-        ['纹饰', '细节'],
-        ['归属', '说明'],
-      ],
-      highlight: 0,
-    },
-    sampleTag: 'no humans, still life, vertical close-up, embroidered chinese silk sachet and carved jade hairpin on celadon cloth, soft daylight',
-    sampleNl: 'Vertical close-up of an embroidered silk sachet and carved jade hairpin resting on pale celadon fabric.',
-  },
-  {
-    id: 'ancient_lacquer_split',
-    era: 'ancient',
-    role: 'artifact',
-    label: '玄墨鎏金珍品竖图分栏卡',
-    layout: 'split',
-    material: 'lacquer',
-    edge: 'double',
-    accent: '#d4a853',
-    accentPool: ['#d4a853', '#cfa062', '#d7b87c', '#b98b4e'],
-    suggestStamp: false,
-    orientation: 'portrait',
-    fit: '佩剑刀镡、虎符令牌、印信玉玺、密信暗器等立式珍物档案（深底烫金，左列**必配竖图**，右列 2～4 条短目）',
-    propTemplate: {
-      layout: 'split',
-      material: 'lacquer',
-      edge: 'double',
-      accent: '#d4a853',
-      title: '珍品秘录',
-      meta: '品阶/源流',
-      rows: [
-        ['器名', '简述'],
-        ['质地', '细节'],
-        ['注记', '要旨'],
-      ],
-      highlight: 0,
-    },
-    sampleTag: 'no humans, still life, vertical close-up, ornate bronze chinese waist token with crimson silk cord on dark lacquered wood',
-    sampleNl: 'Vertical close-up of an ornate bronze Chinese waist token with a crimson tassel resting on dark lacquered wood.',
-  },
-
-  /* ============ 三、西幻 / 民国复古高定签筒（10 套 = 5 风景器物画幅 + 5 文书票证分栏 · 10 组唯一指纹） ============ */
-  {
-    id: 'fantasy_lacquer_relic',
-    era: 'fantasy',
-    role: 'scenic',
-    label: '暗金秘宝 / 奇景画框',
-    layout: 'frame',
-    material: 'lacquer',
-    edge: 'double',
-    accent: '#d4a853',
-    accentPool: ['#d4a853', '#c88d55', '#d9b978', '#b8864b'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '魔药瓶、古老徽章、魔法遗迹、星象仪、城堡风景或奇幻场景定格（暗金画框，极简题注，不盖章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'lacquer',
-      edge: 'double',
-      accent: '#d4a853',
-      title: '奇物或风物名',
-      meta: '纪元 · 地点',
-      body: '一句简短铭文或风物注记',
-    },
-    sampleTag: 'no humans, still life, close-up, glowing glass potion vial and brass astrolabe on dark oak desk, candlelight',
-    sampleNl: 'Horizontal close-up of a glass potion vial and antique brass astrolabe resting on a dark oak desk.',
-  },
-  {
-    id: 'fantasy_aged_postcard',
-    era: 'fantasy',
-    role: 'scenic',
-    label: '复古贴角风物画片',
-    layout: 'frame',
-    material: 'aged',
-    edge: 'taped',
-    accent: '#8b4513',
-    accentPool: ['#8b4513', '#2f5d50', '#2c4c6e', '#9e3b33'],
-    stampStyle: 'postmark',
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '雾都长街、洋行钟楼、圣殿尖顶、森林秘境或旅途留影（做旧纸底 + 胶带贴角）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'aged',
-      edge: 'taped',
-      accent: '#8b4513',
-      title: '旅途留影标题',
-      meta: '年份 · 地名',
-      body: '一句风物题注',
-      stamp: '驿站邮戳',
-      stampStyle: 'postmark',
-    },
-    sampleTag: 'no humans, scenery, wide shot, foggy cobblestone European street with gas streetlamps at twilight',
-    sampleNl: 'Horizontal atmospheric view of a misty cobblestone street lit by warm vintage gas lamps.',
-  },
-  {
-    id: 'fantasy_film_noir',
-    era: 'fantasy',
-    role: 'scenic',
-    label: '复古银盐胶片夜色帧',
-    layout: 'frame',
-    material: 'dark',
-    edge: 'film',
-    accent: '#d4b072',
-    accentPool: ['#d4b072', '#c78250', '#b8c4d4', '#86a697'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '民国雨夜码头、雾都钟楼、歌剧院烛光、古堡长廊或神秘暗调风景空镜（电影银盐齿孔，极简无章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'dark',
-      edge: 'film',
-      accent: '#d4b072',
-      title: '暗夜风物定格',
-      meta: '年份 · 地标',
-      body: '一句富有电影感的氛围短注',
-    },
-    sampleTag: 'no humans, scenery, wide shot, rainy vintage stone bridge under warm gas lamps, gothic towers in distant mist',
-    sampleNl: 'Cinematic wide horizontal still of a rainy vintage stone bridge lit by warm gas streetlamps in mist.',
-  },
-  {
-    id: 'fantasy_silk_botanical',
-    era: 'fantasy',
-    role: 'scenic',
-    label: '圣殿素绢博物画幅',
-    layout: 'frame',
-    material: 'silk',
-    edge: 'scroll',
-    accent: '#2e6b6e',
-    accentPool: ['#2e6b6e', '#365580', '#6e5485', '#497255'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '魔法药草、精灵林地、彩绘花窗、星象图卷、博物手绘或圣堂静景（素绢卷轴装裱，清雅无章）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'silk',
-      edge: 'scroll',
-      accent: '#2e6b6e',
-      title: '博物图鉴或圣景名',
-      meta: '典藏 · 区域',
-      body: '一句典雅的风物或魔植注记',
-    },
-    sampleTag: 'no humans, scenery, wide shot, sunlit cathedral stained glass garden with luminous blue herbs and stone fountain',
-    sampleNl: 'Wide horizontal serene view of a sunlit stone sanctuary garden blooming with rare botanical herbs.',
-  },
-  {
-    id: 'fantasy_parchment_frame',
-    era: 'fantasy',
-    role: 'scenic',
-    label: '羊皮双线旅途留影框',
-    layout: 'frame',
-    material: 'parchment',
-    edge: 'double',
-    accent: '#993322',
-    accentPool: ['#993322', '#7c4a27', '#2c4c6e', '#4c6648'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '航海罗盘、酒馆壁炉、炼金书桌、城堡远景、异域集市或旅途器物留影（古羊皮双线画框）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'parchment',
-      edge: 'double',
-      accent: '#993322',
-      title: '见闻画片标题',
-      meta: '纪年 · 领地',
-      body: '一句手札式风物题注',
-    },
-    sampleTag: 'no humans, still life, close-up, antique brass compass, folded sea chart, and amber lantern on weathered oak desk',
-    sampleNl: 'Horizontal close-up of a brass compass and nautical chart glowing beside an amber lantern on oak wood.',
-  },
-  {
-    id: 'fantasy_stitched_codex',
-    era: 'fantasy',
-    role: 'artifact',
-    label: '典籍线装手札清单',
-    layout: 'record',
-    material: 'parchment',
-    edge: 'stitched',
-    accent: '#8b4513',
-    accentPool: ['#8b4513', '#993322', '#2d4d6e', '#4a5d4e'],
-    suggestStamp: false,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '炼金配方、契约清单、教会档案、悬赏单或船运货单',
-    propTemplate: {
-      layout: 'record',
-      material: 'parchment',
-      edge: 'stitched',
-      accent: '#8b4513',
-      title: '手札或契约抬头',
-      meta: '卷号 · 日期',
-      rows: [
-        ['条目一', '内容'],
-        ['条目二', '内容'],
-      ],
-      highlight: 0,
-    },
-    sampleTag: 'no humans, still life, close-up, open leather-bound grimoire with brass compass and wax seal on wooden desk',
-    sampleNl: 'Horizontal close-up of an open antique parchment journal beside a brass compass and red wax seal.',
-  },
-  {
-    id: 'fantasy_clipping_excerpt',
-    era: 'fantasy',
-    role: 'artifact',
-    label: '旧报剪报 / 封蜡书信摘录',
-    layout: 'excerpt',
-    material: 'aged',
-    edge: 'taped',
-    accent: '#7c2d12',
-    accentPool: ['#7c2d12', '#2c4c6e', '#6b2137', '#3f5a47'],
-    stampStyle: 'postmark',
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '旧日报纸剪报、封蜡私信、通缉令或手抄密报',
-    propTemplate: {
-      layout: 'excerpt',
-      material: 'aged',
-      edge: 'taped',
-      accent: '#7c2d12',
-      title: '报刊或书信标题',
-      body: '一至三句精炼摘录',
-      meta: '年代 · 版次/落款',
-      stamp: '馆藏印',
-      stampStyle: 'postmark',
-    },
-    sampleTag: 'no humans, still life, close-up, vintage newspaper clipping and wax-sealed envelope under warm brass desk lamp',
-    sampleNl: 'Horizontal close-up of a vintage newspaper clipping beside a wax-sealed letter under warm lamplight.',
-  },
-  {
-    id: 'fantasy_notched_ticket',
-    era: 'fantasy',
-    role: 'artifact',
-    label: '蒸汽列车 / 远洋船票根',
-    layout: 'record',
-    material: 'aged',
-    edge: 'notched',
-    accent: '#9a3412',
-    accentPool: ['#9a3412', '#1e40af', '#166534', '#881337'],
-    stampStyle: 'postmark',
-    stampStylePool: ['postmark', 'rect'],
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '蒸汽列车票、远洋船票、歌剧院包厢券、舞会请柬或商会通票（左右检票半圆缺口）',
-    propTemplate: {
-      layout: 'record',
-      material: 'aged',
-      edge: 'notched',
-      accent: '#9a3412',
-      title: '车船或剧场票券',
-      meta: '班次 · 年份',
-      rows: [
-        ['航线/席位', '一等包厢'],
-        ['凭票注记', '内容'],
-      ],
-      highlight: 0,
-      stamp: '已验讫',
-      stampStyle: 'postmark',
-    },
-    sampleTag: 'no humans, still life, close-up, vintage embossed train ticket beside brass pocket watch and leather luggage tag',
-    sampleNl: 'Horizontal close-up of a vintage printed steam-train ticket beside a brass pocket watch on leather.',
-  },
-  {
-    id: 'fantasy_kraft_split',
-    era: 'fantasy',
-    role: 'artifact',
-    label: '牛皮卷宗竖图物证分栏卡',
-    layout: 'split',
-    material: 'kraft',
-    edge: 'punched',
-    accent: '#991b1b',
-    accentPool: ['#991b1b', '#7c2d12', '#1e3a5f', '#3f6212'],
-    stampStyle: 'rect',
-    stampStylePool: ['rect', 'round'],
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'portrait',
-    fit: '饰品遗物、怀表钥匙、纹章戒指或奇物登记（左列**必配竖图**，右列 2～4 条简明短目）',
-    propTemplate: {
-      layout: 'split',
-      material: 'kraft',
-      edge: 'punched',
-      accent: '#991b1b',
-      title: '奇物档案抬头',
-      meta: '编号',
-      rows: [
-        ['物品', '名称'],
-        ['来源', '地点'],
-        ['备注', '特征'],
-      ],
-      highlight: 0,
-      stamp: '封存',
-      stampStyle: 'rect',
-    },
-    sampleTag: 'no humans, still life, vertical close-up, antique silver pocket watch and ornate brass key on parchment',
-    sampleNl: 'Vertical close-up of an antique silver pocket watch and ornate brass key resting on aged parchment.',
-  },
-  {
-    id: 'fantasy_lacquer_split',
-    era: 'fantasy',
-    role: 'artifact',
-    label: '暗金秘器竖图分栏档案卡',
-    layout: 'split',
-    material: 'lacquer',
-    edge: 'double',
-    accent: '#d4a853',
-    accentPool: ['#d4a853', '#cfa062', '#d7b87c', '#c08457'],
-    suggestStamp: false,
-    orientation: 'portrait',
-    fit: '魔杖圣器、贵族纹章戒、秘药瓶、古银匕首或教会圣物立式建档（暗金烫边，左列**必配竖图**）',
-    propTemplate: {
-      layout: 'split',
-      material: 'lacquer',
-      edge: 'double',
-      accent: '#d4a853',
-      title: '秘宝建档名录',
-      meta: '典藏编号',
-      rows: [
-        ['器名', '简述'],
-        ['材质', '细节'],
-        ['效用', '注记'],
-      ],
-      highlight: 0,
-    },
-    sampleTag: 'no humans, still life, vertical close-up, ornate gold signet ring and crimson gemstone amulet on dark velvet wood',
-    sampleNl: 'Vertical close-up of an ornate gold signet ring and gemstone pendant resting on dark polished wood.',
-  },
-
-  /* ============ 四、科幻 / 赛博高定签筒（10 套 = 5 风景器物画幅 + 5 终端数据分栏 · 10 组唯一指纹） ============ */
-  {
-    id: 'scifi_film_scenic',
-    era: 'scifi',
-    role: 'scenic',
-    label: '宽银幕全息星景胶片帧',
-    layout: 'frame',
-    material: 'dark',
-    edge: 'film',
-    accent: '#38bdf8',
-    accentPool: ['#38bdf8', '#a78bfa', '#34d399', '#f59e0b'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '星舰舷窗、赛博霓虹夜景、轨道站远景或异星地貌空镜（宽幅胶片帧，极简坐标与短注）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'dark',
-      edge: 'film',
-      accent: '#38bdf8',
-      title: '空域或场景名',
-      meta: '坐标 · 纪年',
-      body: '一句简短观测注记',
-    },
-    sampleTag: 'no humans, scenery, wide shot, futuristic cyberpunk skyline in neon rain, holographic reflections on dark glass',
-    sampleNl: 'Wide horizontal sci-fi vista of a rain-washed neon skyline reflecting across dark glass.',
-  },
-  {
-    id: 'scifi_bezel_frame',
-    era: 'scifi',
-    role: 'scenic',
-    label: '光学侦测准星截帧',
-    layout: 'frame',
-    material: 'dark',
-    edge: 'bezel',
-    accent: '#22d3ee',
-    accentPool: ['#22d3ee', '#38bdf8', '#f59e0b', '#fb7185'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '无人机画面、实验室观察窗、舱室监控或装备特写（暗底准星 + 左上 REC 标记）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'dark',
-      edge: 'bezel',
-      accent: '#22d3ee',
-      title: '光学通道名',
-      meta: 'OPTIC-04 · 时刻',
-      body: '一句简短扫描结论',
-    },
-    sampleTag: 'no humans, still life, close-up, glowing cyan data core resting on brushed titanium console inside dim starship bridge',
-    sampleNl: 'Horizontal close-up of a glowing cyan data module resting on a metallic starship console.',
-  },
-  {
-    id: 'scifi_glass_vista',
-    era: 'scifi',
-    role: 'scenic',
-    label: '纯净白境观测窗留影',
-    layout: 'frame',
-    material: 'glass',
-    edge: 'bezel',
-    accent: '#0284c7',
-    accentPool: ['#0284c7', '#0d9488', '#4f46e5', '#0369a1'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '纯白星港、生态穹顶温室、医疗科研舱或明亮未来都市远景（清爽毛玻璃配精密四角准星）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'glass',
-      edge: 'bezel',
-      accent: '#0284c7',
-      title: '观测舱视界',
-      meta: 'SECTOR-A · 时刻',
-      body: '一句洁净冷静的环境注记',
-    },
-    sampleTag: 'no humans, scenery, wide shot, bright minimalist futuristic greenhouse dome overlooking white orbital spaceport under blue sky',
-    sampleNl: 'Wide horizontal bright sci-fi view of a clean futuristic glass dome overlooking a white spaceport.',
-  },
-  {
-    id: 'scifi_obsidian_relic',
-    era: 'scifi',
-    role: 'scenic',
-    label: '黑曜金线精密造物框',
-    layout: 'frame',
-    material: 'lacquer',
-    edge: 'double',
-    accent: '#d4a853',
-    accentPool: ['#d4a853', '#38bdf8', '#c084fc', '#cbd5e1'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '机甲核心组件、星际古文明遗物、高定礼器、精密武器或奇点装置特写（黑曜金边极简展框）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'lacquer',
-      edge: 'double',
-      accent: '#d4a853',
-      title: '精密造物名目',
-      meta: '批次/序列',
-      body: '一句克制的工艺或来源注记',
-    },
-    sampleTag: 'no humans, still life, close-up, intricate matte-black and gold futuristic energy core resting inside velvet alloy case',
-    sampleNl: 'Horizontal close-up of an intricate black-and-gold futuristic precision core resting inside an alloy case.',
-  },
-  {
-    id: 'scifi_polaroid_memory',
-    era: 'scifi',
-    role: 'scenic',
-    label: '旧纪元胶带纸质留影',
-    layout: 'frame',
-    material: 'clean',
-    edge: 'taped',
-    accent: '#475569',
-    accentPool: ['#475569', '#0f766e', '#9a3412', '#1d4ed8'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '废土/赛博日常里珍藏的实体相片、舱室桌角物件、合成咖啡或旧地球记忆留影（温柔纸质反差感）',
-    propTemplate: {
-      layout: 'frame',
-      material: 'clean',
-      edge: 'taped',
-      accent: '#475569',
-      title: '实体相片题名',
-      meta: '星历 · 舱区',
-      body: '一句手写感的私人留念短注',
-    },
-    sampleTag: 'no humans, still life, close-up, steaming metallic travel mug and worn paper photo taped beside spaceship viewport',
-    sampleNl: 'Horizontal close-up of a metallic mug and worn physical photograph resting beside a starship viewport.',
-  },
-  {
-    id: 'scifi_dark_terminal',
-    era: 'scifi',
-    role: 'artifact',
-    label: '暗黑光脑加密终端',
-    layout: 'terminal',
-    material: 'dark',
-    edge: 'bezel',
-    accent: '#38bdf8',
-    accentPool: ['#38bdf8', '#22d3ee', '#a78bfa', '#34d399'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '加密通讯、星际电报、系统日志或终端预警',
-    propTemplate: {
-      layout: 'terminal',
-      material: 'dark',
-      edge: 'bezel',
-      accent: '#38bdf8',
-      title: '终端通道标题',
-      meta: 'TIMESTAMP',
-      body: '一至三句终端日志或通讯内容',
-    },
-    sampleTag: 'no humans, still life, close-up, translucent glass datapad glowing softly on dark metal desk',
-    sampleNl: 'Horizontal close-up of a glowing translucent datapad resting on a dark metallic desk.',
-  },
-  {
-    id: 'scifi_glass_terminal',
-    era: 'scifi',
-    role: 'artifact',
-    label: '白昼极简光脑讯息卡',
-    layout: 'terminal',
-    material: 'glass',
-    edge: 'plain',
-    accent: '#0284c7',
-    accentPool: ['#0284c7', '#0d9488', '#6366f1', '#2563eb'],
-    suggestStamp: false,
-    orientation: 'landscape',
-    fit: '个人助手日程、医疗舱体检回报、日常星网消息或民用电子凭单（浅色毛玻璃光屏）',
-    propTemplate: {
-      layout: 'terminal',
-      material: 'glass',
-      edge: 'plain',
-      accent: '#0284c7',
-      title: '系统或联系人名称',
-      meta: 'SYNC · 时刻',
-      body: '一至三句清晰讯息或状态简报',
-    },
-    sampleTag: 'no humans, still life, close-up, sleek white futuristic glass tablet resting on minimalist aluminum console',
-    sampleNl: 'Horizontal close-up of a sleek transparent glass tablet resting on a bright futuristic desk.',
-  },
-  {
-    id: 'scifi_grid_blueprint',
-    era: 'scifi',
-    role: 'artifact',
-    label: '方格工程蓝图 / 实验数据单',
-    layout: 'record',
-    material: 'grid',
-    edge: 'punched',
-    accent: '#0284c7',
-    accentPool: ['#0284c7', '#4f46e5', '#0f766e', '#dc2626'],
-    stampStyle: 'rect',
-    stampStylePool: ['rect', 'round'],
-    suggestStamp: true,
-    optionalStampToggle: true,
-    orientation: 'landscape',
-    fit: '机甲参数清单、基因测序单、跃迁航线核算、能源配给表或科研实验记录',
-    propTemplate: {
-      layout: 'record',
-      material: 'grid',
-      edge: 'punched',
-      accent: '#0284c7',
-      title: '工程或实验单据标题',
-      meta: 'LOG-042',
-      rows: [
-        ['指标一', '实测值'],
-        ['指标二', '实测值'],
-      ],
-      highlight: 0,
-      stamp: 'VERIFIED',
-      stampStyle: 'rect',
-    },
-    sampleTag: 'no humans, still life, close-up, technical blueprint sheet with precision calipers and glowing blue crystal sample on workbench',
-    sampleNl: 'Horizontal close-up of an engineering grid blueprint beside calipers and a specimen vial on a lab bench.',
-  },
-  {
-    id: 'scifi_glass_split',
-    era: 'scifi',
-    role: 'artifact',
-    label: '全息白境竖图物品档案卡',
-    layout: 'split',
-    material: 'glass',
-    edge: 'bezel',
-    accent: '#0284c7',
-    accentPool: ['#0284c7', '#0d9488', '#4f46e5', '#0369a1'],
-    suggestStamp: false,
-    orientation: 'portrait',
-    fit: '芯片、权限卡、样本管、医疗试剂或星舰通行证（白昼毛玻璃，左列**必配竖图**，右列 2～4 条简明短目）',
-    propTemplate: {
-      layout: 'split',
-      material: 'glass',
-      edge: 'bezel',
-      accent: '#0284c7',
-      title: '物品识别档案',
-      meta: 'ID-09',
-      rows: [
-        ['型号', '参数'],
-        ['权限', '等级'],
-        ['状态', '在线'],
-      ],
-      highlight: 1,
-    },
-    sampleTag: 'no humans, still life, vertical close-up, sleek metallic access keycard and glowing blue microchip on frosted glass',
-    sampleNl: 'Vertical close-up of a futuristic metallic access card beside a glowing blue microchip on frosted glass.',
-  },
-  {
-    id: 'scifi_dark_split',
-    era: 'scifi',
-    role: 'artifact',
-    label: '暗黑战术装备竖图分栏卡',
-    layout: 'split',
-    material: 'dark',
-    edge: 'bezel',
-    accent: '#22d3ee',
-    accentPool: ['#22d3ee', '#f59e0b', '#fb7185', '#a78bfa'],
-    stampStyle: 'rect',
-    suggestStamp: false,
-    optionalStampToggle: true,
-    orientation: 'portrait',
-    fit: '义体组件、战术匕首、加密密钥、黑市数据棒或特工证件（深墨准星，左列**必配竖图**，右列 2～4 条战术参数）',
-    propTemplate: {
-      layout: 'split',
-      material: 'dark',
-      edge: 'bezel',
-      accent: '#22d3ee',
-      title: '战术装备档案',
-      meta: 'SEC-07',
-      rows: [
-        ['代号', '名称'],
-        ['加密', '等级'],
-        ['备注', '状态'],
-      ],
-      highlight: 0,
-    },
-    sampleTag: 'no humans, still life, vertical close-up, matte black cybernetic drive module with glowing cyan indicator on dark carbon table',
-    sampleNl: 'Vertical close-up of a sleek matte-black encrypted cybernetic module glowing softly on dark metal.',
-  },
-];
-
-const UNIVERSAL_PRESET_IDS = new Set([
-  // 5 套风景/器物画幅（跨现代/古代/西幻/科幻，指纹全唯一）
-  'modern_film_scenic',
-  'modern_polaroid_frame',
-  'ancient_silk_scroll',
-  'fantasy_parchment_frame',
-  'scifi_glass_vista',
-  // 5 套文书/单据/分栏/终端（跨现代/古代/西幻/科幻，指纹全唯一）
-  'modern_punched_sheet',
-  'modern_clipping_excerpt',
-  'fantasy_stitched_codex',
-  'ancient_silk_split',
-  'scifi_dark_terminal',
-]);
 
 /*
  * 分层题材/年代锚点词表（0-token 前端轻量探测）：
@@ -2064,7 +1197,22 @@ function instantiatePresetWithMicroVariation(
       ? pickFromPool(preset.accentPool, rng)
       : preset.accent;
 
-  const tpl: Record<string, unknown> = { ...preset.propTemplate, accent };
+  const tpl: Record<string, unknown> = { ...preset.propTemplate, skin: preset.skin, accent };
+
+  // 乐高底色/材质微调（每套专属外壳都可自然出同系不同色，越抽越丰富）
+  if (preset.tonePool && preset.tonePool.length > 0) {
+    const pickedTone = pickFromPool(preset.tonePool, rng);
+    if (pickedTone !== 'default') tpl.tone = pickedTone;
+    else delete tpl.tone;
+  }
+
+  // 基础纸品/相纸乐高边角固定附件（和纸胶带 / 立体图钉 / 金属回形针 / 无）
+  if (preset.mountPool && preset.mountPool.length > 0 && PROP_MOUNT_CAPABLE_SKINS.has(preset.skin)) {
+    const pickedMount = pickFromPool(preset.mountPool, rng);
+    if (pickedMount !== 'none') tpl.mount = pickedMount;
+    else delete tpl.mount;
+  }
+
   let suggestStamp = preset.suggestStamp;
   let stampStyle = preset.stampStyle;
 
@@ -2144,6 +1292,7 @@ export function extractRecentPropCards(
       const title = propCardSummaryTitle(prop);
       results.push({
         title,
+        ...(resolved.skin ? { skin: resolved.skin } : {}),
         layout: resolved.layout,
         material: resolved.material,
         edge: resolved.edge,
@@ -2160,7 +1309,7 @@ export interface PropAntiRepeatPlan {
   recommendedLayout: PropCardLayout;
   /** 本轮命中的时代签筒（或用户显式锁定的风格池 / 'all' 40 套全混抽）。 */
   era: PropEraContext | 'all';
-  /** 本轮前端真随机冷却抽出并经雅色微调后的 2 套高定成品皮肤。 */
+  /** 本轮前端真随机冷却抽出并经乐高雅色/配件微调后的 2 套高定成品皮肤。 */
   picks: [PropStylePresetDef, PropStylePresetDef];
   /** 仅列最近 4 条去重标题（发给模型，精简不费 token）。 */
   recentTitles: string[];
@@ -2170,12 +1319,11 @@ export interface PropAntiRepeatPlan {
 }
 
 /**
- * 10 套高定皮肤「无偏科阶梯冷却」打分器（等效近 8～10 楼无放回轮转洗牌）：
- * 1. 第一优先级（整套指纹 `(layout, material, edge)` 冷却，分值 300～1000）：
- *    凡近 8 楼未出过的皮肤一律 0 惩罚，严格排在所有近期已出皮肤之前；已出皮肤越近冷却分越高，
- *    彻底杜绝某几套反复高频被 roll 到、另几套长期雪藏！
+ * 10 套时代专属外壳「无偏科阶梯冷却」打分器（等效近 8～10 楼无放回轮转洗牌）：
+ * 1. 第一优先级（专属外壳 `skin` 优先、无 `skin` 老卡兼容 `(layout, material, edge)` 指纹冷却，分值 300～1000）：
+ *    凡近 8 楼未出过的皮肤一律 0 惩罚，严格排在所有近期已出皮肤之前；
  * 2. 第二优先级（微弱相邻错色，分值 ≤ 30，绝不盖过第一优先级）：
- *    仅避开上一楼 `recent[0]` 的材质/边饰/版式，不跨多楼累计材质惩罚，彻底消除稀有材质偏科。
+ *    仅避开上一楼 `recent[0]` 的材质/边饰/版式，不跨多楼累计材质惩罚。
  */
 function scorePresetPenalty(
   preset: PropStylePresetDef,
@@ -2185,11 +1333,13 @@ function scorePresetPenalty(
   let exactAge = -1;
   for (let i = 0; i < cooldownWindow; i++) {
     const r = recent[i];
-    if (
+    const sameSkin = Boolean(r.skin && r.skin === preset.skin);
+    const sameLegacy =
+      !r.skin &&
       r.layout === preset.layout &&
       r.material === preset.material &&
-      r.edge === preset.edge
-    ) {
+      r.edge === preset.edge;
+    if (sameSkin || sameLegacy) {
       exactAge = i;
       break;
     }
@@ -2197,7 +1347,6 @@ function scorePresetPenalty(
 
   let penalty = exactAge >= 0 ? (10 - exactAge) * 100 : 0;
 
-  // 仅与上一楼做微弱防相邻撞色（最高 30 分，绝不影响 8 楼内无放回轮转公平性）
   const latest = recent[0];
   if (latest) {
     if (preset.material === latest.material) penalty += 12;
@@ -2221,16 +1370,13 @@ function pickBestFromSubpool(
 }
 
 function formatPresetChoiceLine(indexLabel: string, preset: PropStylePresetDef): string {
-  const orientLabel = preset.orientation === 'portrait' ? '竖图 portrait' : '横图 landscape';
+  const orientLabel = preset.orientation === 'portrait' ? '建议竖图 portrait' : '建议横图 landscape';
   const stampHint = preset.suggestStamp ? '可按需盖短章' : '建议不盖章留白';
   return `  ${indexLabel}【${preset.label} · ${orientLabel} · ${stampHint}】适：${preset.fit}\n     外壳直抄：${JSON.stringify(preset.propTemplate)}`;
 }
 
 /**
- * 剧情道具卡「前端语境分流 + 每组 10 套无偏科阶梯冷却 + 安全雅色微调 + 2 选 1 减负」引擎：
- * 1. 自动按正文探测时代（古代东方 / 现代都市 / 西幻复古 / 科幻未来 / 通用，每组各 10 套高定皮肤），0-token 精准分流；
- * 2. 双窗口防重：前端静默扫近 10 楼做 8 楼无偏科阶梯皮肤冷却（10 套雨露均沾不偏科），给模型看的标题黑名单保持精简近 4 条；
- * 3. 永远抽出恰好 2 套经雅色微调后的成品皮肤（1 套风景/器物画幅 + 1 套文书/单据/竖图分栏），写 tag API 只需二选一照抄外壳！
+ * 剧情道具卡「四大时代 40 套专属物理媒介 + 8~10 楼无偏科阶梯冷却 + 乐高配件/雅色微调 + 2 选 1 减负」引擎。
  */
 export function buildPropAntiRepeatPlan(
   recentRawMessages: readonly string[],
@@ -2242,7 +1388,6 @@ export function buildPropAntiRepeatPlan(
   },
 ): PropAntiRepeatPlan {
   const recent = extractRecentPropCards(recentRawMessages, 10);
-  // 标题黑名单给模型看：去重后仅保留最近 4 条，极简省 token
   const recentTitles: string[] = [];
   const seenTitles = new Set<string>();
   for (const r of recent) {
@@ -2269,11 +1414,8 @@ export function buildPropAntiRepeatPlan(
   const artifactPool = pool.filter(p => p.role === 'artifact');
 
   const pickedScenicRaw = pickBestFromSubpool(scenicPool.length ? scenicPool : pool, recent, rng);
-  // 第二备选尽量避开与第一备选相同的 material 与 edge，拉开视觉反差
   const distinctArtifactPool = artifactPool.filter(
-    p =>
-      p.id !== pickedScenicRaw.id &&
-      (p.material !== pickedScenicRaw.material || p.edge !== pickedScenicRaw.edge),
+    p => p.skin !== pickedScenicRaw.skin && (p.material !== pickedScenicRaw.material || p.edge !== pickedScenicRaw.edge),
   );
   const pickedArtifactRaw = pickBestFromSubpool(
     distinctArtifactPool.length ? distinctArtifactPool : artifactPool.length ? artifactPool : pool,
@@ -2281,11 +1423,9 @@ export function buildPropAntiRepeatPlan(
     rng,
   );
 
-  // 对抽中的两套皮肤施加 0-token 前端安全雅色 / 可选印章微调
   const pickedScenic = instantiatePresetWithMicroVariation(pickedScenicRaw, rng);
   const pickedArtifact = instantiatePresetWithMicroVariation(pickedArtifactRaw, rng);
 
-  // 决定谁排 ①（并作为示例）：上一楼用过 frame 时把文书/分栏放 ①，否则交替推出更反差的新样式
   let first = pickedScenic;
   let second = pickedArtifact;
   if (recent[0]?.layout === 'frame') {
@@ -2306,11 +1446,11 @@ export function buildPropAntiRepeatPlan(
     );
   }
   const extraModernTerminal =
-    era === 'modern' && first.layout !== 'terminal' && second.layout !== 'terminal'
-      ? '（若本楼明确出现手机消息/电子屏，可改用 layout:"terminal", material:"glass", edge:"plain"）'
+    era === 'modern' && first.skin !== 'm_phone' && second.skin !== 'm_phone'
+      ? '（若本楼明确出现手机聊天/朋友圈，可改用 skin:"m_phone", layout:"terminal", material:"glass", edge:"plain"）'
       : '';
   lines.push(
-    `【本轮精选 2 选 1 高定皮肤】直接照抄其中更贴合本楼剧情的 1 套外壳样式字段（layout/material/edge/accent 保持原样，只替换文字内容）${extraModernTerminal}：`,
+    `【本轮精选 2 选 1 高定皮肤】直接照抄其中更贴合本楼剧情的 1 套外壳样式字段（skin/layout/material/edge/tone/mount/accent 保持原样，只替换文字内容）${extraModernTerminal}：`,
     formatPresetChoiceLine('①', first),
     formatPresetChoiceLine('②', second),
   );

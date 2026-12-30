@@ -162,6 +162,19 @@ export function shouldAutoGenerate(mode: AutoGenerateMode, phase: AutoGeneratePh
   return phase === 'pending' || phase === 'stale';
 }
 
+/** 检查某楼层指定 swipe 下是否仍有尚未被楼层卡片水合消费的自动出图标记。 */
+export function hasPendingAutoGenerateForFloor(
+  chatId: string,
+  messageId: number,
+  swipeId: number,
+): boolean {
+  const prefix = `${chatId}|${messageId}|${swipeId}|`;
+  for (const k of flags.keys()) {
+    if (k.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
 /** 撤销单个槽位的全部标记与一次性覆写（写回正文失败时调用，不连累同楼兄弟槽位）。 */
 export function clearAutoGenerateSlot(
   chatId: string,

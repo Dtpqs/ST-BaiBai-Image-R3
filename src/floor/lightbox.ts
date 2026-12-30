@@ -42,6 +42,8 @@ export interface LightboxOptions {
   initialIndex?: number;
   /** 切到尚未带提示词的项时按需异步解析提示词。 */
   resolvePrompt?: (item: LightboxItem) => Promise<string>;
+  /** 灯箱关闭完成后的可选回调（供外层叠加弹窗恢复 Esc 监听等）。 */
+  onClosed?: () => void;
 }
 
 /** 同一时刻只允许一个灯箱,重复调用先关旧的。 */
@@ -60,6 +62,7 @@ export function openLightbox(options: LightboxOptions): void {
     closeCurrent = null;
     render(null, container);
     container.remove();
+    options.onClosed?.();
   };
   closeCurrent = close;
 

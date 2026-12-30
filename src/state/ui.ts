@@ -55,6 +55,8 @@ interface UiState {
   orbOpacity: number;
   /** 悬浮球基准尺寸(px,32–80) */
   orbSize: number;
+  /** 是否允许主悬浮球拖近左右边缘自动贴边半隐(false = 禁止贴边) */
+  orbAutoDock: boolean;
   /** 导航栏是否显示「绘台」一级标签页（默认开） */
   showStudio: boolean;
 }
@@ -103,6 +105,7 @@ export const ui = reactive<UiState>({
   orbShape: validOrbShape(settings.ui.orbShape),
   orbOpacity: settings.ui.orbOpacity,
   orbSize: settings.ui.orbSize,
+  orbAutoDock: settings.ui.orbAutoDock,
   showStudio: settings.ui.showStudio,
 });
 
@@ -117,6 +120,7 @@ onSettingsReady(() => {
   ui.orbShape = validOrbShape(settings.ui.orbShape);
   ui.orbOpacity = settings.ui.orbOpacity;
   ui.orbSize = settings.ui.orbSize;
+  ui.orbAutoDock = settings.ui.orbAutoDock;
   ui.showStudio = settings.ui.showStudio;
   if (!ui.showStudio && ui.activePage === 'studio') {
     ui.activePage = 'backend';
@@ -135,6 +139,7 @@ watch(
     ui.orbShape,
     ui.orbOpacity,
     ui.orbSize,
+    ui.orbAutoDock,
     ui.showStudio,
   ],
   () => {
@@ -147,6 +152,7 @@ watch(
     settings.ui.orbShape = ui.orbShape;
     settings.ui.orbOpacity = ui.orbOpacity;
     settings.ui.orbSize = ui.orbSize;
+    settings.ui.orbAutoDock = ui.orbAutoDock;
     settings.ui.showStudio = ui.showStudio;
     if (!ui.showStudio && ui.activePage === 'studio') {
       ui.activePage = 'backend';

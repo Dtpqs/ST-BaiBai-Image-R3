@@ -1,6 +1,7 @@
 import appearanceSkinsCss from '@/styles/appearanceSkins.css?raw';
 import bonusBoxSkinsCss from '@/styles/bonusBoxSkins.css?raw';
 import propCardSkinsCss from '@/styles/propCardSkins.css?raw';
+import propCardEraSkinsCss from '@/styles/propCardEraSkins.css?raw';
 import cardCss from '@/floor/card.css?raw';
 import themeCss from '@/styles/theme.css?raw';
 
@@ -28,7 +29,7 @@ function buildCss(): string {
     .replace(/\.bbi-root\[data-theme=('|")([a-z]+)\1\]/g, ':host([data-theme=$1$2$1])')
     // 裸 .bbi-root(字体/圆角/间距等公共令牌块)→ :host
     .replace(/\.bbi-root(?![\w[-])/g, ':host');
-  return `${scopedTheme}\n${cardCss}\n${appearanceSkinsCss}\n${bonusBoxSkinsCss}\n${propCardSkinsCss}`;
+  return `${scopedTheme}\n${cardCss}\n${appearanceSkinsCss}\n${bonusBoxSkinsCss}\n${propCardSkinsCss}\n${propCardEraSkinsCss}`;
 }
 
 /**

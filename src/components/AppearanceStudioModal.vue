@@ -818,7 +818,7 @@ function closeModal(): void {
                   ? '全套生效中 ✓'
                   : inspectedBonusSkin
                     ? '一键套用全套（挂件 + 盲盒）'
-                    : '套用原版极简挂件'
+                    : '套用极简挂件'
               }}
             </button>
           </div>
@@ -861,7 +861,7 @@ function closeModal(): void {
                 />
               </div>
               <div v-else class="asm-box-empty">
-                <span>原版极简无专属盲盒</span>
+                <span>极简无专属盲盒</span>
               </div>
             </div>
 

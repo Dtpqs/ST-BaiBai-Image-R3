@@ -4,8 +4,6 @@ import {
   applyBonusBackupImport,
   BONUS_CATEGORY_LABELS,
   BUILTIN_BONUS_PRESETS,
-  MAX_BONUS_CATEGORIES,
-  MAX_CUSTOM_BONUS_CATEGORIES,
   bonusSettingsDefaults,
   buildSameRoundBonusInstruction,
   buildSeparateBonusMessages,
@@ -529,7 +527,7 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(historyEntries(remapped, 0, bonusHash, 0, { isBonus: false })).toHaveLength(0);
   });
 
-  it('自定义细化分类：内置4类置顶不可删、含内置严格上限30个、支持合并与安全删除迁移', () => {
+  it('自定义细化分类：内置4类置顶不可删、自定义分类数量不设上限、支持合并与安全删除迁移', () => {
     const cfg = bonusSettingsDefaults();
     const initialCats = listAllBonusCategories(cfg);
     expect(initialCats.map(c => c.id)).toEqual(['editorial', 'daily', 'au', 'nsfw']);
@@ -539,21 +537,20 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(() => deleteCustomBonusCategory(cfg, 'editorial')).toThrow();
     expect(() => mergeCustomBonusCategory(cfg, 'daily', 'au')).toThrow();
 
-    // 最多建 26 个自定义分类（总计 30）
+    // 自定义分类不设数量上限（连建 40 个仍全部成功）
     const createdIds: string[] = [];
-    for (let i = 1; i <= MAX_CUSTOM_BONUS_CATEGORIES; i++) {
+    for (let i = 1; i <= 40; i++) {
       const c = createCustomBonusCategory(cfg, {
         name: `自定义${i}`,
         baseCategory: 'au',
-        isNsfw: i === MAX_CUSTOM_BONUS_CATEGORIES,
+        isNsfw: i === 40,
       });
       createdIds.push(c.id);
     }
-    expect(listAllBonusCategories(cfg)).toHaveLength(MAX_BONUS_CATEGORIES);
-    // 第 27 个自定义分类（第 31 个总分类）必须被拦下
-    expect(() => createCustomBonusCategory(cfg, { name: '超限分类' })).toThrow();
-    // 同名（含内置名）必须被拦下
+    expect(listAllBonusCategories(cfg)).toHaveLength(44);
+    // 同名（含内置名）依然必须被拦下
     expect(() => createCustomBonusCategory(cfg, { name: '画报媒介' })).toThrow();
+    expect(() => createCustomBonusCategory(cfg, { name: '自定义1' })).toThrow();
 
     // 放词条进自定义分类，测试合并与删分类迁回基础大类
     cfg.customPresets.push(
@@ -583,7 +580,7 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     const delRes = deleteCustomBonusCategory(cfg, createdIds[1], 'move_to_base');
     expect(delRes.moved).toBe(2);
     expect(cfg.customPresets.every(p => p.category === 'au')).toBe(true);
-    expect(listAllBonusCategories(cfg)).toHaveLength(MAX_BONUS_CATEGORIES - 2);
+    expect(listAllBonusCategories(cfg)).toHaveLength(42);
   });
 
   it('分类总开关：暂停整类不丢单条勾选记忆、NSFW自定义分类受总开关保护且正确序列化卡片分类名', () => {
@@ -660,7 +657,7 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(getBonusCategoryLabel(bonusSettingsDefaults(), gufeng.id, reparsed.bonus?.categoryLabel)).toBe('古风合集');
   });
 
-  it('导入防爆收口阀：默认归入单一分类、快捷归回四大基础类、保留原分类同名合并且不超30上限', () => {
+  it('导入分类策略：支持归入单一分类、归回四大基础类、保留原分类且不设自定义分类上限', () => {
     // 构造一个包含 3 个自定义分类的他人分享包
     const authorCfg = bonusSettingsDefaults();
     const c1 = createCustomBonusCategory(authorCfg, { name: '太太自用A', baseCategory: 'editorial' });
@@ -694,15 +691,15 @@ describe('画集特典盲盒词库与协议（v0.0.7-R5）', () => {
     expect(resBase.next.customCategories).toHaveLength(0);
     expect(resBase.next.customPresets.map(p => p.category)).toEqual(['editorial', 'au', 'nsfw']);
 
-    // 策略 3：保留原分类，但本地已占满除 1 个外的所有自定义名额（只剩 1 个空位）-> 最多再建 1 个，超出的 2 个自动回落四大基础类
+    // 策略 3：保留原分类，即便本地已有 35 个自定义分类也全部完整保留不截断
     const local3 = bonusSettingsDefaults();
-    for (let i = 1; i <= MAX_CUSTOM_BONUS_CATEGORIES - 1; i++) {
+    for (let i = 1; i <= 35; i++) {
       createCustomBonusCategory(local3, { name: `本地${i}`, baseCategory: 'daily' });
     }
     const resKeep = applyBonusBackupImport(local3, incoming, { categoryStrategy: 'keep' });
-    expect(listAllBonusCategories(resKeep.next)).toHaveLength(MAX_BONUS_CATEGORIES);
-    expect(resKeep.summary.createdCategories).toEqual(['太太自用A']);
-    expect(resKeep.summary.overflowToBaseCount).toBe(2);
+    expect(listAllBonusCategories(resKeep.next)).toHaveLength(4 + 35 + 3);
+    expect(resKeep.summary.createdCategories).toEqual(['太太自用A', '太太自用B', '太太自用C']);
+    expect(resKeep.summary.overflowToBaseCount).toBe(0);
     // 批量移动测试
     moveBonusPresetsToCategory(resKeep.next, new Set(resKeep.next.customPresets.map(p => p.id)), 'editorial');
     expect(resKeep.next.customPresets.every(p => p.category === 'editorial')).toBe(true);
